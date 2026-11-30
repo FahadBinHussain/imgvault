@@ -7,6 +7,7 @@ import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.core.terabox.TeraBoxSessionRefresher
 import com.imgvault.app.data.GalleryRepository
 import com.imgvault.app.data.VaultRepository
+import com.imgvault.app.data.upload.UploadQueue
 import java.io.File
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
@@ -25,6 +26,9 @@ object ServiceLocator {
         appContext = context.applicationContext
     }
 
+    /** the application context, for WorkManager and other app-wide work */
+    fun appContextForWork(): Context = appContext
+
     /** where the app keeps decrypted files that can be rebuilt (vault videos) */
     val cacheDir: File get() = appContext.cacheDir
 
@@ -42,6 +46,9 @@ object ServiceLocator {
     val galleryRepository: GalleryRepository by lazy { GalleryRepository(settings, http) }
 
     val vaultRepository: VaultRepository by lazy { VaultRepository(settings, http) }
+
+    /** the share-intent queue: shared files wait here until the user uploads them */
+    val uploadQueue: UploadQueue by lazy { UploadQueue(appContext) }
 
     /** resolves fresh TeraBox thumbnails + dlinks in-app (no extension needed) */
     val teraBoxClient: TeraBoxClient by lazy { TeraBoxClient(settings, http) }

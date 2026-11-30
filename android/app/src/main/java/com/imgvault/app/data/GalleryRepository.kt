@@ -41,6 +41,74 @@ class GalleryRepository(
         rows.firstOrNull()?.toMediaItem()
     }
 
+    /**
+     * Save a row for a file the app just uploaded (share-intent flow), so
+     * it appears in the gallery like any other item.
+     *
+     * The id is stable per queue item (`android-share-<queueId>`), and the
+     * insert is `ON CONFLICT (id) DO NOTHING` — a retried worker (or a
+     * second run after a crash) cannot double-insert the same upload.
+     * TeraBox links live in `extra_metadata` (the same shape the gallery
+     * reads: teraboxUrl / teraboxWatchUrl / teraboxDirectUrl), and a
+     * Telegram upload keeps its durable Bot API file_id there too.
+     */
+    suspend fun insertUploadedItem(
+        id: String,
+        title: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        isVideo: Boolean,
+        teraboxPath: String = "",
+        teraboxFsId: String = "",
+        teraboxDirectUrl: String = "",
+        teraboxWatchUrl: String = "",
+        thumbUrl: String = "",
+        telegramFileId: String = "",
+        telegramMessageId: Long = 0L,
+    ): Unit = withContext(Dispatchers.IO) {
+        val now = java.time.Instant.now().toString()
+        val kind = if (isVideo) "video" else "image"
+        val fileType = fileName.substringAfterLast('.', "").ifBlank {
+            mimeType.substringAfter('/', "").ifBlank { kind }
+        }
+        val extra = buildString {
+            append("{")
+            append("\"source\":\"android-share\"")
+            if (teraboxPath.isNotEmpty()) append(",\"teraboxPath\":\"${teraboxPath.replace("\"", "")}\"")
+            if (teraboxFsId.isNotEmpty()) append(",\"teraboxFsId\":\"$teraboxFsId\"")
+            if (teraboxDirectUrl.isNotEmpty()) append(",\"teraboxDirectUrl\":\"${teraboxDirectUrl.replace("\"", "")}\"")
+            if (teraboxWatchUrl.isNotEmpty()) append(",\"teraboxWatchUrl\":\"${teraboxWatchUrl.replace("\"", "")}\"")
+            if (teraboxPath.isNotEmpty()) append(",\"teraboxUrl\":\"${teraboxWatchUrl.replace("\"", "")}\"")
+            if (thumbUrl.isNotEmpty()) append(",\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"")
+            if (telegramFileId.isNotEmpty()) append(",\"telegramFileId\":\"$telegramFileId\"")
+            if (telegramMessageId != 0L) append(",\"telegramMessageId\":$telegramMessageId")
+            append("}")
+        }
+        val sql = """
+            insert into public.media_items
+              (id, kind, is_video, is_link, page_title, file_name, file_size,
+               file_type, internal_added_timestamp, creation_date, extra_metadata)
+            values (${'$'}1, ${'$'}2, ${'$'}3, false, ${'$'}4, ${'$'}5, ${'$'}6,
+                    ${'$'}7, ${'$'}8, ${'$'}8, ${'$'}9::jsonb)
+            on conflict (id) do nothing
+        """.trimIndent()
+        client().query(
+            sql,
+            listOf(
+                JsonPrimitive(id),
+                JsonPrimitive(kind),
+                JsonPrimitive(isVideo),
+                JsonPrimitive(title),
+                JsonPrimitive(fileName),
+                JsonPrimitive(sizeBytes),
+                JsonPrimitive(fileType),
+                JsonPrimitive(now),
+                JsonPrimitive(extra),
+            ),
+        )
+    }
+
     companion object {
         /**
          * The gallery query — the same columns and the same order as the

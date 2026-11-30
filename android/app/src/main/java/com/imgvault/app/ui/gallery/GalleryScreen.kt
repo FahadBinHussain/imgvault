@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -82,6 +83,7 @@ fun GalleryScreen(
     onOpenVault: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenUpdate: () -> Unit = {},
+    onOpenQueue: () -> Unit = {},
     onOpenItem: (MediaItem) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: GalleryViewModel = viewModel(),
@@ -124,6 +126,9 @@ fun GalleryScreen(
                 actions = {
                     IconButton(onClick = onOpenUpdate) {
                         Icon(Icons.Filled.SystemUpdate, contentDescription = "App update")
+                    }
+                    IconButton(onClick = onOpenQueue) {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = "Upload queue")
                     }
                     IconButton(onClick = onOpenVault) {
                         Icon(Icons.Filled.Lock, contentDescription = "Vault")
