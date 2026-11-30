@@ -99,7 +99,10 @@ class TeraBoxSessionRefresher(
                             .setCookie("https://www.terabox.com", "$n=$v")
                     }
                     CookieManager.getInstance().flush()
-                    webView.postDelayed({ webView.loadUrl(HOMEPAGE) }, 500)
+                    // Call loadUrl directly: View.postDelayed on a never-
+                    // attached WebView may never run, so the load never
+                    // starts and the refresh times out (1.0.26).
+                    webView.loadUrl(HOMEPAGE)
                     webView.settings.javaScriptEnabled = true
                     webView.settings.domStorageEnabled = true
                     webView.settings.userAgentString = DESKTOP_UA
