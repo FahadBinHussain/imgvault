@@ -48,6 +48,16 @@
         <receiver
             android:name=".ui.update.InstallResultReceiver"
             android:exported="false" />
+
+        <!-- WorkManager's foreground service: the upload worker runs as a
+             dataSync foreground service, so the upload keeps going after
+             the app is closed (and after Xiaomi kills it). Lint requires
+             the service type to be declared here, not just requested in
+             code. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
     </application>
 
 </manifest>
