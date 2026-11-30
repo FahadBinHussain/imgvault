@@ -91,26 +91,15 @@ class TeraBoxSessionRefresher(
                     }
                     // setCookie is ASYNC: loading the page before the jar
                     // has the cookies loads it logged-out (no jsToken).
-                    // Wait for every setCookie callback, then load.
-                    val entries = byName.entries.toList()
-                    var remaining = entries.size
-                    val loadPage = {
-                        CookieManager.getInstance().flush()
-                        webView.loadUrl(HOMEPAGE)
+                    // The setCookie callback is unreliable (may never fire,
+                    // and it trips StrictMode disk reads) — fire-and-forget
+                    // the seeds, flush, then load after a short settle delay.
+                    byName.forEach { (n, v) ->
+                        CookieManager.getInstance()
+                            .setCookie("https://www.terabox.com", "$n=$v")
                     }
-                    if (entries.isEmpty()) {
-                        loadPage()
-                    } else {
-                        entries.forEach { (n, v) ->
-                            CookieManager.getInstance().setCookie(
-                                "https://www.terabox.com",
-                                "$n=$v",
-                            ) {
-                                remaining--
-                                if (remaining <= 0) loadPage()
-                            }
-                        }
-                    }
+                    CookieManager.getInstance().flush()
+                    webView.postDelayed({ webView.loadUrl(HOMEPAGE) }, 500)
                     webView.settings.javaScriptEnabled = true
                     webView.settings.domStorageEnabled = true
                     webView.settings.userAgentString = DESKTOP_UA
