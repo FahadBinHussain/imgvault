@@ -392,6 +392,22 @@ field stays as the manual fallback. Status 2026-11-30 ~11:1x: CI GREEN,
 release android-v23 + manifest live — but the phone dropped off adb, so
 install + live test of the auto-refresh is still owed.
 
+## 1.0.23-1.0.31 — TeraBox session auto-refresh, LIVE-VERIFIED (2026-11-30)
+
+The 1.0.22 refresher shipped untested. Forcing it live (1-min test threshold) exposed FIVE WebView traps, each fixed in its own build. Final: **1.0.31 (versionCode 32, commit `52bebcc`)** — auto-refresh VERIFIED live 2026-11-30 12:39 (`terabox session refresh: fresh jsToken captured` + `auto-refresh on gallery open: fresh token`), gallery thumbnails still fresh on 1.0.31 (12:46). The stored cookie (ndus, durable for days) + auto-refreshed jsToken (11h threshold) means NO repeated logins — the session renews itself on gallery open.
+
+Traps, in the order they bit (each was found by testing through the wiring, never assumed):
+1. **1.0.23 — raw cookie seeds a redirect loop.** Refresher seeded the raw Edge cookie string (duplicate names, g_state, escaped JSON) → `ERR_TOO_MANY_REDIRECTS`. Fix (1.0.24): seed the SANITIZED cookie — same dedupe + g_state drop as `TeraBoxClient.cookie()`.
+2. **1.0.24 — sanitized cookie, but `setCookie` is async.** Page loaded before the jar had the cookies → logged-out page, `homepage had no jsToken`. Fix (1.0.25): wait for every `setCookie` callback before `loadUrl`, + read `window.jsToken` 2s after `onPageFinished` (page JS sets it late).
+3. **1.0.25 — the setCookie callback never fires.** `suspendCancellableCoroutine` never resumed → `timed out after 30000ms` (+ StrictMode disk-read warning at the callback). Fix (1.0.26): fire-and-forget seeds + `flush()` + `postDelayed(500)` load.
+4. **1.0.26 — `View.postDelayed` on a never-attached WebView never runs.** Load never started → timeout again. Root cause: a headless WebView never loads (`onPageFinished` never fires). Fix (1.0.27): call `loadUrl` directly — still timed out, proving the headless WebView itself is the problem, not the delay.
+5. **1.0.27 — headless WebView never loads, period.** Fix (1.0.28): attach the WebView INVISIBLY (1x1, `View.INVISIBLE`) to the Activity decor view — attached WebViews load. Page loaded, but `homepage had no jsToken` again.
+6. **1.0.28 — `loadUrl` ran BEFORE settings.** `javaScriptEnabled` + desktop UA + WebViewClient were set after `loadUrl`, so the page loaded with JS disabled → no `window.jsToken`. Fix (1.0.29): settings + client BEFORE `loadUrl` — but the redirect loop came BACK.
+7. **1.0.29 — redirect loop returns with JS enabled.** Host-only cookie seeded for `www.terabox.com` is not sent to `dm.terabox.com`, where the homepage redirects — no cookie there → bounces back. Fix (1.0.30): seed the sanitized cookie for ALL THREE hosts (`www.terabox.com`, `dm.terabox.com`, `terabox.com`). **This one worked — fresh jsToken captured live.**
+8. **1.0.31 — threshold restored to 11h** (the 1-min threshold was test-only). No refresh fires on a fresh token (correct — verified: 1.0.31 gallery open shows fresh thumbnails, no refresh lines).
+
+Rules distilled: a WebView that loads a session page MUST be attached (even invisibly); settings + client go BEFORE `loadUrl`; `setCookie` callbacks are unreliable — fire-and-forget + `flush()`; seed cookies for every host the page may redirect to; read `window.jsToken` a couple seconds after page finish. The in-app WebView login is still slider-captcha-gated — the refresh does NOT remove that; it only renews the token once a session exists.
+
 ## 1.0.21 — Settings gains a TeraBox jsToken paste field (thumbnails WORK)
 
 The plain-HTTP jsToken scrape is DEAD: TeraBox now gates the homepage
