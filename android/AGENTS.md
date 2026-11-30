@@ -408,6 +408,11 @@ Traps, in the order they bit (each was found by testing through the wiring, neve
 
 Rules distilled: a WebView that loads a session page MUST be attached (even invisibly); settings + client go BEFORE `loadUrl`; `setCookie` callbacks are unreliable — fire-and-forget + `flush()`; seed cookies for every host the page may redirect to; read `window.jsToken` a couple seconds after page finish. The in-app WebView login is still slider-captcha-gated — the refresh does NOT remove that; it only renews the token once a session exists.
 
+## 1.0.32-1.0.33 — TeraBox video plays IN-APP (2026-11-30)
+
+**Problem:** opening a TeraBox video showed "This host serves a page, not the file — Open in browser". Root cause was TWO gaps, not one: (1) the stored dlink expires in 8h, and the detail screen never minted a fresh one — it just played the stale link, which TeraBox rejects with error 31360 "expire time out error" (seen live as raw JSON in the 1.0.32 WebView); (2) a dlink URL (`dm-d.terabox.com/file/<hash>?sign=...`) has NO `.mp4` ending, so `isDirectMediaUrl` called it a page even though it IS the file.
+**Fix (1.0.32):** page-only hosts now play in an in-app WebView (`WebVideoPane` in DetailScreen) seeded with the sanitized TeraBox cookie for all hosts — no external browser. **Fix (1.0.33):** `VideoPane` mints a fresh dlink on open via `resolveDlink(fsId, title)` (proven working: `/api/filemetas` returns a live dlink from the VM with the Edge cookie + jsToken) and `isTeraBoxDlink` treats `dm-d.terabox.com` / `dm.terabox.com` as direct, so ExoPlayer plays it natively. **Verified live 2026-11-30 14:2x:** the 10s Anya video plays in ExoPlayer in-app (00:10/00:10, controls, seek bar; replay confirmed a new frame + 188 KB/s streaming). No "serves a page" message, no browser.
+
 ## 1.0.21 — Settings gains a TeraBox jsToken paste field (thumbnails WORK)
 
 The plain-HTTP jsToken scrape is DEAD: TeraBox now gates the homepage
