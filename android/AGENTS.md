@@ -374,6 +374,24 @@ captures `ndus` with a JS bridge (`window.__tbFix`) that hooks
 the durable method is a native Baidu Passport login (vault email +
 password → bduss/stoken/ptoken → derive ndus → store like account.db).
 
+## 1.0.22 — TeraBox session refreshes itself in a headless WebView (no more paste/login)
+
+TeraBox's model, copied into the app: the session cookie is durable
+(days) and the jsToken is perishable (~12h), and the token is refreshed
+in a real browser — the extension with a hidden tab, the app with a
+headless WebView. New `TeraBoxSessionRefresher` loads the TeraBox
+homepage in a WebView that is never attached to a window, seeds the
+stored cookie into CookieManager first (the Settings-pasted cookie never
+reached the WebView's own jar), reads `window.jsToken` + the fresh
+cookie, and stores both. The gallery triggers it once per open when the
+stored token is older than 11h, then reloads so the tiles re-resolve with
+the fresh token. `TeraBoxClient.jsToken()` now prefers the stored token
+when its timestamp is newer than the in-memory cached one (else a
+refresh would be ignored until the old cache expired by TTL). The paste
+field stays as the manual fallback. Status 2026-11-30 ~11:1x: CI GREEN,
+release android-v23 + manifest live — but the phone dropped off adb, so
+install + live test of the auto-refresh is still owed.
+
 ## 1.0.21 — Settings gains a TeraBox jsToken paste field (thumbnails WORK)
 
 The plain-HTTP jsToken scrape is DEAD: TeraBox now gates the homepage
