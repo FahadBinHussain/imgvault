@@ -59,6 +59,19 @@ class VaultBlobDataSource(
     private var position: Long = 0L
     private var remaining: Long = C.LENGTH_UNSET.toLong()
 
+    /**
+     * The last decrypted chunk, kept so a read never re-downloads it.
+     *
+     * Before this, EVERY `read` fetched the whole encrypted chunk span
+     * (up to 8 MiB) and decrypted it again — a 4 MB video cost a full
+     * 4 MB download + decrypt per 8 KB read, so the player never got far
+     * enough to find the moov box: black screen, 00:00 duration. Now a
+     * chunk is fetched + decrypted once and served from memory until the
+     * player moves to another chunk. One chunk (<= 8 MiB) is the bound.
+     */
+    private var cachedChunkIndex: Int = -1
+    private var cachedChunkPlain: ByteArray? = null
+
     override fun open(dataSpec: DataSpec): Long {
         try {
             return openAt(dataSpec.position, dataSpec.length)
@@ -141,11 +154,18 @@ class VaultBlobDataSource(
         var encryptedOffset = 0
         for (chunk in firstChunk..lastChunk) {
             val encryptedLength = lay.encryptedChunkLength(chunk)
-            val encryptedChunk = encrypted.copyOfRange(
-                encryptedOffset,
-                encryptedOffset + encryptedLength,
-            )
-            val plain = VaultCrypto.decryptEncryptedChunk(key, encryptedChunk)
+            val plain = if (chunk == cachedChunkIndex && cachedChunkPlain != null) {
+                cachedChunkPlain!!
+            } else {
+                val encryptedChunk = encrypted.copyOfRange(
+                    encryptedOffset,
+                    encryptedOffset + encryptedLength,
+                )
+                VaultCrypto.decryptEncryptedChunk(key, encryptedChunk).also {
+                    cachedChunkIndex = chunk
+                    cachedChunkPlain = it
+                }
+            }
             if (chunk == firstChunk && position == 0L && copied == 0) {
                 val head = plain.take(16).toByteArray()
                 val hex = head.joinToString("") { "%02x".format(it) }
