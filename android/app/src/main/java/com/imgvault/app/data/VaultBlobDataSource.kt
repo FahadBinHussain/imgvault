@@ -1,6 +1,7 @@
 package com.imgvault.app.data
 
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -82,6 +83,9 @@ class VaultBlobDataSource(
     internal fun openAt(startPosition: Long, length: Long): Long {
         val first = fetchRange(0, (VaultCrypto.VAULT_HEADER_SIZE - 1).toLong())
         val parsed = VaultCrypto.parseVaultBlobHeader(first)
+        Log.d("VaultBlob", "openAt start=$startPosition header=" +
+            first.take(4).toByteArray().toString(Charsets.US_ASCII) +
+            " parsed=" + (parsed?.let { "IVG1 total=${it.total} chunk=${it.chunkSize}" } ?: "null (legacy)"))
         if (parsed == null) {
             // legacy single-shot: no chunk layout to stream from
             legacyPlain = VaultCrypto.decryptRaw(key, fetchAll())
@@ -142,6 +146,12 @@ class VaultBlobDataSource(
                 encryptedOffset + encryptedLength,
             )
             val plain = VaultCrypto.decryptEncryptedChunk(key, encryptedChunk)
+            if (chunk == firstChunk && position == 0L && copied == 0) {
+                val head = plain.take(16).toByteArray()
+                val hex = head.joinToString("") { "%02x".format(it) }
+                val ascii = head.map { if (it in 32..126) it.toInt().toChar() else '.' }.joinToString("")
+                Log.d("VaultBlob", "first plain bytes hex=$hex ascii=$ascii")
+            }
             val sliceStart = maxOf(position, chunkPlainStart)
             val sliceEnd = minOf(lastPlain, chunkPlainStart + plain.size)
             val sliceLength = (sliceEnd - sliceStart).toInt()
