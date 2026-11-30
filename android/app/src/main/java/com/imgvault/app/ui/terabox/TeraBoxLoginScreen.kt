@@ -152,14 +152,21 @@ fun TeraBoxLoginScreen(
                         // been captured yet, clear any stale WebView cookies
                         // first so a dead seeded cookie cannot poison the
                         // fresh sign-in.
+                        // Load the login page directly, NOT the landing
+                        // page: the mobile landing page's menu has no
+                        // sign-in entry at all, so a user who lands there
+                        // cannot sign in. /login is a real page (HTTP 200).
+                        // After sign-in TeraBox goes to the drive, where
+                        // window.jsToken exists and syncFromWebView captures
+                        // the fresh cookie + token.
                         webView = this
                         val hasToken = settingsRepo.teraboxJsToken?.isNotBlank() == true
                         if (!hasToken) {
                             CookieManager.getInstance().removeAllCookies {
-                                loadUrl("https://www.terabox.com/")
+                                loadUrl("https://www.terabox.com/login")
                             }
                         } else {
-                            loadUrl("https://www.terabox.com/")
+                            loadUrl("https://www.terabox.com/login")
                         }
                     }
                 },

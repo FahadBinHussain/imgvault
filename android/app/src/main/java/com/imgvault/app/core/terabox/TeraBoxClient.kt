@@ -67,10 +67,29 @@ class TeraBoxClient(
             get() = thumbUrl3.ifEmpty { thumbUrl2 }.ifEmpty { thumbUrl1 }.ifEmpty { thumbIcon }
     }
 
-    /** the session cookie from Settings, or null when the user has not set it */
+    /**
+     * The session cookie from Settings, cleaned before it is sent. The
+     * raw string Edge gives back has duplicate names (two g_state, two
+     * csrfToken, two ndut_fmt) and the g_state values are JSON with \"
+     * escapes — a raw header with those confuses TeraBox's cookie parser.
+     * Drop g_state entirely and keep only the last value per name.
+     */
     private fun cookie(): String? {
         val raw = settings.teraboxCookie?.trim().orEmpty()
-        return raw.ifEmpty { null }
+        if (raw.isEmpty()) return null
+        val byName = linkedMapOf<String, String>()
+        raw.split(";").forEach { part ->
+            val p = part.trim()
+            val eq = p.indexOf("=")
+            if (eq > 0) {
+                val name = p.substring(0, eq).trim()
+                if (name.isNotEmpty() && name != "g_state") {
+                    byName[name] = p.substring(eq + 1).trim()
+                }
+            }
+        }
+        if (byName.isEmpty()) return null
+        return byName.entries.joinToString("; ") { (n, v) -> "$n=$v" }
     }
 
     fun hasCookie(): Boolean = !cookie().isNullOrBlank()
