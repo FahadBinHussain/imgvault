@@ -144,6 +144,12 @@ fun SettingsScreen(
                 onValueChange = viewModel::setTeraboxCookieDraft,
                 stored = secrets.hasTeraboxCookie,
             )
+            SecretField(
+                label = "TeraBox jsToken",
+                value = secrets.teraboxJsTokenDraft,
+                onValueChange = viewModel::setTeraboxJsTokenDraft,
+                stored = secrets.hasTeraboxJsToken,
+            )
             OutlinedButton(
                 onClick = onOpenTeraBoxLogin,
                 modifier = Modifier.fillMaxWidth(),

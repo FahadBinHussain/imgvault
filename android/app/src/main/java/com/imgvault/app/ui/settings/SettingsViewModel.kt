@@ -28,12 +28,14 @@ data class SecretState(
     val hasImgbbApiKey: Boolean = false,
     val hasPixvidApiKey: Boolean = false,
     val hasTeraboxCookie: Boolean = false,
+    val hasTeraboxJsToken: Boolean = false,
     val neonUrlDraft: String = "",
     val telegramBotTokenDraft: String = "",
     val telegramChannelDraft: String = "",
     val imgbbApiKeyDraft: String = "",
     val pixvidApiKeyDraft: String = "",
     val teraboxCookieDraft: String = "",
+    val teraboxJsTokenDraft: String = "",
 )
 
 /**
@@ -78,6 +80,7 @@ class SettingsViewModel : ViewModel() {
     fun setPixvidApiKeyDraft(value: String) = setDraft { it.copy(pixvidApiKeyDraft = value) }
 
     fun setTeraboxCookieDraft(value: String) = setDraft { it.copy(teraboxCookieDraft = value) }
+    fun setTeraboxJsTokenDraft(value: String) = setDraft { it.copy(teraboxJsTokenDraft = value) }
 
     fun setDefaultGallerySource(value: String) {
         viewModelScope.launch { repository.setDefaultGallerySource(value) }
@@ -126,6 +129,10 @@ class SettingsViewModel : ViewModel() {
                     }
                     if (drafts.teraboxCookieDraft.isNotBlank()) {
                         repository.teraboxCookie = drafts.teraboxCookieDraft.trim()
+                    }
+                    if (drafts.teraboxJsTokenDraft.isNotBlank()) {
+                        repository.teraboxJsToken = drafts.teraboxJsTokenDraft.trim()
+                        repository.teraboxJsTokenAtMs = System.currentTimeMillis()
                     }
                 }
                 val current = settings.value
@@ -192,6 +199,7 @@ class SettingsViewModel : ViewModel() {
                     hasImgbbApiKey = !repository.imgbbApiKey.isNullOrBlank(),
                     hasPixvidApiKey = !repository.pixvidApiKey.isNullOrBlank(),
                     hasTeraboxCookie = !repository.teraboxCookie.isNullOrBlank(),
+                    hasTeraboxJsToken = !repository.teraboxJsToken.isNullOrBlank(),
                 )
             }
             _secrets.value = _secrets.value.copy(
@@ -201,6 +209,7 @@ class SettingsViewModel : ViewModel() {
                 hasImgbbApiKey = flags.hasImgbbApiKey,
                 hasPixvidApiKey = flags.hasPixvidApiKey,
                 hasTeraboxCookie = flags.hasTeraboxCookie,
+                hasTeraboxJsToken = flags.hasTeraboxJsToken,
             )
         }
     }
