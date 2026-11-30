@@ -109,10 +109,21 @@ class TeraBoxSessionRefresher(
                     // has the cookies loads it logged-out (no jsToken).
                     // The setCookie callback is unreliable (may never fire,
                     // and it trips StrictMode disk reads) — fire-and-forget
-                    // the seeds, flush, then load after a short settle delay.
+                    // the seeds, flush, then load.
+                    // Seed for BOTH hosts: a host-only cookie set for
+                    // www.terabox.com is not sent to dm.terabox.com, and
+                    // the homepage redirects there — without the cookie it
+                    // bounces back, ERR_TOO_MANY_REDIRECTS (1.0.29 trap).
+                    val hosts = listOf(
+                        "https://www.terabox.com",
+                        "https://dm.terabox.com",
+                        "https://terabox.com",
+                    )
                     byName.forEach { (n, v) ->
-                        CookieManager.getInstance()
-                            .setCookie("https://www.terabox.com", "$n=$v")
+                        hosts.forEach { host ->
+                            CookieManager.getInstance()
+                                .setCookie(host, "$n=$v")
+                        }
                     }
                     CookieManager.getInstance().flush()
                     // Settings + client BEFORE loadUrl: loadUrl first
