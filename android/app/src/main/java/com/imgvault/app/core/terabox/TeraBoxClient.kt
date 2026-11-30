@@ -374,6 +374,43 @@ class TeraBoxClient(
         return info?.get("dlink")?.jsonPrimitive?.content?.ifEmpty { null }
     }
 
+    /**
+     * The dlink + best thumbnail for a file at a KNOWN path, in one
+     * /api/filemetas call — no root-listing lookup. The uploader calls
+     * this right after create with the path it just created: the fresh
+     * file is often not in the (cached) root listing yet, so resolving
+     * through listRoot returns an empty dlink and the gallery tile shows
+     * the broken placeholder (1.0.39). Returns ("", "") when the API
+     * refuses, and the caller logs it loudly.
+     */
+    suspend fun fileLinks(path: String): Pair<String, String> {
+        if (cookie() == null) {
+            Log.w(tag, "terabox fileLinks: no cookie set")
+            return "" to ""
+        }
+        val cookie = cookie() ?: return "" to ""
+        val token = jsToken() ?: return "" to ""
+        val url = apiUrl("/api/filemetas", token, mapOf(
+            "target" to "[\"$path\"]",
+            "dlink" to "1",
+            "origin" to "dlna",
+        ))
+        val obj = apiGet(url, cookie) ?: return "" to ""
+        val errno = obj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
+        if (errno != 0) {
+            Log.w(tag, "terabox /api/filemetas errno=$errno for $path")
+            return "" to ""
+        }
+        val info = obj["info"]?.jsonArray?.firstOrNull()?.jsonObject
+        val dlink = info?.get("dlink")?.jsonPrimitive?.content.orEmpty()
+        val thumbs = info?.get("thumbs")?.jsonObject
+        val thumb = thumbs?.get("url3")?.jsonPrimitive?.content.orEmpty()
+            .ifEmpty { thumbs?.get("url2")?.jsonPrimitive?.content.orEmpty() }
+            .ifEmpty { thumbs?.get("url1")?.jsonPrimitive?.content.orEmpty() }
+            .ifEmpty { thumbs?.get("icon")?.jsonPrimitive?.content.orEmpty() }
+        return dlink to thumb
+    }
+
     companion object {
         private const val API_BASE = "https://dm.terabox.com"
         private const val TOKEN_BASE = "https://www.terabox.com"

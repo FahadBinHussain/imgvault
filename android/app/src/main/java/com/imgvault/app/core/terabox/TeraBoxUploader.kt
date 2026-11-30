@@ -99,7 +99,11 @@ class TeraBoxUploader(
                 )
             }
             if (pre["return_type"]?.jsonPrimitive?.content?.toIntOrNull() == 2) {
-                return@withContext finishUpload(path, size)
+                // Rapid upload: the file already exists server-side.
+                // precreate names its fs_id, so finishUpload can resolve
+                // the dlink by path without a listing lookup.
+                val existingFsId = pre["fs_id"]?.jsonPrimitive?.content.orEmpty()
+                return@withContext finishUpload(path, existingFsId, size)
             }
             val uploadId = pre["uploadid"]?.jsonPrimitive?.content.orEmpty()
             if (uploadId.isEmpty()) {
@@ -152,16 +156,28 @@ class TeraBoxUploader(
                 )
             }
             val createdPath = created["path"]?.jsonPrimitive?.content?.ifBlank { path } ?: path
-            finishUpload(createdPath, size)
+            val createdFsId = created["fs_id"]?.jsonPrimitive?.content.orEmpty()
+            finishUpload(createdPath, createdFsId, size)
         }
     }
 
-    private suspend fun finishUpload(path: String, size: Long): TeraBoxUploadResult {
-        val files = client.listRootFiles()
-        val fsId = files.firstOrNull { it.path == path }?.fsId.orEmpty()
-        val dlink = if (fsId.isNotEmpty()) client.resolveDlink(fsId, "").orEmpty() else ""
-        val thumb = if (fsId.isNotEmpty()) client.resolveThumbnail(fsId).orEmpty() else ""
-        return TeraBoxUploadResult(path = path, fsId = fsId, dlink = dlink, thumbUrl = thumb, sizeBytes = size)
+    private suspend fun finishUpload(path: String, fsId: String, size: Long): TeraBoxUploadResult {
+        // Resolve the dlink + thumbnail by PATH, not through the root
+        // listing: the file we just created is often not in the listing
+        // yet, and a listing lookup returns an empty dlink — the gallery
+        // tile then shows the broken placeholder (1.0.39). The fs_id
+        // comes from the create response when present; the listing is
+        // only the fallback when create did not return one.
+        val (dlink, thumb) = client.fileLinks(path)
+        val resolvedFsId = fsId.ifEmpty {
+            client.listRootFiles().firstOrNull { it.path == path }?.fsId.orEmpty()
+        }
+        if (dlink.isEmpty()) {
+            Log.w(tag, "terabox upload: filemetas returned no dlink for $path")
+        }
+        return TeraBoxUploadResult(
+            path = path, fsId = resolvedFsId, dlink = dlink, thumbUrl = thumb, sizeBytes = size,
+        )
     }
 
     private suspend fun locateUploadHost(cookie: String): String {
