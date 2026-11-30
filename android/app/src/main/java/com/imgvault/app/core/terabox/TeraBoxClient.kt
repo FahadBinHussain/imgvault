@@ -408,7 +408,7 @@ class TeraBoxClient(
                 "TeraBox has no jsToken — open the gallery once so the session refreshes, then retry.",
             )
         val size = localFile.length()
-        val safeName = remoteName.replace(Regex("[^A-Za-z0-9._\- ]"), "_").ifBlank { "upload" }
+        val safeName = remoteName.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "upload" }
         val path = "/$safeName"
         val chunkSize = UPLOAD_CHUNK_SIZE
         val chunkCount = maxOf(1, ((size + chunkSize - 1) / chunkSize).toInt())
