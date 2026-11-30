@@ -146,21 +146,18 @@ class VaultBlobDataSource(
         val lastPlain = minOf(position + toRead, total)
         val firstChunk = (position / lay.chunkSize).toInt()
         val lastChunk = ((lastPlain - 1) / lay.chunkSize).toInt()
-        val span = ivg1EncryptedSpan(total, lay.chunkSize, position, lastPlain)
-        val encrypted = fetchRange(span.first, span.second)
 
         var copied = 0
         var chunkPlainStart = firstChunk.toLong() * lay.chunkSize
-        var encryptedOffset = 0
         for (chunk in firstChunk..lastChunk) {
-            val encryptedLength = lay.encryptedChunkLength(chunk)
             val plain = if (chunk == cachedChunkIndex && cachedChunkPlain != null) {
                 cachedChunkPlain!!
             } else {
-                val encryptedChunk = encrypted.copyOfRange(
-                    encryptedOffset,
-                    encryptedOffset + encryptedLength,
-                )
+                // Fetch ONLY this chunk's encrypted bytes (not the whole
+                // span) and decrypt once; the next read serves from cache.
+                val start = lay.encryptedChunkOffset(chunk)
+                val end = start + lay.encryptedChunkLength(chunk) - 1
+                val encryptedChunk = fetchRange(start, end)
                 VaultCrypto.decryptEncryptedChunk(key, encryptedChunk).also {
                     cachedChunkIndex = chunk
                     cachedChunkPlain = it
@@ -184,7 +181,6 @@ class VaultBlobDataSource(
                 )
                 copied += sliceLength
             }
-            encryptedOffset += encryptedLength
             chunkPlainStart += lay.chunkSize
         }
         position += copied
