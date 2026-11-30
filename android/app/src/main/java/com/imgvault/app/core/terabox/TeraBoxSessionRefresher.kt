@@ -89,11 +89,28 @@ class TeraBoxSessionRefresher(
                             }
                         }
                     }
-                    byName.forEach { (n, v) ->
-                        CookieManager.getInstance()
-                            .setCookie("https://www.terabox.com", "$n=$v")
+                    // setCookie is ASYNC: loading the page before the jar
+                    // has the cookies loads it logged-out (no jsToken).
+                    // Wait for every setCookie callback, then load.
+                    val entries = byName.entries.toList()
+                    var remaining = entries.size
+                    val loadPage = {
+                        CookieManager.getInstance().flush()
+                        webView.loadUrl(HOMEPAGE)
                     }
-                    CookieManager.getInstance().flush()
+                    if (entries.isEmpty()) {
+                        loadPage()
+                    } else {
+                        entries.forEach { (n, v) ->
+                            CookieManager.getInstance().setCookie(
+                                "https://www.terabox.com",
+                                "$n=$v",
+                            ) {
+                                remaining--
+                                if (remaining <= 0) loadPage()
+                            }
+                        }
+                    }
                     webView.settings.javaScriptEnabled = true
                     webView.settings.domStorageEnabled = true
                     webView.settings.userAgentString = DESKTOP_UA
@@ -101,11 +118,14 @@ class TeraBoxSessionRefresher(
                     webView.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView, url: String?) {
                             super.onPageFinished(view, url)
-                            val freshCookie = CookieManager.getInstance()
-                                .getCookie("https://www.terabox.com").orEmpty()
-                            view.evaluateJavascript(
-                                "(function(){return window.jsToken||''})()",
-                            ) { raw ->
+                            // window.jsToken is set by page JS after load;
+                            // read it 2s later, not at the finish instant.
+                            view.postDelayed({
+                                val freshCookie = CookieManager.getInstance()
+                                    .getCookie("https://www.terabox.com").orEmpty()
+                                view.evaluateJavascript(
+                                    "(function(){return window.jsToken||''})()",
+                                ) { raw ->
                                 val token = raw?.trim()?.trim('"').orEmpty()
                                 var ok = false
                                 if (token.length >= 10) {
@@ -128,9 +148,10 @@ class TeraBoxSessionRefresher(
                                         "terabox session refresh: homepage had no jsToken",
                                     )
                                 }
-                                view.destroy()
-                                if (cont.isActive) cont.resume(ok)
-                            }
+                                    view.destroy()
+                                    if (cont.isActive) cont.resume(ok)
+                                }
+                            }, 2000)
                         }
 
                         override fun onReceivedError(
@@ -147,7 +168,6 @@ class TeraBoxSessionRefresher(
                             if (cont.isActive) cont.resume(false)
                         }
                     }
-                    webView.loadUrl(HOMEPAGE)
                 }
             }
         } ?: run {
