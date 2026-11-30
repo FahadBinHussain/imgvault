@@ -258,8 +258,22 @@ private fun VideoPane(
     modifier: Modifier = Modifier,
 ) {
     val link = item.displayVideo(provider)
-    val url = link?.url.orEmpty()
+    val storedUrl = link?.url.orEmpty()
     val context = LocalContext.current
+    // A stored TeraBox dlink expires in 8h, so mint a fresh one on open.
+    // Without this the player (or the WebView) gets error 31360
+    // "expire time out error" from the stale link.
+    val fsId = item.teraboxFsId
+    val freshDlink by produceState<String?>(initialValue = null, fsId, item.title) {
+        value = if (fsId.isNotEmpty()) {
+            runCatching {
+                ServiceLocator.teraBoxClient.resolveDlink(fsId, item.title)
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val url = freshDlink ?: storedUrl
     when {
         url.isEmpty() -> DetailMessage(
             title = "This video has no video host link",
@@ -268,8 +282,10 @@ private fun VideoPane(
             modifier = modifier,
         )
 
-        // a host that serves the FILE can be played right here
-        isDirectMediaUrl(url) -> {
+        // a host that serves the FILE can be played right here. A TeraBox
+        // dlink IS the file even though its path has no .mp4 ending
+        // (dm-d.terabox.com/file/<hash>?sign=...), so it counts as direct.
+        isDirectMediaUrl(url) || isTeraBoxDlink(url) -> {
             val exoPlayer = remember(item.id) { ExoPlayer.Builder(context).build() }
 
             DisposableEffect(exoPlayer) {
@@ -377,6 +393,13 @@ private fun WebVideoPane(
 private fun isDirectMediaUrl(url: String): Boolean {
     val path = url.substringBefore('?').substringBefore('#').lowercase()
     return MEDIA_FILE_ENDINGS.any { path.endsWith(it) }
+}
+
+/** A TeraBox dlink serves the file itself, extension or not. */
+private fun isTeraBoxDlink(url: String): Boolean {
+    val host = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
+    return host == "dm-d.terabox.com" || host == "dm.terabox.com" ||
+        host.endsWith(".dm-d.terabox.com") || host.endsWith(".dm.terabox.com")
 }
 
 private val MEDIA_FILE_ENDINGS = listOf(
