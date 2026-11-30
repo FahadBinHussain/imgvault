@@ -356,6 +356,24 @@ legacy mipmaps 48/72/96/144/192 + round, and the adaptive background is
 entirely — it still lives in the extension (`nextgen-extension/public/
 icon128.png`) and the extension was NOT re-branded here.
 
+## TeraBox session storage — reversed 2026-11-30 (full notes in ~/workspace/terabox-rev/TERABOX_SESSION_REVERSE.md)
+
+TeraBox 4.27.5 stores its session in `account.db` (SQLite table `info`):
+`account_bduss` (NOT NULL) + `account_ptoken` + `account_stoken`; the
+`ndus` cookie is DERIVED from bduss/stoken via the passport API
+(`getNdus`/`getNduss`), not stored raw. MMKV (`mmkv.default`,
+`mmkv.default2`) holds app state, not auth tokens. **Cross-app read is
+impossible:** `allowBackup=false`, no root, and the `AccountProvider`
+(`com.dubox.drive.account`) is `exported=false` (live SecurityException
+confirmed). The exported `MMKVProvider` only answers `call()`, not
+`query()`, and the tokens aren't in MMKV. The exported OAuth provider
+only returns `is_login=1`. So the ImgVault app must obtain its OWN
+session — it cannot extract TeraBox's. TeraBox's own WebView login
+captures `ndus` with a JS bridge (`window.__tbFix`) that hooks
+`/passport/ssologin` and posts the result to a `dubox://` deep link;
+the durable method is a native Baidu Passport login (vault email +
+password → bduss/stoken/ptoken → derive ndus → store like account.db).
+
 ## 1.0.21 — Settings gains a TeraBox jsToken paste field (thumbnails WORK)
 
 The plain-HTTP jsToken scrape is DEAD: TeraBox now gates the homepage
