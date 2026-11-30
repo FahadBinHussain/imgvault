@@ -83,6 +83,18 @@ class GalleryRepository(
             if (thumbUrl.isNotEmpty()) append(",\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"")
             if (telegramFileId.isNotEmpty()) append(",\"telegramFileId\":\"$telegramFileId\"")
             if (telegramMessageId != 0L) append(",\"telegramMessageId\":$telegramMessageId")
+            // The grid only reads imageHosts / videoHosts for the picture
+            // (MediaItem.displayImage / thumbnail). A top-level
+            // teraboxDirectUrl is invisible to it — a video finds it via
+            // videoHosts' top-level fallback, an image shows the broken
+            // placeholder. So nest the host link where the grid looks.
+            if (teraboxDirectUrl.isNotEmpty()) {
+                val hostJson = "{\"url\":\"${teraboxWatchUrl.replace("\"", "")}\"," +
+                    "\"directUrl\":\"${teraboxDirectUrl.replace("\"", "")}\"," +
+                    "\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"}"
+                if (isVideo) append(",\"videoHosts\":{\"terabox\":$hostJson}")
+                else append(",\"imageHosts\":{\"terabox\":$hostJson}")
+            }
             append("}")
         }
         val sql = """
