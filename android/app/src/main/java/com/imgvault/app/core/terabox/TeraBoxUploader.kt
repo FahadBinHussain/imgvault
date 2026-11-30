@@ -189,22 +189,16 @@ class TeraBoxUploader(
         filename: String,
         cookie: String,
     ): String = withContext(Dispatchers.IO) {
-        val qp = buildString {
-            fun add(key: String, value: String) {
-                if (isNotEmpty()) append('&')
-                append(URLEncoder.encode(key, "UTF-8"))
-                append('=')
-                append(URLEncoder.encode(value, "UTF-8"))
-            }
-            add("method", "upload")
-            add("path", path)
-            add("uploadid", uploadId)
-            add("partseq", partSeq.toString())
-            add("app_id", "250528")
-            add("web", "1")
-            add("channel", "dubox")
-            add("clienttype", "0")
-        }
+        val qp = queryString(
+            "method" to "upload",
+            "path" to path,
+            "uploadid" to uploadId,
+            "partseq" to partSeq.toString(),
+            "app_id" to "250528",
+            "web" to "1",
+            "channel" to "dubox",
+            "clienttype" to "0",
+        )
         val url = "https://$host/rest/2.0/pcs/superfile2?$qp"
         var lastError: Exception? = null
         for (attempt in 0..2) {
@@ -272,21 +266,21 @@ class TeraBoxUploader(
     }
 
     private fun apiUrl(pathname: String, jsToken: String?, params: Map<String, String>): String {
-        val qp = StringBuilder()
-        fun add(key: String, value: String) {
-            if (qp.isNotEmpty()) qp.append('&')
-            qp.append(URLEncoder.encode(key, "UTF-8"))
-            qp.append('=')
-            qp.append(URLEncoder.encode(value, "UTF-8"))
-        }
-        add("app_id", "250528")
-        add("web", "1")
-        add("channel", "dubox")
-        add("clienttype", "0")
-        if (!jsToken.isNullOrEmpty()) add("jsToken", jsToken)
-        params.forEach { (k, v) -> add(k, v) }
-        return "$API_BASE$pathname?$qp"
+        val base = listOf(
+            "app_id" to "250528",
+            "web" to "1",
+            "channel" to "dubox",
+            "clienttype" to "0",
+        ) + (if (!jsToken.isNullOrEmpty()) listOf("jsToken" to jsToken) else emptyList()) +
+            params.entries.map { it.key to it.value }
+        return "$API_BASE$pathname?" + queryString(*base.toTypedArray())
     }
+
+    /** a URL-encoded query string from key/value pairs */
+    private fun queryString(vararg pairs: Pair<String, String>): String =
+        pairs.joinToString("&") { (k, v) ->
+            URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8")
+        }
 
     /** a JSON array of strings, built by hand (no serializer import needed) */
     private fun jsonArrayOfStrings(values: List<String>): String =
