@@ -1,8 +1,10 @@
 package com.imgvault.app.data
 
+import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.crypto.VaultCrypto
 import com.imgvault.app.core.crypto.VaultConfig
 import com.imgvault.app.core.crypto.VaultKeyBinding
+import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.core.neon.NeonClient
 import com.imgvault.app.core.neon.asBooleanOrFalse
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
@@ -397,7 +399,22 @@ class VaultRepository(
                     "telegram" -> runCatching { telegramFileUrl(item.raw.encryptedBlobFileId) }
                         .onSuccess { candidates += "telegram" to it }
                         .onFailure { failures += "telegram: ${it.message}" }
-                    "terabox" -> candidates += "terabox" to item.raw.encryptedBlobUrl
+                    "terabox" -> {
+                        // A stored TeraBox dlink expires in 8h — the player
+                        // gets HTTP 403 on the Range read. Mint a fresh one
+                        // from the blob file's fs_id (same as gallery video);
+                        // fall back to the stored link when that fails.
+                        val stored = item.raw.encryptedBlobUrl
+                        val fsId = TeraBoxClient.fsIdFromUrl(stored)
+                        val fresh = if (fsId.isNotEmpty()) {
+                            runCatching {
+                                ServiceLocator.teraBoxClient.resolveDlink(fsId, "")
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        candidates += "terabox" to (fresh ?: stored)
+                    }
                 }
             }
             if (candidates.isEmpty()) {
