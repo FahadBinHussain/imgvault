@@ -111,6 +111,19 @@ class TeraBoxClient(
      */
     private suspend fun jsToken(forceFresh: Boolean = false): String? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        // The session refresher (headless WebView) can save a NEW token
+        // while this client still holds an OLD one in memory. The stored
+        // token's timestamp is the authority: when it is newer than the
+        // cached one, the cached one is stale and must not be returned.
+        val storedFirst = settings.teraboxJsToken?.trim().orEmpty()
+        val storedFirstAt = settings.teraboxJsTokenAtMs
+        if (!forceFresh && storedFirst.length >= 10 && storedFirstAt > 0 &&
+            storedFirstAt > jsTokenAtMs && now - storedFirstAt < JS_TOKEN_TTL_MS
+        ) {
+            cachedJsToken = storedFirst
+            jsTokenAtMs = storedFirstAt
+            return@withContext storedFirst
+        }
         if (!forceFresh && cachedJsToken != null && now - jsTokenAtMs < JS_TOKEN_TTL_MS) {
             return@withContext cachedJsToken
         }

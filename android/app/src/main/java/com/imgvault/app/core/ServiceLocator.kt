@@ -4,6 +4,7 @@ import android.content.Context
 import com.imgvault.app.core.security.SecureStore
 import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.core.terabox.TeraBoxClient
+import com.imgvault.app.core.terabox.TeraBoxSessionRefresher
 import com.imgvault.app.data.GalleryRepository
 import com.imgvault.app.data.VaultRepository
 import java.io.File
@@ -44,4 +45,14 @@ object ServiceLocator {
 
     /** resolves fresh TeraBox thumbnails + dlinks in-app (no extension needed) */
     val teraBoxClient: TeraBoxClient by lazy { TeraBoxClient(settings, http) }
+
+    /**
+     * Keeps the TeraBox session alive the way TeraBox itself does: a
+     * headless WebView refreshes the perishable jsToken from the durable
+     * session cookie, so the user never has to paste a token or log in
+     * again. The gallery triggers it when the stored token is stale.
+     */
+    val teraBoxSessionRefresher: TeraBoxSessionRefresher by lazy {
+        TeraBoxSessionRefresher(settings)
+    }
 }

@@ -1,0 +1,155 @@
+package com.imgvault.app.core.terabox
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.util.Log
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.imgvault.app.core.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+/**
+ * Keeps the TeraBox session alive the way TeraBox itself does.
+ *
+ * TeraBox stores its session as a durable cookie (bduss/ndus, good for
+ * days) and a perishable jsToken (~12h), and its own app + extension
+ * refresh the token in a real browser — the extension with a hidden tab,
+ * the app with its login WebView. A plain HTTP fetch of the homepage is
+ * dead: TeraBox gates scripted clients (redirect to /simple-verify, 8 KB
+ * stripped page) even with a valid cookie.
+ *
+ * This refresher is the app's hidden tab: a headless WebView (never
+ * attached to a window) that loads the TeraBox homepage with the stored
+ * session cookie, reads window.jsToken + the fresh cookie out of it, and
+ * stores both. The gallery calls it when the stored jsToken is stale, so
+ * the user never has to paste a token or log in again — the session
+ * refreshes itself every time the gallery opens with an old token.
+ *
+ * The WebView must be created on the main thread, and it needs an
+ * Activity context. The cookie is seeded into CookieManager first: the
+ * Settings-pasted cookie never reached the WebView's own cookie jar, so
+ * without seeding the homepage would load logged-out (no jsToken).
+ * Seeding + loading the HOMEPAGE is safe — the 1.0.16 captcha loop came
+ * from seeding + loading the LOGIN page, which is a different flow.
+ */
+class TeraBoxSessionRefresher(
+    private val settings: SettingsRepository,
+) {
+    private val tag = "ImgVault"
+
+    companion object {
+        private const val HOMEPAGE = "https://www.terabox.com/"
+        private const val TIMEOUT_MS = 30_000L
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+
+    /**
+     * Refresh the jsToken (+ cookie) via a headless WebView.
+     * Returns true when a fresh token (>= 10 chars) was captured and stored.
+     * Returns false when there is no stored cookie to refresh with, the
+     * page had no token, or the load timed out — the caller keeps the old
+     * token / falls back to the paste field, and the failure is loud in
+     * logcat, never silent.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    suspend fun refresh(context: Context): Boolean {
+        val cookie = settings.teraboxCookie?.trim().orEmpty()
+        if (cookie.isEmpty() || !cookie.contains("ndus=")) {
+            Log.w(tag, "terabox session refresh: no stored cookie, cannot refresh")
+            return false
+        }
+        return withTimeoutOrNull(TIMEOUT_MS) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
+                    val webView = WebView(context)
+                    // Seed the stored session cookie so the homepage
+                    // loads logged-in (with window.jsToken).
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    cookie.split(";").forEach { part ->
+                        val p = part.trim()
+                        if (p.isNotEmpty()) {
+                            CookieManager.getInstance()
+                                .setCookie("https://www.terabox.com", p)
+                        }
+                    }
+                    CookieManager.getInstance().flush()
+                    webView.settings.javaScriptEnabled = true
+                    webView.settings.domStorageEnabled = true
+                    webView.settings.userAgentString = DESKTOP_UA
+                    cont.invokeOnCancellation { runCatching { webView.destroy() } }
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            super.onPageFinished(view, url)
+                            val freshCookie = CookieManager.getInstance()
+                                .getCookie("https://www.terabox.com").orEmpty()
+                            view.evaluateJavascript(
+                                "(function(){return window.jsToken||''})()",
+                            ) { raw ->
+                                val token = raw?.trim()?.trim('"').orEmpty()
+                                var ok = false
+                                if (token.length >= 10) {
+                                    CoroutineScope(Dispatchers.IO).launch {
+                                        settings.teraboxJsToken = token
+                                        settings.teraboxJsTokenAtMs =
+                                            System.currentTimeMillis()
+                                        if (freshCookie.contains("ndus=")) {
+                                            settings.teraboxCookie = freshCookie
+                                        }
+                                    }
+                                    Log.i(
+                                        tag,
+                                        "terabox session refresh: fresh jsToken captured",
+                                    )
+                                    ok = true
+                                } else {
+                                    Log.w(
+                                        tag,
+                                        "terabox session refresh: homepage had no jsToken",
+                                    )
+                                }
+                                view.destroy()
+                                if (cont.isActive) cont.resume(ok)
+                            }
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView,
+                            request: android.webkit.WebResourceRequest?,
+                            error: android.webkit.WebResourceError?,
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            Log.w(
+                                tag,
+                                "terabox session refresh: page error ${error?.description}",
+                            )
+                            view.destroy()
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    }
+                    webView.loadUrl(HOMEPAGE)
+                }
+            }
+        } ?: run {
+            Log.w(tag, "terabox session refresh: timed out after ${TIMEOUT_MS}ms")
+            false
+        }
+    }
+
+    /** True when the stored jsToken is older than [maxAgeMs] (or missing). */
+    fun isTokenStale(maxAgeMs: Long): Boolean {
+        val token = settings.teraboxJsToken?.trim().orEmpty()
+        if (token.length < 10) return true
+        val at = settings.teraboxJsTokenAtMs
+        if (at <= 0) return true
+        return System.currentTimeMillis() - at > maxAgeMs
+    }
+}

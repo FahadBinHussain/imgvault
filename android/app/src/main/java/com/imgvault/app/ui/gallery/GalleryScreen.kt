@@ -93,6 +93,29 @@ fun GalleryScreen(
     val provider by viewModel.provider.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
 
+    // Keep the TeraBox session alive the way TeraBox itself does: the
+    // jsToken is perishable (~12h) while the session cookie is durable
+    // (days). When the gallery opens with a stale token, refresh it
+    // silently in a headless WebView (the app's hidden tab — a real
+    // browser, so TeraBox serves the logged-in page with a fresh token)
+    // before the tiles try to mint fresh thumbnails. No paste, no login.
+    // Runs at most once per gallery open, only when a cookie exists.
+    // After a successful refresh the gallery reloads so the tiles
+    // re-resolve thumbnails with the fresh token.
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        val refresher = ServiceLocator.teraBoxSessionRefresher
+        val staleAfterMs = 11L * 60 * 60 * 1000
+        if (refresher.isTokenStale(staleAfterMs)) {
+            val ok = runCatching { refresher.refresh(context) }.getOrDefault(false)
+            Log.i(
+                "ImgVault",
+                "terabox session auto-refresh on gallery open: ${if (ok) "fresh token" else "kept old token"}",
+            )
+            if (ok) viewModel.refresh()
+        }
+    }
+
     Scaffold(
         modifier = modifier,
         topBar = {
