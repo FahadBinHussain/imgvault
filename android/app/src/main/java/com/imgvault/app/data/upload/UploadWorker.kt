@@ -90,8 +90,11 @@ class UploadWorker(
         file: java.io.File,
         title: String,
     ) {
-        val client = ServiceLocator.teraBoxClient
-        val result = client.uploadFile(file, item.fileName) { uploaded, total ->
+        val uploader = com.imgvault.app.core.terabox.TeraBoxUploader(
+            ServiceLocator.teraBoxClient,
+            ServiceLocator.http,
+        )
+        val result = uploader.uploadFile(file, item.fileName) { uploaded, total ->
             val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
             runCatching { queue.update(item.copy(progress = pct)) }
         }

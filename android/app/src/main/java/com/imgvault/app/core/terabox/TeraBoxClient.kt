@@ -2,15 +2,8 @@ package com.imgvault.app.core.terabox
 
 import android.util.Log
 import com.imgvault.app.core.settings.SettingsRepository
-import java.io.File
-import java.io.FileInputStream
 import java.net.URLDecoder
 import java.net.URLEncoder
-import kotlinx.serialization.encodeToString
-import okhttp3.FormBody
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
-import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -100,6 +93,15 @@ class TeraBoxClient(
     }
 
     fun hasCookie(): Boolean = !cookie().isNullOrBlank()
+
+    /** the sanitized session cookie, for the uploader (null when not logged in) */
+    fun sessionCookie(): String? = cookie()
+
+    /** the current jsToken, for the uploader (null when no token is held) */
+    suspend fun currentJsToken(): String? = jsToken()
+
+    /** a fresh root listing, for the uploader (finds a file it just created) */
+    suspend fun listRootFiles(): List<TeraBoxFile> = listRoot(forceFresh = true)
 
     /**
      * The jsToken. First the one the TeraBox WebView login captured and
@@ -366,259 +368,6 @@ class TeraBoxClient(
         return info?.get("dlink")?.jsonPrimitive?.content?.ifEmpty { null }
     }
 
-    /**
-     * The result of a finished TeraBox upload: everything the gallery row
-     * needs (the file's path + id on the account, a fresh dlink, a thumb).
-     */
-    data class TeraBoxUploadResult(
-        val path: String,
-        val fsId: String,
-        val dlink: String,
-        val thumbUrl: String,
-        val sizeBytes: Long,
-    )
-
-    /**
-     * Upload a local file to the TeraBox account root — the PCS chunked
-     * protocol, ported from the extension's TeraBoxUploader
-     * (`nextgen-extension/src/utils/uploaders.js`):
-     *
-     *   precreate (block list of "absent" md5s) -> locateupload (the chunk
-     *   host) -> superfile2 (one 4 MB chunk at a time, each returns its
-     *   md5) -> create (finalise with the real md5 list) -> filemetas
-     *   (fresh dlink + thumbs).
-     *
-     * No resume in V1: a failed upload is retried whole by WorkManager and
-     * the queue keeps the file, so nothing is lost. A file that already
-     * exists server-side (`return_type == 2` on precreate) is a rapid
-     * upload — no bytes are sent at all. Throws ImgVaultException with the
-     * errno on any step, so the worker can fail loudly naming the step.
-     */
-    suspend fun uploadFile(
-        localFile: File,
-        remoteName: String,
-        onProgress: suspend (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
-    ): TeraBoxUploadResult = withContext(Dispatchers.IO) {
-        val cookie = cookie()
-            ?: throw com.imgvault.app.data.ImgVaultException(
-                "TeraBox has no session cookie — log in to TeraBox in Settings first.",
-            )
-        val token = jsToken()
-            ?: throw com.imgvault.app.data.ImgVaultException(
-                "TeraBox has no jsToken — open the gallery once so the session refreshes, then retry.",
-            )
-        val size = localFile.length()
-        val safeName = remoteName.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "upload" }
-        val path = "/$safeName"
-        val chunkSize = UPLOAD_CHUNK_SIZE
-        val chunkCount = maxOf(1, ((size + chunkSize - 1) / chunkSize).toInt())
-        val dummyBlocks = List(chunkCount) { ABSENT_BLOCK_MD5 }
-
-        // precreate
-        val pre = apiPost(
-            "/api/precreate",
-            token,
-            mapOf(
-                "path" to path,
-                "autoinit" to "1",
-                "target_path" to "/",
-                "block_list" to json.encodeToString(dummyBlocks),
-                "local_mtime" to (System.currentTimeMillis() / 1000).toString(),
-                "file_limit_switch_v34" to "true",
-            ),
-            cookie,
-        ) ?: throw com.imgvault.app.data.ImgVaultException("TeraBox precreate got no answer.")
-        val preErrno = pre["errno"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
-        if (preErrno != 0) {
-            throw com.imgvault.app.data.ImgVaultException(
-                "TeraBox precreate failed (errno $preErrno): " +
-                    (pre["errmsg"]?.jsonPrimitive?.content.orEmpty()),
-            )
-        }
-        if (pre["return_type"]?.jsonPrimitive?.content?.toIntOrNull() == 2) {
-            // rapid upload: the server already holds these exact bytes
-            return@withContext finishUpload(path, size)
-        }
-        val uploadId = pre["uploadid"]?.jsonPrimitive?.content.orEmpty()
-        if (uploadId.isEmpty()) {
-            throw com.imgvault.app.data.ImgVaultException("TeraBox precreate returned no uploadid.")
-        }
-
-        // locate the chunk host
-        val host = locateUploadHost(cookie)
-        val blockList = arrayOfNulls<String>(chunkCount)
-        var uploaded = 0L
-        FileInputStream(localFile).use { input ->
-            val buf = ByteArray(chunkSize)
-            for (part in 0 until chunkCount) {
-                var read = 0
-                while (read < chunkSize) {
-                    val n = input.read(buf, read, chunkSize - read)
-                    if (n < 0) break
-                    read += n
-                }
-                if (read <= 0) break
-                val md5 = uploadChunk(host, path, uploadId, part, buf.copyOf(read), safeName, cookie)
-                blockList[part] = md5
-                uploaded += read
-                onProgress(uploaded, size)
-            }
-        }
-        val complete = blockList.map { it ?: ABSENT_BLOCK_MD5 }
-        if (complete.any { it == ABSENT_BLOCK_MD5 }) {
-            throw com.imgvault.app.data.ImgVaultException("TeraBox upload left a chunk unconfirmed.")
-        }
-
-        // create (finalise)
-        val created = apiPost(
-            "/api/create",
-            token,
-            mapOf(
-                "path" to path,
-                "size" to size.toString(),
-                "uploadid" to uploadId,
-                "target_path" to "/",
-                "block_list" to json.encodeToString(complete),
-                "local_mtime" to (System.currentTimeMillis() / 1000).toString(),
-            ),
-            cookie,
-            extraParams = mapOf("isdir" to "0", "rtype" to "1"),
-        ) ?: throw com.imgvault.app.data.ImgVaultException("TeraBox create got no answer.")
-        val createErrno = created["errno"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
-        if (createErrno != 0) {
-            throw com.imgvault.app.data.ImgVaultException(
-                "TeraBox create failed (errno $createErrno): " +
-                    (created["errmsg"]?.jsonPrimitive?.content.orEmpty()),
-            )
-        }
-        val createdPath = created["path"]?.jsonPrimitive?.content?.ifBlank { path } ?: path
-        finishUpload(createdPath, size)
-    }
-
-    /** dlink + thumb for a file that now exists on the account */
-    private suspend fun finishUpload(path: String, size: Long): TeraBoxUploadResult {
-        val fsId = filePathToFsId(path)
-        val dlink = resolveDlink(fsId, "")
-        val thumb = if (fsId.isNotEmpty()) resolveThumbnail(fsId).orEmpty() else ""
-        return TeraBoxUploadResult(path = path, fsId = fsId, dlink = dlink.orEmpty(), thumbUrl = thumb, sizeBytes = size)
-    }
-
-    /** the fs_id of a file by its remote path (fresh listing, not the cache) */
-    private suspend fun filePathToFsId(path: String): String {
-        val files = listRoot(forceFresh = true)
-        return files.firstOrNull { it.path == path }?.fsId.orEmpty()
-    }
-
-    /** the chunk-upload host: dm-data first, d as the fallback (same as the extension) */
-    private suspend fun locateUploadHost(cookie: String): String = withContext(Dispatchers.IO) {
-        for (host in listOf("dm-data.terabox.com", "d.terabox.com")) {
-            val req = Request.Builder()
-                .url("https://$host/rest/2.0/pcs/file?method=locateupload")
-                .header("Cookie", cookie)
-                .header("User-Agent", USER_AGENT)
-                .build()
-            val body = runCatching {
-                http.newCall(req).execute().use { it.body?.string().orEmpty() }
-            }.getOrNull().orEmpty()
-            val found = runCatching {
-                json.parseToJsonElement(body).jsonObject["host"]?.jsonPrimitive?.content.orEmpty()
-            }.getOrNull().orEmpty()
-            if (found.isNotEmpty()) return@withContext found
-        }
-        throw com.imgvault.app.data.ImgVaultException("TeraBox locateupload returned no upload host.")
-    }
-
-    /** one 4 MB chunk to superfile2; returns the chunk's md5 (retried twice) */
-    private suspend fun uploadChunk(
-        host: String,
-        path: String,
-        uploadId: String,
-        partSeq: Int,
-        bytes: ByteArray,
-        filename: String,
-        cookie: String,
-    ): String = withContext(Dispatchers.IO) {
-        val qp = StringBuilder()
-        fun add(key: String, value: String) {
-            if (qp.isNotEmpty()) qp.append('&')
-            qp.append(URLEncoder.encode(key, "UTF-8"))
-            qp.append('=')
-            qp.append(URLEncoder.encode(value, "UTF-8"))
-        }
-        add("method", "upload")
-        add("path", path)
-        add("uploadid", uploadId)
-        add("partseq", partSeq.toString())
-        add("app_id", "250528")
-        add("web", "1")
-        add("channel", "dubox")
-        add("clienttype", "0")
-        val url = "https://$host/rest/2.0/pcs/superfile2?$qp"
-        var lastError: Exception? = null
-        for (attempt in 0..2) {
-            try {
-                val body = MultipartBody.Builder()
-                    .setType(MultipartBody.FORM)
-                    .addFormDataPart(
-                        "file", filename,
-                        bytes.toRequestBody("application/octet-stream".toMediaType()),
-                    )
-                    .build()
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Cookie", cookie)
-                    .header("User-Agent", USER_AGENT)
-                    .post(body)
-                    .build()
-                val respBody = http.newCall(req).execute().use { it.body?.string().orEmpty() }
-                val obj = runCatching { json.parseToJsonElement(respBody).jsonObject }.getOrNull()
-                val md5 = obj?.get("md5")?.jsonPrimitive?.content.orEmpty()
-                if (md5.isNotEmpty()) return@withContext md5
-                lastError = com.imgvault.app.data.ImgVaultException(
-                    "TeraBox chunk $partSeq upload failed: ${respBody.take(200)}",
-                )
-            } catch (e: Exception) {
-                lastError = e
-            }
-            if (attempt < 2) kotlinx.coroutines.delay(1000L * (attempt + 1))
-        }
-        throw lastError ?: com.imgvault.app.data.ImgVaultException("TeraBox chunk $partSeq upload failed.")
-    }
-
-    /** POST a form to a /api/* endpoint (jsToken in the query, cookie in the header) */
-    private suspend fun apiPost(
-        pathname: String,
-        token: String?,
-        fields: Map<String, String>,
-        cookie: String,
-        extraParams: Map<String, String> = emptyMap(),
-    ): JsonObject? = withContext(Dispatchers.IO) {
-        val url = apiUrl(pathname, token, extraParams)
-        val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
-        val req = Request.Builder()
-            .url(url)
-            .header("Cookie", cookie)
-            .header("Accept", "application/json, text/plain, */*")
-            .header("Referer", "$API_BASE/")
-            .header("User-Agent", USER_AGENT)
-            .header("X-Requested-With", "XMLHttpRequest")
-            .post(form)
-            .build()
-        try {
-            http.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    Log.w(tag, "terabox api POST $pathname HTTP ${resp.code}: ${body.take(120)}")
-                    return@withContext null
-                }
-                runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            }
-        } catch (e: Exception) {
-            Log.w(tag, "terabox api POST $pathname failed: ${e.message}")
-            null
-        }
-    }
-
     companion object {
         private const val API_BASE = "https://dm.terabox.com"
         private const val TOKEN_BASE = "https://www.terabox.com"
@@ -629,12 +378,6 @@ class TeraBoxClient(
         private const val PAGE_SIZE = 100
         private const val MAX_PAGES = 100
         private const val ERRNO_NEED_VERIFY = 4000023
-
-        /** 4 MB chunks — the extension's TeraBoxUploader chunk size */
-        private const val UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
-
-        /** the md5 the PCS API uses as the "this block is absent" sentinel */
-        private const val ABSENT_BLOCK_MD5 = "5910a591dd8fc18c32a8f3df4fdc1761"
 
         /** fn("<token>") in the homepage HTML — the jsToken the extension scrapes from a tab */
         private val JS_TOKEN_RE = Regex("""fn\("([A-Za-z0-9]{10,})"\)""")
