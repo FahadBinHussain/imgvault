@@ -115,10 +115,9 @@ class TeraBoxSessionRefresher(
                             .setCookie("https://www.terabox.com", "$n=$v")
                     }
                     CookieManager.getInstance().flush()
-                    // Call loadUrl directly: View.postDelayed on a never-
-                    // attached WebView may never run, so the load never
-                    // starts and the refresh times out (1.0.26).
-                    webView.loadUrl(HOMEPAGE)
+                    // Settings + client BEFORE loadUrl: loadUrl first
+                    // loads with JS disabled, so window.jsToken is never
+                    // set (the 1.0.28 "homepage had no jsToken" trap).
                     webView.settings.javaScriptEnabled = true
                     webView.settings.domStorageEnabled = true
                     webView.settings.userAgentString = DESKTOP_UA
@@ -175,6 +174,7 @@ class TeraBoxSessionRefresher(
                             if (cont.isActive) cont.resume(false)
                         }
                     }
+                    webView.loadUrl(HOMEPAGE)
                 }
             }
         } ?: run {
