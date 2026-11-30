@@ -1,8 +1,11 @@
 package com.imgvault.app.core.terabox
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -71,6 +74,19 @@ class TeraBoxSessionRefresher(
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     val webView = WebView(context)
+                    // A never-attached WebView never loads (onPageFinished
+                    // never fires) — attach it invisibly to the Activity
+                    // decor view so the page actually runs (1.0.27 trap).
+                    val activity = context as? Activity
+                    val decor = activity?.window?.decorView as? ViewGroup
+                    val attachParams = ViewGroup.LayoutParams(1, 1)
+                    webView.visibility = View.INVISIBLE
+                    decor?.addView(webView, attachParams)
+                    val detach = {
+                        runCatching { decor?.removeView(webView) }
+                        runCatching { webView.destroy() }
+                    }
+                    cont.invokeOnCancellation { detach() }
                     // Seed the stored session cookie so the homepage
                     // loads logged-in (with window.jsToken).
                     CookieManager.getInstance().setAcceptCookie(true)
@@ -106,7 +122,6 @@ class TeraBoxSessionRefresher(
                     webView.settings.javaScriptEnabled = true
                     webView.settings.domStorageEnabled = true
                     webView.settings.userAgentString = DESKTOP_UA
-                    cont.invokeOnCancellation { runCatching { webView.destroy() } }
                     webView.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView, url: String?) {
                             super.onPageFinished(view, url)
@@ -140,7 +155,7 @@ class TeraBoxSessionRefresher(
                                         "terabox session refresh: homepage had no jsToken",
                                     )
                                 }
-                                    view.destroy()
+                                    detach()
                                     if (cont.isActive) cont.resume(ok)
                                 }
                             }, 2000)
@@ -156,7 +171,7 @@ class TeraBoxSessionRefresher(
                                 tag,
                                 "terabox session refresh: page error ${error?.description}",
                             )
-                            view.destroy()
+                            detach()
                             if (cont.isActive) cont.resume(false)
                         }
                     }
