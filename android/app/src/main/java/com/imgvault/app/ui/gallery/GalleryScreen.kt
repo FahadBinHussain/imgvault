@@ -105,7 +105,7 @@ fun GalleryScreen(
     val context = LocalContext.current
     LaunchedEffect(Unit) {
         val refresher = ServiceLocator.teraBoxSessionRefresher
-        val staleAfterMs = 1L * 60 * 1000
+        val staleAfterMs = 11L * 60 * 60 * 1000
         if (refresher.isTokenStale(staleAfterMs)) {
             val ok = runCatching { refresher.refresh(context) }.getOrDefault(false)
             Log.i(
