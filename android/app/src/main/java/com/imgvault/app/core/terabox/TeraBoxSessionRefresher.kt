@@ -74,12 +74,24 @@ class TeraBoxSessionRefresher(
                     // Seed the stored session cookie so the homepage
                     // loads logged-in (with window.jsToken).
                     CookieManager.getInstance().setAcceptCookie(true)
+                    // Seed the SANITIZED cookie (same dedupe + g_state drop as
+                    // TeraBoxClient): the raw Edge string carries duplicate
+                    // names and g_state, which loop the homepage into
+                    // ERR_TOO_MANY_REDIRECTS (same trap as 1.0.16).
+                    val byName = linkedMapOf<String, String>()
                     cookie.split(";").forEach { part ->
-                        val p = part.trim()
-                        if (p.isNotEmpty()) {
-                            CookieManager.getInstance()
-                                .setCookie("https://www.terabox.com", p)
+                        val q = part.trim()
+                        val eq = q.indexOf("=")
+                        if (eq > 0) {
+                            val name = q.substring(0, eq).trim()
+                            if (name.isNotEmpty() && name != "g_state") {
+                                byName[name] = q.substring(eq + 1).trim()
+                            }
                         }
+                    }
+                    byName.forEach { (n, v) ->
+                        CookieManager.getInstance()
+                            .setCookie("https://www.terabox.com", "$n=$v")
                     }
                     CookieManager.getInstance().flush()
                     webView.settings.javaScriptEnabled = true
