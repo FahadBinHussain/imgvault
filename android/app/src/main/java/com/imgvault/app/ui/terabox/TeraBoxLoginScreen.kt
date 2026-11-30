@@ -134,6 +134,13 @@ fun TeraBoxLoginScreen(
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
+                        // Desktop UA on purpose: TeraBox's mobile site has
+                        // no sign-in button at all (the landing page's menu
+                        // is only Download/Pricing/Help/Blog), while the
+                        // desktop site has a proper login form. Pretending
+                        // to be desktop Chrome gets that form.
+                        settings.userAgentString =
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webViewClient = object : WebViewClient() {
