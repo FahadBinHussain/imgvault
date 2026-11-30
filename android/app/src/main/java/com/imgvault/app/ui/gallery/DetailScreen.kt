@@ -2,8 +2,13 @@
 
 package com.imgvault.app.ui.gallery
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -289,20 +294,77 @@ private fun VideoPane(
             )
         }
 
-        // a host that serves a PAGE cannot be played by the player - the
-        // browser can, because the page is the player
-        else -> DetailMessage(
-            title = "This host serves a page, not the file",
-            body = "${link?.sourceKey ?: "The host"} plays this video on a web page, so the phone " +
-                "cannot stream it directly. Open the page and the video plays there.",
-            actionLabel = "Open in browser",
-            onAction = {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                runCatching { context.startActivity(intent) }
-            },
-            modifier = modifier,
-        )
+        // a host that serves a PAGE plays in an in-app WebView instead of
+        // the external browser: the page IS the player, and the WebView
+        // carries the TeraBox session cookie so it loads logged-in.
+        else -> WebVideoPane(url = url, modifier = modifier)
     }
+}
+
+/**
+ * Plays a video whose host only serves a web page (TeraBox watch page,
+ * Filemoon, UDrop) inside the app, in a WebView seeded with the stored
+ * TeraBox session cookie. Same cookie rules as the session refresher:
+ * sanitized (dedupe + drop g_state), seeded for every terabox host.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WebVideoPane(
+    url: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    AndroidView(
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.userAgentString =
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                webViewClient = object : WebViewClient() {
+                    // stay in-app: never hand a link to the external browser
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        return false
+                    }
+                }
+                // Seed the stored TeraBox session cookie so the watch page
+                // loads logged-in (sanitized + all hosts, refresher rules).
+                // teraboxCookie is a synchronous SecureStore read.
+                val raw = ServiceLocator.settings.teraboxCookie.orEmpty()
+                if (raw.contains("ndus=")) {
+                    val byName = linkedMapOf<String, String>()
+                    raw.split(";").forEach { part ->
+                        val q = part.trim()
+                        val eq = q.indexOf("=")
+                        if (eq > 0) {
+                            val name = q.substring(0, eq).trim()
+                            if (name.isNotEmpty() && name != "g_state") {
+                                byName[name] = q.substring(eq + 1).trim()
+                            }
+                        }
+                    }
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    listOf(
+                        "https://www.terabox.com",
+                        "https://dm.terabox.com",
+                        "https://terabox.com",
+                    ).forEach { host ->
+                        byName.forEach { (n, v) ->
+                            CookieManager.getInstance().setCookie(host, "$n=$v")
+                        }
+                    }
+                    CookieManager.getInstance().flush()
+                }
+                loadUrl(url)
+            }
+        },
+        modifier = modifier.fillMaxSize(),
+    )
 }
 
 /**
