@@ -356,6 +356,41 @@ legacy mipmaps 48/72/96/144/192 + round, and the adaptive background is
 entirely — it still lives in the extension (`nextgen-extension/public/
 icon128.png`) and the extension was NOT re-branded here.
 
+## 1.0.21 — Settings gains a TeraBox jsToken paste field (thumbnails WORK)
+
+The plain-HTTP jsToken scrape is DEAD: TeraBox now gates the homepage
+from BOTH the phone and the VM (redirect to /simple-verify, 8 KB stripped
+page) even with a fresh valid cookie — its anti-bot checks the client, not
+just the cookie. The WebView login is also blocked: after the desktop-UA
+fix the login form appears, but submitting it brings a slider/jigsaw
+captcha ("Drag to complete") that automation cannot solve. The WORKING
+path: the Chrome extension already holds a valid jsToken (128 hex chars,
+cached in chrome.storage.local `teraboxJsToken`); 1.0.21 adds a "TeraBox
+jsToken" SecretField in Settings that stores it to SecureStore with a
+fresh timestamp. Verified 2026-11-30: pasting the extension's token (4
+days old, still valid server-side — /api/list returns errno 0) makes the
+gallery resolve FRESH thumbnails ("terabox fresh thumbnail for <fs_id>")
+and the tiles show real images. Note the token still expires server-side
+eventually, so re-paste when thumbnails go grey again; the cookie field
+stays as the session source. dlink refresh still fails ("decoding stored
+url") — video playback falls back to the stored dlink, not yet verified.
+
+## 1.0.20 — TeraBox WebView uses a desktop user-agent
+
+The mobile TeraBox site has NO sign-in button (landing-page menu is only
+Download/Pricing/Help/Blog), and /login just redirects to it. 1.0.20 sets
+the WebView UA to desktop Chrome, so TeraBox serves the desktop site
+with a real "Log in" button and sign-in form. Also sanitizes the cookie
+before sending: drops g_state and dedupes by name (Edge's raw string has
+duplicate g_state/csrfToken/ndut_fmt).
+
+## 1.0.19 — TeraBox WebView opens the login page + cookie sanitized
+
+WebView loads https://www.terabox.com/login directly instead of the
+landing page (which had no sign-in entry). That URL redirects to the
+landing page anyway on mobile, which is why 1.0.20's desktop UA was
+needed.
+
 ## 1.0.18 — the jsToken homepage fetch sends the stored cookie
 
 `TeraBoxClient.jsToken()` fetched `https://www.terabox.com/` with NO
