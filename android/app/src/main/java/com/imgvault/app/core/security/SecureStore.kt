@@ -61,6 +61,11 @@ class SecureStore(context: Context) {
         const val KEY_TERABOX_JS_TOKEN = "teraboxJsToken"
         /** millis when that jsToken was captured, so its 12h age can be checked */
         const val KEY_TERABOX_JS_TOKEN_AT = "teraboxJsTokenAtMs"
+        /** the bdstoken scraped with the jsToken (1.0.38) — write ops
+            (precreate/create) reject calls without it (errno 4000023) */
+        const val KEY_TERABOX_BDSTOKEN = "teraboxBdstoken"
+        /** the dp-logid scraped with the jsToken (1.0.38) */
+        const val KEY_TERABOX_DP_LOGID = "teraboxDpLogid"
         const val KEY_VAULT_MASTER_KEY = "vaultMasterKeyB64"
         const val KEY_VAULT_CONFIG = "vaultConfigJson"
         const val KEY_VAULT_KEY_BINDING = "vaultKeyBinding"

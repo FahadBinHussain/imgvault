@@ -39,6 +39,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,6 +128,9 @@ fun QueueScreen(
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     var selected by remember { mutableStateOf<QueuedUpload?>(null) }
+    var refreshingSession by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     Scaffold(
         modifier = modifier,
@@ -187,7 +192,28 @@ fun QueueScreen(
             item = item,
             telegramAvailable = viewModel.hasTelegramToken,
             onDismiss = { selected = null },
+            refreshingSession = refreshingSession,
             onUpload = { destination, title ->
+                // TeraBox writes need a fresh page context (jsToken +
+                // bdstoken). The worker runs in the background and cannot
+                // open a WebView, so refresh it HERE (foreground, the
+                // Activity is right here) before the work is enqueued.
+                // A failed refresh still enqueues — the worker fails
+                // loudly with the real TeraBox error instead of silently
+                // never starting.
+                if (destination == UploadDestination.TERABOX) {
+                    val refresher = ServiceLocator.teraBoxSessionRefresher
+                    if (refresher.needsPageContext(11L * 60 * 60 * 1000)) {
+                        refreshingSession = true
+                        scope.launch {
+                            runCatching { refresher.refresh(context) }
+                            refreshingSession = false
+                            viewModel.startUpload(item, destination, title)
+                            selected = null
+                        }
+                        return@UploadModal
+                    }
+                }
                 viewModel.startUpload(item, destination, title)
                 selected = null
             },
@@ -283,6 +309,7 @@ private fun UploadModal(
     onDismiss: () -> Unit,
     onUpload: (UploadDestination, String) -> Unit,
     onDelete: () -> Unit,
+    refreshingSession: Boolean = false,
 ) {
     var title by remember(item.id) { mutableStateOf(item.title) }
     var destination by remember(item.id) { mutableStateOf(item.destination) }
@@ -367,7 +394,12 @@ private fun UploadModal(
         },
         confirmButton = {
             if (canUpload) {
-                Button(onClick = { onUpload(destination, title) }) { Text("Upload") }
+                Button(
+                    onClick = { onUpload(destination, title) },
+                    enabled = !refreshingSession,
+                ) {
+                    Text(if (refreshingSession) "Refreshing session…" else "Upload")
+                }
             }
         },
         dismissButton = {

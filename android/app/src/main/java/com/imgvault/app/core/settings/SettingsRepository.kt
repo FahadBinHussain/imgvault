@@ -113,6 +113,21 @@ class SettingsRepository(
         get() = secureStore.get(SecureStore.KEY_TERABOX_JS_TOKEN_AT)?.toLongOrNull() ?: 0L
         set(value) = store(SecureStore.KEY_TERABOX_JS_TOKEN_AT, value.toString())
 
+    /**
+     * The bdstoken scraped from the TeraBox page with the jsToken (1.0.38).
+     * Read-only /api/list works with jsToken alone, but write ops
+     * (precreate, create) reject calls without bdstoken — errno -6 or
+     * 4000023 "need verify". Captured together with the jsToken, so it
+     * shares [teraboxJsTokenAtMs] as its age. The dp-logid rides along.
+     */
+    var teraboxBdstoken: String?
+        get() = secureStore.get(SecureStore.KEY_TERABOX_BDSTOKEN)
+        set(value) = store(SecureStore.KEY_TERABOX_BDSTOKEN, value)
+
+    var teraboxDpLogid: String?
+        get() = secureStore.get(SecureStore.KEY_TERABOX_DP_LOGID)
+        set(value) = store(SecureStore.KEY_TERABOX_DP_LOGID, value)
+
     /** the vault master key, kept in the Keystore-backed store while unlocked */
     var vaultMasterKeyB64: String?
         get() = secureStore.get(SecureStore.KEY_VAULT_MASTER_KEY)

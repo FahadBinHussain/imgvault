@@ -11,6 +11,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.imgvault.app.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -140,23 +143,54 @@ class TeraBoxSessionRefresher(
                             view.postDelayed({
                                 val freshCookie = CookieManager.getInstance()
                                     .getCookie("https://www.terabox.com").orEmpty()
-                                view.evaluateJavascript(
-                                    "(function(){return window.jsToken||''})()",
-                                ) { raw ->
-                                val token = raw?.trim()?.trim('"').orEmpty()
+                                // The page context for WRITE ops: jsToken +
+                                // bdstoken + dp-logid, the same three the
+                                // extension scrapes from /main (1.0.38).
+                                // Read-only /api/list works with jsToken
+                                // alone, but precreate/create reject calls
+                                // without bdstoken (errno 4000023).
+                                // A raw string: the JS regexes keep their
+                                // single backslashes (\s = whitespace), no
+                                // Kotlin escaping to get wrong.
+                                val pageCtxJs = """
+                                    (function(){var h=document.documentElement?document.documentElement.outerHTML:'';
+                                    var js=window.jsToken||'';
+                                    if(!js){var m=h.match(/fn\("([A-Za-z0-9]{10,})"\)/);if(m)js=m[1];}
+                                    var bd=(h.match(/"bdstoken"\s*:\s*"([^"]+)"/)||[])[1]||(window.templateData&&window.templateData.bdstoken)||(window.locals&&window.locals.bdstoken)||'';
+                                    var dp=(h.match(/dp-logid[=:]([^&"'<>\s]+)/)||[])[1]||(window.templateData&&window.templateData['dp-logid'])||'';
+                                    return JSON.stringify({jsToken:js,bdstoken:bd,dpLogid:dp});})()
+                                """.trimIndent()
+                                view.evaluateJavascript(pageCtxJs) { raw ->
+                                // evaluateJavascript hands back a JSON-encoded
+                                // string: decode the outer layer, then parse
+                                // the inner object.
+                                val ctx = runCatching {
+                                    val inner = Json.decodeFromString<String>(raw ?: "\"\"")
+                                    Json.parseToJsonElement(inner).jsonObject
+                                }.getOrNull()
+                                val token = ctx?.get("jsToken")?.jsonPrimitive?.content.orEmpty()
+                                val bdstoken = ctx?.get("bdstoken")?.jsonPrimitive?.content.orEmpty()
+                                val dpLogid = ctx?.get("dpLogid")?.jsonPrimitive?.content.orEmpty()
                                 var ok = false
                                 if (token.length >= 10) {
                                     CoroutineScope(Dispatchers.IO).launch {
                                         settings.teraboxJsToken = token
                                         settings.teraboxJsTokenAtMs =
                                             System.currentTimeMillis()
+                                        if (bdstoken.isNotEmpty()) {
+                                            settings.teraboxBdstoken = bdstoken
+                                        }
+                                        if (dpLogid.isNotEmpty()) {
+                                            settings.teraboxDpLogid = dpLogid
+                                        }
                                         if (freshCookie.contains("ndus=")) {
                                             settings.teraboxCookie = freshCookie
                                         }
                                     }
                                     Log.i(
                                         tag,
-                                        "terabox session refresh: fresh jsToken captured",
+                                        "terabox session refresh: fresh jsToken captured" +
+                                            if (bdstoken.isNotEmpty()) " + bdstoken" else " (no bdstoken on page)",
                                     )
                                     ok = true
                                 } else {
@@ -201,5 +235,17 @@ class TeraBoxSessionRefresher(
         val at = settings.teraboxJsTokenAtMs
         if (at <= 0) return true
         return System.currentTimeMillis() - at > maxAgeMs
+    }
+
+    /**
+     * True when an upload would go out without the page context it needs:
+     * no bdstoken was ever scraped, or the jsToken is stale. The upload
+     * modal calls [refresh] first in that case (foreground, has an
+     * Activity for the WebView) so the worker starts with a fresh
+     * jsToken + bdstoken instead of failing precreate with 4000023.
+     */
+    fun needsPageContext(maxAgeMs: Long): Boolean {
+        if (settings.teraboxBdstoken?.trim().orEmpty().isEmpty()) return true
+        return isTokenStale(maxAgeMs)
     }
 }

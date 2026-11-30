@@ -273,12 +273,19 @@ class TeraBoxUploader(
     }
 
     private fun apiUrl(pathname: String, jsToken: String?, params: Map<String, String>): String {
+        // Write ops need the page-context bdstoken + dp-logid alongside the
+        // jsToken (1.0.38): /api/list works with jsToken alone, precreate
+        // and create reject calls without bdstoken (errno 4000023).
+        val bdstoken = client.currentBdstoken()
+        val dpLogid = client.currentDpLogid()
         val base = listOf(
             "app_id" to "250528",
             "web" to "1",
             "channel" to "dubox",
             "clienttype" to "0",
         ) + (if (!jsToken.isNullOrEmpty()) listOf("jsToken" to jsToken) else emptyList()) +
+            (if (bdstoken.isNotEmpty()) listOf("bdstoken" to bdstoken) else emptyList()) +
+            (if (dpLogid.isNotEmpty()) listOf("dp-logid" to dpLogid) else emptyList()) +
             params.entries.map { it.key to it.value }
         return "$TB_API_BASE$pathname?" + queryString(*base.toTypedArray())
     }

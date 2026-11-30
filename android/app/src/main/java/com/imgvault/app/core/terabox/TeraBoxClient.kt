@@ -100,6 +100,12 @@ class TeraBoxClient(
     /** the current jsToken, for the uploader (null when no token is held) */
     suspend fun currentJsToken(): String? = jsToken()
 
+    /** the bdstoken for write ops, for the uploader (empty when never scraped) */
+    fun currentBdstoken(): String = settings.teraboxBdstoken?.trim().orEmpty()
+
+    /** the dp-logid for write ops, for the uploader (empty when never scraped) */
+    fun currentDpLogid(): String = settings.teraboxDpLogid?.trim().orEmpty()
+
     /** a fresh root listing, for the uploader (finds a file it just created) */
     suspend fun listRootFiles(): List<TeraBoxFile> = listRoot(forceFresh = true)
 
