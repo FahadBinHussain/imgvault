@@ -1,0 +1,1147 @@
+package com.imgvault.app.data.upload
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.core.terabox.TeraBoxClient
+import com.imgvault.app.data.ImgVaultException
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URL
+import java.net.URLDecoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import kotlin.coroutines.resume
+
+/**
+ * Link media extraction (1.0.47) — yt-dlp, the way the extension does
+ * it. The per-site scrapers are GONE (1.0.41 plain-HTTP video parse +
+ * WebView video-DOM read deleted): one generic extractor for every
+ * site, and the extension's fixes ported, not re-derived.
+ *
+ * The core invocation mirrors `native-host/src-tauri/src/main.rs`
+ * `download_video`: `yt-dlp <url> --verbose -o <output> -f
+ * "bestvideo+bestaudio/best" --merge-output-format mkv
+ * --windows-filenames --no-playlist --progress --newline --print
+ * after_move:filepath`, plus `--cookies <temp Netscape file>`.
+ *
+ * Android adaptations, each labelled where it happens:
+ * - `--impersonate chrome` is NOT passed: it needs a curl-cffi yt-dlp
+ *   build, and no free Android packaging has one (the Pro
+ *   ffmpegkit-maintained build sells it). The closest equivalent is
+ *   `--user-agent` with a desktop Chrome UA.
+ * - merging needs ffmpeg: the `:ffmpeg` artifact is bundled and
+ *   initialised; when it cannot start (e.g. a 16 KB page-size device
+ *   refusing its 4 KB-aligned libwebp), the download retries with
+ *   single-stream `best`, which needs no merge.
+ * - the bundled yt-dlp (2025.11.12) is too old for current YouTube
+ *   (HTTP 403 on SABR streams) — the library's `updateYoutubeDL`
+ *   pulls the latest stable script once per process, best-effort.
+ * - the app is arm64-v8a only (see build.gradle.kts) and the library
+ *   needs `android:extractNativeLibs="true"` (see the manifest).
+ *
+ * Order, and every step is labelled in the log — never a silent
+ * fallback:
+ * 1. yt-dlp, merged bestvideo+bestaudio (mkv). A 403 on the video CDN
+ *    (or an ffmpeg failure) retries once with single-stream `best`
+ *    (`[RETRY_WITH_BEST_FORMAT]`, background.js ~3649).
+ * 2. 2nd-method fallbacks (background.js ~5966-6610): Suno → loud
+ *    failure (suno-resolve is not built on Android, see below);
+ *    TeraBox → terabox-resolve (direct dlink via the TeraBox API,
+ *    then a plain download); browser challenge (403 on the page
+ *    fetch) → browser-resolve (direct media URL out of the rendered
+ *    page, fed back to yt-dlp).
+ * 3. Photo post: no video, but the page has og:image / twitter:image
+ *    meta tags → the image file(s), same as 1.0.46.
+ *
+ * Suno-resolve is SKIPPED, not ported: it is a multi-step Suno API
+ * flow (clip lookup + download polling + an encrypted-clip decrypt
+ * through Suno's playback license endpoint). A Suno link fails loudly
+ * saying so instead of failing with a generic yt-dlp error.
+ */
+class LinkMediaExtractor(
+    private val context: Context,
+    private val http: OkHttpClient,
+) {
+    private val tag = "ImgVault"
+
+    companion object {
+        private const val TIMEOUT_MS = 30_000L
+        private const val YTDLP_TIMEOUT_MS = 180_000L
+        private const val YTDLP_UPDATE_TIMEOUT_MS = 60_000L
+        const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+        @Volatile
+        private var ytdlpReady = false
+
+        @Volatile
+        private var ytdlpUpdated = false
+
+        @Volatile
+        private var ffmpegReady = false
+
+        private val initMutex = Mutex()
+    }
+
+    /**
+     * Extract the shared link into downloaded file(s) in the queue dir.
+     * Returns the file(s): one video, or up to [MAX_LINK_IMAGES] images
+     * from a photo post. Throws [ImgVaultException] with a loud,
+     * actionable reason when nothing can be extracted.
+     */
+    suspend fun extract(item: QueuedUpload): List<File> {
+        val pageUrl = extractFirstUrl(item.sourceText)
+            ?: throw ImgVaultException(
+                "This share has no link in it — share the link itself, " +
+                    "not a caption without one.",
+            )
+        val url = rewriteMirrorUrl(pageUrl)
+        val host = hostOf(url)
+        Log.d(tag, "link extraction: yt-dlp $url")
+        val cookies = collectCookies(url)
+        val cookiesFile = writeNetscapeCookiesFile(cookies, context.cacheDir)
+        try {
+            ensureYtDlpReady()
+            // 1. yt-dlp, merged bestvideo+bestaudio (mkv).
+            val firstFailure = try {
+                return listOf(
+                    runYtDlpWithExtractionRetries(url, cookiesFile, item, "bestvideo+bestaudio/best", merge = true),
+                )
+            } catch (e: YtDlpFailure) {
+                e
+            }
+            val combined1 = firstFailure.combined
+            // 1b. 403 on the video CDN (or ffmpeg unavailable for the
+            // merge): single-stream best, once, loudly.
+            var failure = firstFailure
+            if (isRetryWithBestFailure(combined1) || isFfmpegFailure(combined1)) {
+                val why = if (isFfmpegFailure(combined1)) "ffmpeg is unavailable for the merge"
+                else "HTTP 403 on the video CDN"
+                Log.w(tag, "link extraction: [RETRY_WITH_BEST_FORMAT] $why — retrying with single-stream best")
+                try {
+                    return listOf(runYtDlp(url, cookiesFile, item, "best", merge = false))
+                } catch (e: YtDlpFailure) {
+                    failure = e
+                }
+            }
+            val combined = failure.combined
+            // 2. 2nd-method fallbacks.
+            if (isSunoUrl(url) && isSunoUnsupportedFailure(url, combined)) {
+                throw ImgVaultException(
+                    "yt-dlp has no native extractor for Suno, and suno-resolve is not built on Android yet — " +
+                        "share the audio file itself instead.",
+                )
+            }
+            if (isTeraBoxUrl(url) && isTeraBoxUnsupportedFailure(url, combined)) {
+                Log.w(tag, "link extraction: [terabox-resolve] yt-dlp has no TeraBox extractor — resolving the direct media URL via the TeraBox API")
+                val resolved = resolveTeraBoxMediaUrl(url)
+                val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
+                return listOf(downloadVideo(resolved.mediaUrl, url, cookieHeader, item, resolved.pageTitle))
+            }
+            if (isBrowserChallengeFailure(combined)) {
+                Log.w(tag, "link extraction: [browser-resolve] yt-dlp was blocked by a browser challenge — resolving the direct media URL from the rendered page")
+                val resolved = try {
+                    browserResolveDirectMediaUrl(url)
+                } catch (e: Exception) {
+                    throw ImgVaultException(
+                        "Download failed: the site blocked yt-dlp with a browser challenge (HTTP 403), " +
+                            "and the 2nd method (browser-resolve) could not recover: ${e.message}",
+                    )
+                }
+                Log.w(tag, "link extraction: [browser-resolve] retrying the download with the direct media URL — 2nd method in use")
+                try {
+                    return listOf(runYtDlp(resolved.mediaUrl, cookiesFile, item, "bestvideo+bestaudio/best", merge = true))
+                } catch (e: YtDlpFailure) {
+                    throw ImgVaultException(
+                        "Download failed: the site blocked yt-dlp with a browser challenge (HTTP 403), " +
+                            "and the 2nd method (browser-resolve) could not recover: ${e.message?.take(200)}",
+                    )
+                }
+            }
+            // 3. Photo post: no video, but the page has images.
+            val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
+            val images = imageFallback(url, cookieHeader, item)
+            if (images.isNotEmpty()) {
+                Log.d(tag, "link extraction: ${images.size} image URL(s) found ($host)")
+                return images
+            }
+            val summary = summarizeYtDlpFailure(combined)
+            if (summary != null) throw ImgVaultException(summary)
+            throw ImgVaultException(
+                "No video or image found on this $host page — the page has no direct " +
+                    "media (yt-dlp has no extractor for this site yet). " +
+                    "Share the file itself instead.",
+            )
+        } finally {
+            cookiesFile?.delete()
+        }
+    }
+
+    /**
+     * Start the yt-dlp engine once per process: extract Python + the
+     * yt-dlp script from the APK, start ffmpeg, then pull the latest
+     * stable yt-dlp script (the bundled one is too old for current
+     * YouTube). The update is best-effort — a failed update logs loudly
+     * and the bundled script is used instead of failing the share.
+     */
+    private suspend fun ensureYtDlpReady() {
+        if (ytdlpReady) return
+        initMutex.withLock {
+            if (ytdlpReady) return
+            val appContext = context.applicationContext
+            withContext(Dispatchers.IO) {
+                try {
+                    YoutubeDL.getInstance().init(appContext)
+                } catch (e: Exception) {
+                    throw ImgVaultException(
+                        "yt-dlp could not start on this phone: ${e.message ?: e::class.java.simpleName}",
+                    )
+                }
+                try {
+                    FFmpeg.getInstance().init(appContext)
+                    ffmpegReady = true
+                } catch (e: Exception) {
+                    Log.w(tag, "yt-dlp: ffmpeg could not start (${e.message}) — merges will fall back to single-stream best")
+                    ffmpegReady = false
+                }
+                if (!ytdlpUpdated) {
+                    ytdlpUpdated = true
+                    val status = withTimeoutOrNull(YTDLP_UPDATE_TIMEOUT_MS) {
+                        runCatching {
+                            YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE)
+                        }.getOrNull()
+                    }
+                    Log.d(tag, "yt-dlp: self-update: ${status ?: "failed/timed out — continuing with the bundled yt-dlp"}")
+                }
+            }
+            ytdlpReady = true
+        }
+    }
+
+    /**
+     * One yt-dlp run with the extension's retry rule (`main.rs`
+     * `should_retry_extraction`): a page the site served unreadable
+     * ("unable to extract universal data for rehydration") or a 403
+     * retries up to 2 more times.
+     */
+    private suspend fun runYtDlpWithExtractionRetries(
+        url: String,
+        cookiesFile: File?,
+        item: QueuedUpload,
+        format: String,
+        merge: Boolean,
+    ): File {
+        var last: YtDlpFailure? = null
+        for (attempt in 0..2) {
+            try {
+                return runYtDlp(url, cookiesFile, item, format, merge, attempt)
+            } catch (e: YtDlpFailure) {
+                last = e
+                if (!shouldRetryExtraction(attempt, e.combined)) throw e
+                Log.w(tag, "yt-dlp: extraction failed, retry ${attempt + 2}/3: ${e.message?.take(120)}")
+            }
+        }
+        throw last!!
+    }
+
+    /** One yt-dlp download into the queue dir. Throws [YtDlpFailure] on any failure. */
+    private suspend fun runYtDlp(
+        url: String,
+        cookiesFile: File?,
+        item: QueuedUpload,
+        format: String,
+        merge: Boolean,
+        attempt: Int = 0,
+    ): File = withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "upload-queue/${item.id}").apply { mkdirs() }
+        val template = File(dir, "%(title).120B [%(id)s].%(ext)s").absolutePath
+        val request = YoutubeDLRequest(url)
+            .addOption("--verbose")
+            .addOption("-o", template)
+            .addOption("-f", format)
+        if (merge) request.addOption("--merge-output-format", "mkv")
+        request.addOption("--windows-filenames")
+            .addOption("--no-playlist")
+            .addOption("--progress")
+            .addOption("--newline")
+            .addOption("--print", "after_move:filepath")
+            .addOption("--user-agent", DESKTOP_UA)
+        if (cookiesFile != null) request.addOption("--cookies", cookiesFile.absolutePath)
+        val processId = "extract-${item.id}-$attempt"
+        val response = try {
+            val deferred = async {
+                runCatching {
+                    YoutubeDL.execute(request, processId = processId) { progress, eta, _ ->
+                        Log.d(tag, "yt-dlp: ${progress.toInt()}% (ETA ${eta}s)")
+                    }
+                }
+            }
+            val result = withTimeoutOrNull(YTDLP_TIMEOUT_MS) { deferred.await() }
+                ?: run {
+                    YoutubeDL.destroyProcessById(processId)
+                    deferred.cancel()
+                    throw YtDlpFailure("yt-dlp timed out after ${YTDLP_TIMEOUT_MS / 1000}s on $url")
+                }
+            result.getOrElse { e ->
+                when (e) {
+                    is YoutubeDLException -> throw YtDlpFailure(e.message.orEmpty().ifBlank { "yt-dlp failed with no message" })
+                    is YoutubeDL.CanceledException -> throw YtDlpFailure("yt-dlp was cancelled")
+                    else -> throw e
+                }
+            }
+        } catch (e: YtDlpFailure) {
+            throw e
+        }
+        findDownloadedFile(dir, response.out, response.err)
+            ?: throw YtDlpFailure(
+                "yt-dlp finished but no file appeared in ${dir.absolutePath}. " +
+                    "stdout tail: ${response.out.takeLast(500)}",
+            )
+    }
+
+    /**
+     * The downloaded file: the `--print after_move:filepath` line from
+     * stdout first (last absolute path that exists), then the queue dir
+     * listing as the fallback (the dir starts empty for a link row).
+     */
+    private fun findDownloadedFile(dir: File, stdout: String, stderr: String): File? {
+        val lines = (stdout.lines() + stderr.lines()).asReversed()
+        for (line in lines) {
+            val path = line.trim()
+            if (path.startsWith("/") && File(path).exists() && File(path).isFile) return File(path)
+        }
+        return dir.listFiles()
+            ?.filter { it.isFile && isMediaFileName(it.name) }
+            ?.maxByOrNull { it.length() }
+    }
+
+    private fun isMediaFileName(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "ts", "mp3", "m4a", "opus", "flac", "wav", "jpg", "jpeg", "png", "gif", "webp")
+    }
+
+    /**
+     * The app's WebView cookies for the target host + parent domains
+     * (background.js `getCookiesForYtDlp` / `cookieDomainsForUrl`):
+     * the user's real logged-in sessions, so restricted posts work.
+     * The jar only hands back name=value pairs — domain, path, expiry
+     * and secure are not recoverable, so each row is written for the
+     * exact host it was read for (host_only) with a session expiry,
+     * exactly like the extension writes a session cookie (expiry 0).
+     */
+    private suspend fun collectCookies(pageUrl: String): List<BrowserCookie> = withContext(Dispatchers.Main) {
+        val domains = cookieDomainsForUrl(pageUrl)
+        val seen = linkedMapOf<String, BrowserCookie>()
+        for (domain in domains) {
+            val host = domain.trimStart('.')
+            val header = runCatching { CookieManager.getInstance().getCookie("https://$host") }.getOrNull().orEmpty()
+            for (pair in header.split(';')) {
+                val name = pair.substringBefore('=').trim()
+                if (name.isEmpty() || name in seen) continue
+                val value = pair.substringAfter('=', "").trim()
+                seen[name] = BrowserCookie(
+                    domain = host,
+                    hostOnly = true,
+                    path = "/",
+                    secure = true,
+                    expirationDate = 0,
+                    name = name,
+                    value = value,
+                )
+            }
+        }
+        seen.values.toList()
+    }
+
+    /**
+     * TeraBox 2nd method (background.js `resolveTeraBoxMediaUrl`, step
+     * 1): the link's path / fs_id resolves to a currently-valid DLNA
+     * dlink through the TeraBox API the app already has. Step 2 (an
+     * open browser tab) has no Android equivalent — a TeraBox page
+     * with no path or id falls through to browser-resolve instead.
+     */
+    private suspend fun resolveTeraBoxMediaUrl(pageUrl: String): ResolvedMedia {
+        if (ServiceLocator.settings.teraboxCookie.isNullOrBlank()) {
+            throw ImgVaultException("No TeraBox session cookie found. Log in to TeraBox or set the cookie in Settings.")
+        }
+        val target = parseTeraBoxTarget(pageUrl)
+            ?: throw ImgVaultException(
+                "Could not resolve a direct media URL from TeraBox: the link carries no file path or id. " +
+                    "Ensure the video file exists in your TeraBox account.",
+            )
+        val client = ServiceLocator.teraBoxClient
+        val dlink = when {
+            target.path.isNotEmpty() -> client.fileLinks(target.path).first.takeIf { it.isNotEmpty() }
+            target.fsId.isNotEmpty() -> client.resolveDlink(target.fsId, target.fileName)
+            target.fileName.isNotEmpty() -> client.resolveDlink("", target.fileName)
+            else -> null
+        }
+        val mediaUrl = dlink?.takeIf { it.isNotEmpty() }
+            ?: throw ImgVaultException(
+                "TeraBox /api/filemetas returned no dlink for ${target.path.ifEmpty { target.fsId }}. " +
+                    "Ensure the video file exists in your TeraBox account.",
+            )
+        val name = target.fileName.ifBlank { target.path.substringAfterLast('/').ifBlank { "terabox-video.mp4" } }
+        return ResolvedMedia(mediaUrl, name, name.substringBeforeLast('.'))
+    }
+
+    /**
+     * Browser 2nd method (background.js `browserResolveDirectMediaUrl`):
+     * the direct media URL out of the rendered page, fed back to yt-dlp
+     * by the caller. Top frame only, up to 4 scrape attempts — the
+     * player mounts late, and a stuck frame enumeration must never hang
+     * the download.
+     */
+    private suspend fun browserResolveDirectMediaUrl(pageUrl: String): ResolvedMedia {
+        val scraped = scrapeRenderedPage(pageUrl)
+        val picked = scraped?.let { pickDirectMediaCandidate(it) }
+        if (picked == null) {
+            val seen = (scraped?.mediaUrls.orEmpty().size + scraped?.htmlUrls.orEmpty().size)
+            val scrapeError = scraped?.scrapeError?.takeIf { it.isNotEmpty() }?.let { " Scrape error: $it." }.orEmpty()
+            throw ImgVaultException(
+                "the rendered page exposed no direct media URL ($seen candidate links seen). " +
+                    "Open the video page, start playback, then retry.$scrapeError",
+            )
+        }
+        Log.d(tag, "link extraction: [browser-resolve] resolved direct media URL: ${describeUrl(picked)}")
+        return ResolvedMedia(picked, mediaBaseName(picked), scraped?.title.orEmpty())
+    }
+
+    /**
+     * Scrape direct media URLs from the rendered page in an attached
+     * invisible WebView. Same traps as TeraBoxSessionRefresher: the
+     * WebView MUST be attached to the window (1x1 INVISIBLE on the
+     * decor view) or it never loads, and settings + client go BEFORE
+     * loadUrl. Returns the last scrape (possibly empty) or null on a
+     * load error / timeout — the caller picks or throws.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun scrapeRenderedPage(pageUrl: String): ScrapedMedia? {
+        return withTimeoutOrNull(TIMEOUT_MS) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
+                    val webView = WebView(context)
+                    val activity = context as? Activity
+                    val decor = activity?.window?.decorView as? ViewGroup
+                    webView.visibility = View.INVISIBLE
+                    decor?.addView(webView, ViewGroup.LayoutParams(1, 1))
+                    var detached = false
+                    val detach = {
+                        if (!detached) {
+                            detached = true
+                            runCatching { decor?.removeView(webView) }
+                            runCatching { webView.destroy() }
+                        }
+                    }
+                    cont.invokeOnCancellation { detach() }
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    webView.settings.javaScriptEnabled = true
+                    webView.settings.domStorageEnabled = true
+                    webView.settings.databaseEnabled = true
+                    webView.settings.userAgentString = DESKTOP_UA
+                    // A raw string: the JS regexes keep their single
+                    // backslashes, no Kotlin escaping to get wrong.
+                    val scrapeJs = """
+                        (function(){try{
+                        var mediaUrls=[];var push=function(v){if(typeof v==='string'&&v)mediaUrls.push(v);};
+                        document.querySelectorAll('video, audio').forEach(function(el){if(el.currentSrc)push(el.currentSrc);if(el.src)push(el.src);el.querySelectorAll('source').forEach(function(s){push(s.src);});});
+                        var html=(document.documentElement?document.documentElement.outerHTML:'').replace(/&amp;/g,'&');
+                        var htmlUrls=(html.match(/https?:\/\/[^"'\s<>()]+/g)||[]).filter(function(c){return /\.(mp4|m3u8|webm|mkv)(\?|#|$)/i.test(c);});
+                        return JSON.stringify({href:location.href,title:document.title||'',mediaUrls:mediaUrls.slice(0,200),htmlUrls:htmlUrls.slice(0,400)});
+                        }catch(e){return JSON.stringify({href:'',title:'',mediaUrls:[],htmlUrls:[],scrapeError:String(e)});}})()
+                    """.trimIndent()
+                    var attempts = 0
+                    fun readOnce() {
+                        if (detached) return
+                        attempts++
+                        webView.evaluateJavascript(scrapeJs) { raw ->
+                            val scrape = runCatching {
+                                val inner = Json.decodeFromString<String>(raw ?: "\"\"")
+                                val obj = Json.parseToJsonElement(inner).jsonObject
+                                ScrapedMedia(
+                                    title = obj["title"]?.jsonPrimitive?.content.orEmpty(),
+                                    mediaUrls = obj["mediaUrls"]?.jsonArray
+                                        ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty(),
+                                    htmlUrls = obj["htmlUrls"]?.jsonArray
+                                        ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty(),
+                                    scrapeError = obj["scrapeError"]?.jsonPrimitive?.content.orEmpty(),
+                                )
+                            }.getOrNull()
+                            val hasUrls = scrape != null &&
+                                (scrape.mediaUrls.isNotEmpty() || scrape.htmlUrls.isNotEmpty())
+                            if (hasUrls) {
+                                detach()
+                                if (cont.isActive) cont.resume(scrape)
+                            } else if (attempts < 4) {
+                                // The player mounts late — read again.
+                                webView.postDelayed({ readOnce() }, 5000)
+                            } else {
+                                detach()
+                                if (cont.isActive) cont.resume(scrape)
+                            }
+                        }
+                    }
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            super.onPageFinished(view, url)
+                            // The player mounts after load — read a few
+                            // seconds later, not at the finish instant.
+                            // A redirect can finish the page twice; the
+                            // detached guard keeps the second read out.
+                            view.postDelayed({ readOnce() }, 4000)
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView,
+                            request: android.webkit.WebResourceRequest?,
+                            error: android.webkit.WebResourceError?,
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            Log.w(tag, "link extraction: rendered-page error ${error?.description}")
+                            detach()
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                    webView.loadUrl(pageUrl)
+                }
+            }
+        } ?: run {
+            Log.w(tag, "link extraction: rendered-page scrape timed out after ${TIMEOUT_MS}ms")
+            null
+        }
+    }
+
+    /** GET the page HTML for the image fallback. Null = no page to parse; a login wall throws. */
+    private suspend fun fetchPageHtml(pageUrl: String, cookieHeader: String): String? =
+        withContext(Dispatchers.IO) {
+            val requestBuilder = Request.Builder().url(pageUrl)
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept", "text/html,application/xhtml+xml")
+            if (cookieHeader.isNotBlank()) requestBuilder.header("Cookie", cookieHeader)
+            http.newCall(requestBuilder.build()).execute().use { resp ->
+                val finalUrl = resp.request.url.toString()
+                if (isLoginWallUrl(finalUrl)) throw LoginWallException()
+                if (!resp.isSuccessful) return@withContext null
+                resp.body?.string().orEmpty().ifBlank { null }
+            }
+        }
+
+    /** The image fallback: the page's meta images, downloaded. Empty = no images. */
+    private suspend fun imageFallback(pageUrl: String, cookieHeader: String, item: QueuedUpload): List<File> {
+        val html = try {
+            fetchPageHtml(pageUrl, cookieHeader)
+        } catch (e: LoginWallException) {
+            val loginHint = if (hostOf(pageUrl).contains("facebook", ignoreCase = true)) {
+                "log in to Facebook in Settings, then share the post again"
+            } else {
+                "log in to the site first, then share the post again"
+            }
+            throw ImgVaultException(
+                "This ${hostOf(pageUrl)} post needs a login to see the media — $loginHint.",
+            )
+        } ?: return emptyList()
+        val imageUrls = extractImageUrlsFromHtml(html, pageUrl)
+        if (imageUrls.isEmpty()) return emptyList()
+        return downloadImages(imageUrls, pageUrl, cookieHeader, item, extractTitleFromHtml(html).orEmpty())
+    }
+
+    /** Download the direct video URL into the queue dir. Returns the file. */
+    private suspend fun downloadVideo(
+        videoUrl: String,
+        pageUrl: String,
+        cookies: String,
+        item: QueuedUpload,
+        pageTitle: String,
+    ): File = withContext(Dispatchers.IO) {
+        val ext = videoUrl.substringBefore('?').substringAfterLast('.', "").lowercase()
+            .takeIf { it in setOf("mp4", "mov", "webm", "mkv") } ?: "mp4"
+        val title = pageTitle.ifBlank { item.title }.ifBlank { "video" }
+        val base = sanitizeMediaFileName(title).stripExtension(ext).ifBlank { "video" }
+        val fileName = "$base.$ext"
+        val dir = File(context.filesDir, "upload-queue/${item.id}").apply { mkdirs() }
+        val dest = File(dir, fileName)
+        val requestBuilder = Request.Builder().url(videoUrl)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Referer", pageUrl)
+        if (cookies.isNotBlank()) requestBuilder.header("Cookie", cookies)
+        http.newCall(requestBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw ImgVaultException("Video download failed: HTTP ${resp.code} from the video host.")
+            }
+            if (resp.header("Content-Type").orEmpty().contains("text/html")) {
+                throw ImgVaultException("The video link returned a page, not a video file — the link may have expired. Share it again.")
+            }
+            val body = resp.body ?: throw ImgVaultException("Video download failed: empty response.")
+            body.byteStream().use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output) }
+            }
+        }
+        if (!dest.exists() || dest.length() <= 0) {
+            dest.delete()
+            throw ImgVaultException("Video download failed: the downloaded file is empty.")
+        }
+        Log.d(tag, "link extraction: downloaded ${dest.length()} bytes -> $fileName")
+        dest
+    }
+
+    /**
+     * Download each image URL into the queue dir. Returns the files, in
+     * page order. One bad image must not lose the others — a post whose
+     * only image fails still fails loudly below.
+     */
+    private suspend fun downloadImages(
+        imageUrls: List<String>,
+        pageUrl: String,
+        cookies: String,
+        item: QueuedUpload,
+        pageTitle: String,
+    ): List<File> {
+        val files = mutableListOf<File>()
+        for ((index, imageUrl) in imageUrls.withIndex()) {
+            try {
+                files += downloadImage(imageUrl, pageUrl, cookies, item, pageTitle, index)
+            } catch (e: Exception) {
+                Log.w(tag, "link extraction: image ${index + 1} of ${imageUrls.size} failed: ${e.message}")
+            }
+        }
+        if (files.isEmpty()) {
+            throw ImgVaultException(
+                "The image(s) on this page could not be downloaded — share the image file itself instead.",
+            )
+        }
+        return files
+    }
+
+    /** Download one image URL into the queue dir. Returns the file. */
+    private suspend fun downloadImage(
+        imageUrl: String,
+        pageUrl: String,
+        cookies: String,
+        item: QueuedUpload,
+        pageTitle: String,
+        index: Int,
+    ): File = withContext(Dispatchers.IO) {
+        val ext = imageUrl.substringBefore('?').substringAfterLast('.', "").lowercase()
+            .takeIf { it in setOf("jpg", "jpeg", "png", "gif", "webp", "avif", "bmp") } ?: "jpg"
+        val title = pageTitle.ifBlank { item.title }.ifBlank { "image" }
+        val base = sanitizeMediaFileName(title).stripExtension(ext).ifBlank { "image" }
+        val fileName = if (index == 0) "$base.$ext" else "$base ${index + 1}.$ext"
+        val dir = File(context.filesDir, "upload-queue/${item.id}").apply { mkdirs() }
+        val dest = File(dir, fileName)
+        val requestBuilder = Request.Builder().url(imageUrl)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Referer", pageUrl)
+        if (cookies.isNotBlank()) requestBuilder.header("Cookie", cookies)
+        http.newCall(requestBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw ImgVaultException("Image download failed: HTTP ${resp.code} from the image host.")
+            }
+            if (resp.header("Content-Type").orEmpty().contains("text/html")) {
+                throw ImgVaultException("The image link returned a page, not an image file — the post link may have expired. Share it again.")
+            }
+            val body = resp.body ?: throw ImgVaultException("Image download failed: empty response.")
+            body.byteStream().use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output) }
+            }
+        }
+        if (!dest.exists() || dest.length() <= 0) {
+            dest.delete()
+            throw ImgVaultException("Image download failed: the downloaded file is empty.")
+        }
+        Log.d(tag, "link extraction: downloaded image ${dest.length()} bytes -> $fileName")
+        dest
+    }
+
+    private fun isLoginWallUrl(url: String): Boolean =
+        url.contains("/login", ignoreCase = true) ||
+            url.contains("checkpoint", ignoreCase = true)
+
+    /** The page redirected to a login wall — no media HTML to parse at all. */
+    private class LoginWallException : Exception()
+}
+
+/** A yt-dlp run failed: `combined` is the full stdout+stderr for classification; the message is the tail. */
+private class YtDlpFailure(val combined: String) : Exception(combined.takeLast(1000))
+
+/** One cookie for the yt-dlp Netscape file — the extension's `BrowserCookie` shape. */
+data class BrowserCookie(
+    val domain: String,
+    val hostOnly: Boolean,
+    val path: String,
+    val secure: Boolean,
+    val expirationDate: Long,
+    val name: String,
+    val value: String,
+)
+
+/** A 2nd-method resolve: the direct media URL plus the name/title for the queue row. */
+data class ResolvedMedia(
+    val mediaUrl: String,
+    val fileName: String,
+    val pageTitle: String,
+)
+
+/** What the rendered page exposed: video/audio srcs + media URLs from the HTML. */
+data class ScrapedMedia(
+    val title: String,
+    val mediaUrls: List<String>,
+    val htmlUrls: List<String>,
+    val scrapeError: String = "",
+)
+
+/** A TeraBox link's file pointers, parsed out of its URL. */
+data class TeraBoxTarget(
+    val path: String,
+    val fsId: String,
+    val fileName: String,
+)
+
+/** The host of a URL, or "" when it has none — for error messages, never for logic. */
+fun hostOf(url: String): String = try {
+    URL(url).host
+} catch (_: Exception) {
+    ""
+}
+
+/**
+ * Mirror rewrite, ported as-is from `main.rs` `rewrite_mirror_url`:
+ * ukdevilz.com/watch/{owner}_{id} → https://vk.com/video{owner}_{id}.
+ * The mirror's own videofile endpoint returns stale links (Cloudflare
+ * challenge / 404); upstream resolves cleanly.
+ */
+fun rewriteMirrorUrl(url: String): String {
+    val lowered = url.lowercase()
+    val afterScheme = lowered.substringAfter("://", "")
+    val host = afterScheme.substringBefore('/').substringAfterLast('@').substringBefore(':')
+    if (host != "ukdevilz.com" && !host.endsWith(".ukdevilz.com")) return url
+    val path = afterScheme.substringBefore('?').substringBefore('#')
+    val videoId = when {
+        path.startsWith("ukdevilz.com/watch/") -> path.removePrefix("ukdevilz.com/watch/")
+        path.startsWith("www.ukdevilz.com/watch/") -> path.removePrefix("www.ukdevilz.com/watch/")
+        else -> return url
+    }.trimEnd('/')
+    if (videoId.isEmpty() || !videoId.all { it.isDigit() || it == '-' || it == '_' }) return url
+    return "https://vk.com/video$videoId"
+}
+
+/**
+ * Cookie domains for a URL, ported as-is from background.js
+ * `cookieDomainsForUrl`: the host + every parent domain, dot-prefixed;
+ * YouTube also gets .google.com.
+ */
+fun cookieDomainsForUrl(targetUrl: String = ""): List<String> {
+    val domains = linkedSetOf<String>()
+    val host = try {
+        URL(targetUrl).host.lowercase()
+    } catch (_: Exception) {
+        ""
+    }
+    if (host.isNotEmpty()) {
+        val labels = host.split('.').filter { it.isNotEmpty() }
+        for (i in 0 until labels.size - 1) {
+            domains += "." + labels.subList(i, labels.size).joinToString(".")
+        }
+    }
+    if (host.isEmpty() || host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")) {
+        domains += ".youtube.com"
+        domains += ".google.com"
+    }
+    return domains.toList()
+}
+
+/**
+ * The temp Netscape cookie file, ported as-is from `main.rs`
+ * `write_temp_cookies_file`: `# Netscape HTTP Cookie File` header,
+ * tab-separated domain / subdomain-flag / path / secure / expiry /
+ * name / value, expiry clamped at 0. Null when there are no cookies.
+ * The caller deletes the file after the download.
+ */
+fun writeNetscapeCookiesFile(cookies: List<BrowserCookie>, dir: File): File? {
+    if (cookies.isEmpty()) return null
+    val file = File(dir, "imgvault-yt-dlp-cookies-${System.currentTimeMillis()}.txt")
+    val text = buildString {
+        append("# Netscape HTTP Cookie File\n# Generated by ImgVault\n")
+        for (cookie in cookies) {
+            append(cookie.domain).append('\t')
+            append(if (cookie.hostOnly) "FALSE" else "TRUE").append('\t')
+            append(cookie.path).append('\t')
+            append(if (cookie.secure) "TRUE" else "FALSE").append('\t')
+            append(cookie.expirationDate.coerceAtLeast(0)).append('\t')
+            append(cookie.name).append('\t').append(cookie.value).append('\n')
+        }
+    }
+    file.writeText(text)
+    return file
+}
+
+/**
+ * Pick the direct media URL out of a rendered-page scrape, ported
+ * as-is from background.js `pickDirectMediaCandidate`: video/source
+ * tags first, highest resolution-tagged mp4 wins, then any mp4, then
+ * HLS/m3u8, then other.
+ */
+fun pickDirectMediaCandidate(scraped: ScrapedMedia): String? {
+    val normalize = { u: String -> u.replace("&amp;", "&").trim() }
+    val all = (scraped.mediaUrls + scraped.htmlUrls)
+        .map(normalize)
+        .filter { it.startsWith("http", ignoreCase = true) }
+        .distinct()
+    val mp4 = all.filter { Regex("""\.mp4(\?|#|$)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+    val hls = all.filter { Regex("""\.m3u8(\?|#|$)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+    val other = all.filter { it !in mp4 && it !in hls }
+    return bestByResolution(mp4) ?: bestByResolution(hls) ?: bestByResolution(other)
+}
+
+private fun resolutionOf(u: String): Int {
+    val stem = u.substringBefore('?').substringBefore('#')
+    return Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE).find(stem)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+}
+
+private fun bestByResolution(list: List<String>): String? =
+    list.sortedByDescending { resolutionOf(it) }.firstOrNull()
+
+/** Short host+path for the log — the extension's `describeUrl`. */
+fun describeUrl(value: String): String {
+    return try {
+        val parsed = URL(value)
+        val body = "${parsed.host}${parsed.path}".take(160)
+        if (parsed.query != null) "$body (signed query)" else body
+    } catch (_: Exception) {
+        value.take(160)
+    }
+}
+
+/** Last path segment of a URL — the file name for a resolved direct URL. */
+fun mediaBaseName(url: String): String =
+    url.substringBefore('?').substringBefore('#').substringAfterLast('/').ifBlank { "video" }
+
+/** `main.rs` `should_retry_extraction`: a page the site served unreadable, or a 403 — retry up to 2 more times. */
+fun shouldRetryExtraction(attempt: Int, combined: String): Boolean {
+    val lower = combined.lowercase()
+    return attempt < 2 &&
+        ("unable to extract universal data for rehydration" in lower || "http error 403" in lower)
+}
+
+/** background.js `[RETRY_WITH_BEST_FORMAT]`: a 403 on the video CDN means higher format restrictions. */
+fun isRetryWithBestFailure(combined: String): Boolean =
+    Regex("""googlevideo.*403|403.*googlevideo|HTTP Error 403.*fragment""", RegexOption.IGNORE_CASE)
+        .containsMatchIn(combined)
+
+/** The merge failed because ffmpeg could not run — a single-stream `best` needs no merge. */
+fun isFfmpegFailure(combined: String): Boolean {
+    val lower = combined.lowercase()
+    return "ffmpeg" in lower && ("not found" in lower || "failed" in lower || "error" in lower)
+}
+
+/** background.js `isBrowserChallengeFailure`: yt-dlp could not download the page (403). */
+fun isBrowserChallengeFailure(message: String?): Boolean {
+    val text = message.orEmpty()
+    return text.contains("unable to download webpage", ignoreCase = true) && text.contains("403")
+}
+
+/** background.js `isTeraBoxUnsupportedFailure`. */
+fun isTeraBoxUnsupportedFailure(url: String, message: String?): Boolean {
+    if (!isTeraBoxUrl(url)) return false
+    val text = message.orEmpty()
+    return text.contains("unsupported url", ignoreCase = true) ||
+        text.contains("unable to download webpage", ignoreCase = true) ||
+        text.contains("403") || text.contains("400")
+}
+
+/** background.js `isSunoUnsupportedFailure`. */
+fun isSunoUnsupportedFailure(url: String, message: String?): Boolean {
+    if (!isSunoUrl(url)) return false
+    val text = message.orEmpty()
+    return text.contains("liability", ignoreCase = true) ||
+        text.contains("not supported", ignoreCase = true) ||
+        text.contains("unsupported", ignoreCase = true) ||
+        text.contains("unable to download", ignoreCase = true) ||
+        text.contains("403") || text.contains("400")
+}
+
+private val TERABOX_DOMAINS_RE =
+    Regex("""(^|\.)(terabox\.com|1024tera\.com|teraboxapp\.com|freeterabox\.com|tibibox\.com|4funbox\.com|mirrobox\.com|nephobox\.com)$""", RegexOption.IGNORE_CASE)
+
+/** `teraBoxApi.js` `isTeraBoxUrl`. */
+fun isTeraBoxUrl(url: String): Boolean = try {
+    TERABOX_DOMAINS_RE.containsMatchIn(URL(url).host)
+} catch (_: Exception) {
+    false
+}
+
+private val SUNO_DOMAINS_RE =
+    Regex("""(^|\.)(suno\.(?:com|ai)|sunoai\.ai)$""", RegexOption.IGNORE_CASE)
+
+/** `sunoApi.js` `extractSunoSongId`: /song|/s|/embed|/clip/<uuid> on a Suno host. */
+fun extractSunoSongId(url: String): String? {
+    val parsed = runCatching { URL(url) }.getOrNull() ?: return null
+    if (!SUNO_DOMAINS_RE.containsMatchIn(parsed.host)) return null
+    val match = Regex("""/(?:song|s|embed|clip)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})""", RegexOption.IGNORE_CASE)
+        .find(parsed.path) ?: return null
+    return match.groupValues[1].lowercase()
+}
+
+/** `sunoApi.js` `isSunoUrl`. */
+fun isSunoUrl(url: String): Boolean = extractSunoSongId(url) != null
+
+/**
+ * A TeraBox link's file pointers (`teraBoxApi.js`
+ * `resolveTeraBoxDownloadTarget`): `?path=`, `?fidlist=` (JSON array),
+ * `?fs_id`, `?file_id`, the dlink `?fid=`, or a media file name as the
+ * last path segment. Null when the link carries none of them.
+ */
+fun parseTeraBoxTarget(url: String): TeraBoxTarget? {
+    val parsed = runCatching { URL(url) }.getOrNull() ?: return null
+    val params = parsed.query.orEmpty().split('&').mapNotNull { part ->
+        val eq = part.indexOf('=')
+        if (eq < 0) null
+        else part.substring(0, eq) to runCatching {
+            URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+        }.getOrDefault(part.substring(eq + 1))
+    }.toMap()
+    val path = params["path"].orEmpty()
+    var fsId = ""
+    params["fidlist"]?.let { raw ->
+        runCatching {
+            val first = Json.parseToJsonElement(raw).jsonArray.firstOrNull()?.jsonPrimitive?.content
+            if (!first.isNullOrBlank()) fsId = first
+        }
+    }
+    if (fsId.isEmpty()) fsId = params["fs_id"].orEmpty()
+    if (fsId.isEmpty()) fsId = params["file_id"].orEmpty()
+    if (fsId.isEmpty()) fsId = TeraBoxClient.fsIdFromUrl(url)
+    var fileName = ""
+    val last = parsed.path.split('/').filter { it.isNotEmpty() }.lastOrNull().orEmpty()
+    if (Regex(""".+\.(mp4|mkv|webm|mov|m4v|avi|ts)$""", RegexOption.IGNORE_CASE).matches(last)) {
+        fileName = runCatching { URLDecoder.decode(last, "UTF-8") }.getOrDefault(last)
+    }
+    if (path.isEmpty() && fsId.isEmpty() && fileName.isEmpty()) return null
+    return TeraBoxTarget(path, fsId, fileName)
+}
+
+/**
+ * Summarize a yt-dlp failure into a loud, actionable message
+ * (background.js `summarizeNativeDownloadMessage`). Null = no specific
+ * cause — the caller falls back to the no-media message.
+ */
+fun summarizeYtDlpFailure(raw: String): String? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    val details = text.lines()
+        .filter { line ->
+            val trimmed = line.trimStart()
+            !trimmed.startsWith("[debug]", ignoreCase = true) &&
+                !Regex("""\[\w+\] Extracting URL""", RegexOption.IGNORE_CASE).containsMatchIn(line)
+        }.joinToString("\n")
+    if (Regex("""raise_login_required|log in for access|may not be comfortable for some audiences""", RegexOption.IGNORE_CASE).containsMatchIn(details)) {
+        return "yt-dlp failed. This post is restricted and needs a logged-in session for that site — if it is Facebook, log in in Settings, then share it again."
+    }
+    if (details.contains("unable to extract universal data for rehydration", ignoreCase = true)) {
+        return "yt-dlp failed. The site returned a page it could not read. This is usually temporary, so try again."
+    }
+    if (isRetryWithBestFailure(details)) {
+        return "yt-dlp failed with HTTP 403 on the video CDN, even with the single-stream format. This video may have higher format restrictions."
+    }
+    if (details.contains("HTTP Error 403", ignoreCase = true)) {
+        return "yt-dlp failed. The site refused the request before the download started."
+    }
+    if (details.contains("sign in to confirm your age", ignoreCase = true)) {
+        return "yt-dlp failed. The video appears to require an age-confirmed session."
+    }
+    if (Regex("""sign in to confirm you['’]?re not a bot""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+        return "yt-dlp failed. The site is asking for a logged-in session."
+    }
+    if (text.contains("unable to open for writing", ignoreCase = true)) {
+        return "yt-dlp failed. The output file could not be created."
+    }
+    if (Regex("""cookie (?:file|jar)? ?(?:not found|is empty|expired|invalid|rejected)|failed to (?:load|parse|read) cookies|no cookies found""", RegexOption.IGNORE_CASE).containsMatchIn(details)) {
+        return "yt-dlp failed. The cookie file could not be used for this download."
+    }
+    return null
+}
+
+/** First http(s) URL in shared text (captions often carry text around the link). */
+fun extractFirstUrl(text: String): String? {
+    val m = Regex("""https?://\S+""").find(text) ?: return null
+    return m.value.trimEnd('.', ',', ')', ']', '"', '\'')
+}
+
+/**
+ * Image URLs out of page HTML, in page order — the extension's model
+ * (background.js `extractMetaImageFromHtml`): og:image:secure_url,
+ * og:image:url, og:image, twitter:image:src, twitter:image,
+ * itemprop=image, link rel=image_src, then the first meaningful
+ * `<img>` (skipping data: URLs and sprite/icon/logo/avatar/emoji).
+ * A photo post can carry several og:image tags, so meta matches are
+ * collected (deduped, capped); the `<img>` fallback takes the first
+ * one only. Relative URLs resolve against the page URL.
+ */
+fun extractImageUrlsFromHtml(html: String, baseUrl: String = ""): List<String> {
+    val found = linkedSetOf<String>()
+    val patterns = listOf(
+        Regex("""<meta[^>]+property=["']og:image:secure_url["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image:secure_url["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+property=["']og:image:url["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image:url["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+name=["']twitter:image:src["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image:src["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+itemprop=["']image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+itemprop=["']image["']""", RegexOption.IGNORE_CASE),
+        Regex("""<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<link[^>]+href=["']([^"']+)["'][^>]+rel=["']image_src["']""", RegexOption.IGNORE_CASE),
+    )
+    for (pattern in patterns) {
+        for (m in pattern.findAll(html)) {
+            val url = resolveImageUrl(m.groupValues[1].trim(), baseUrl) ?: continue
+            found += url
+            if (found.size >= MAX_LINK_IMAGES) return found.toList()
+        }
+    }
+    if (found.isNotEmpty()) return found.toList()
+    val imgPattern = Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    for (m in imgPattern.findAll(html)) {
+        val raw = m.groupValues[1].trim()
+        if (raw.isEmpty() || raw.startsWith("data:")) continue
+        if (Regex("""sprite|icon|logo|avatar|emoji""", RegexOption.IGNORE_CASE).containsMatchIn(raw)) continue
+        val url = resolveImageUrl(raw, baseUrl) ?: continue
+        return listOf(url)
+    }
+    return emptyList()
+}
+
+/** How many images one shared link may queue (a photo post can carry several). */
+const val MAX_LINK_IMAGES = 5
+
+/** Resolve a possibly-relative image URL against the page URL. Null when it is not an http(s) URL. */
+fun resolveImageUrl(raw: String, baseUrl: String): String? {
+    val cleaned = unescapeJsonUrl(raw.trim())
+    if (cleaned.isBlank()) return null
+    return try {
+        val resolved = if (baseUrl.isBlank()) cleaned else URL(URL(baseUrl), cleaned).toString()
+        if (resolved.startsWith("http")) resolved else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** og:title out of page HTML, for the file name. */
+fun extractTitleFromHtml(html: String): String? {
+    val patterns = listOf(
+        Regex("""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"""),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']"""),
+        Regex("""<title>([^<]+)</title>"""),
+    )
+    for (pattern in patterns) {
+        val title = pattern.find(html)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (title.isNotBlank()) return title
+    }
+    return null
+}
+
+/** Unescape a JSON string value: \/ \u0026 &amp; and generic \uXXXX. */
+fun unescapeJsonUrl(raw: String): String {
+    var s = raw.replace("\\/", "/").replace("&amp;", "&")
+    s = Regex("""\\u([0-9a-fA-F]{4})""").replace(s) { m ->
+        m.groupValues[1].toInt(16).toChar().toString()
+    }
+    return s
+}
+
+/** A page title as a safe file name (no path separators, capped at 120 chars). */
+fun sanitizeMediaFileName(title: String): String {
+    var name = title.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
+        .replace(Regex("\\s+"), " ").trim().trimEnd('.', '_', ' ')
+    if (name.length > 120) name = name.take(120).trimEnd('.', '_', ' ')
+    return name
+}
+
+/** Drop a trailing extension that duplicates the download's own extension ("clip.mp4" + "mp4" → "clip"). */
+private fun String.stripExtension(ext: String): String =
+    if (endsWith(".$ext", ignoreCase = true)) dropLast(ext.length + 1) else this
+
+/** The MIME type for an extracted file — video, audio (a shared audio link) or image. */
+fun mimeForExtractedFile(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
+    "mp3" -> "audio/mpeg"
+    "m4a" -> "audio/mp4"
+    "opus" -> "audio/opus"
+    "flac" -> "audio/flac"
+    "wav" -> "audio/wav"
+    "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp" -> imageMimeForFile(fileName)
+    else -> videoMimeForFile(fileName)
+}
+
+/** The MIME type for an extracted video file, from its extension. */
+fun videoMimeForFile(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
+    "mov" -> "video/quicktime"
+    "webm" -> "video/webm"
+    "mkv" -> "video/x-matroska"
+    else -> "video/mp4"
+}
+
+/** The MIME type for an extracted image file, from its extension. */
+fun imageMimeForFile(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
+    "png" -> "image/png"
+    "gif" -> "image/gif"
+    "webp" -> "image/webp"
+    "avif" -> "image/avif"
+    "bmp" -> "image/bmp"
+    else -> "image/jpeg"
+}
+
+/** True when the file name looks like an image (by extension). */
+fun isImageFileName(fileName: String): Boolean =
+    fileName.substringAfterLast('.', "").lowercase() in
+        setOf("jpg", "jpeg", "png", "gif", "webp", "avif", "bmp")
+
+/**
+ * A link share after extraction: the downloaded file is attached to
+ * the queue row and the row goes back to QUEUED — it WAITS for the
+ * user to pick a destination (and the vault) in the modal. This
+ * function starts NO upload; that is the 1.0.46 change, and the unit
+ * test pins it: an extracted link must never leave the queue on its
+ * own. Images default to ImgBB (the extension's image host), videos
+ * to TeraBox — the caller passes the kind it extracted.
+ */
+fun completeLinkExtraction(
+    item: QueuedUpload,
+    file: File,
+    mimeType: String = mimeForExtractedFile(file.name),
+    defaultDestination: UploadDestination = UploadDestination.TERABOX,
+): QueuedUpload = item.copy(
+    fileName = file.name,
+    mimeType = mimeType,
+    sizeBytes = file.length(),
+    localFileName = file.name,
+    title = file.nameWithoutExtension,
+    destination = defaultDestination,
+    status = UploadStatus.QUEUED,
+)

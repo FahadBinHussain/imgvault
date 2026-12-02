@@ -23,7 +23,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.upload.QueuedUpload
-import com.imgvault.app.data.upload.ReelExtractor
+import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.data.upload.UploadDestination
 import com.imgvault.app.data.upload.UploadStatus
 import com.imgvault.app.data.upload.completeLinkExtraction
@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
         val queue = ServiceLocator.uploadQueue
         queue.update(item.copy(status = UploadStatus.EXTRACTING, error = ""))
         try {
-            val files = ReelExtractor(this, ServiceLocator.http).extract(item)
+            val files = LinkMediaExtractor(this, ServiceLocator.http).extract(item)
             // The user may have deleted the row mid-extraction — then
             // there is nothing to upload and no row to resurrect.
             val ready = queue.get(item.id) ?: run { files.forEach { it.delete() }; return }
@@ -132,10 +132,10 @@ class MainActivity : ComponentActivity() {
                     UploadDestination.IMGBB,
                 )
             }
-            Log.d("ImgVault", "reel share: ${files.size} file(s) extracted, waiting in the queue for the user to pick a destination")
+            Log.d("ImgVault", "link share: ${files.size} file(s) extracted, waiting in the queue for the user to pick a destination")
         } catch (e: Exception) {
             val message = e.message ?: e::class.java.simpleName
-            Log.w("ImgVault", "reel share: extraction failed: $message")
+            Log.w("ImgVault", "link share: extraction failed: $message")
             val current = queue.get(item.id) ?: return
             queue.update(current.copy(status = UploadStatus.FAILED, error = message))
         }

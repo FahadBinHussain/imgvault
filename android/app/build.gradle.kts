@@ -13,9 +13,16 @@ android {
         applicationId = "com.imgvault.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 47
-        versionName = "1.0.46"
+        versionCode = 48
+        versionName = "1.0.47"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // yt-dlp ships native .so per ABI; a universal APK would carry all
+    // four (~4x the payload). This app is sideloaded for one arm64 phone,
+    // so only arm64-v8a ships. See AGENTS.md 1.0.47.
+    ndk {
+        abiFilters += "arm64-v8a"
     }
 
     signingConfigs {
@@ -107,6 +114,12 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+
+    // yt-dlp on Android (1.0.47): the generic link extractor. The library
+    // bundles CPython + yt-dlp; ffmpeg is the separate artifact yt-dlp
+    // needs to merge bestvideo+bestaudio. GPL-3.0 — see AGENTS.md.
+    implementation(libs.youtubedl.android.library)
+    implementation(libs.youtubedl.android.ffmpeg)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
