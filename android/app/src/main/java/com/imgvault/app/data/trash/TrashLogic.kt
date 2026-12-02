@@ -1,6 +1,8 @@
 package com.imgvault.app.data.trash
 
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.upload.VaultBlobCopy
+import com.imgvault.app.data.upload.parseVaultBlobCopies
 
 /** the outcome of one Telegram `deleteMessage` call */
 sealed interface TelegramDeleteOutcome {
@@ -40,6 +42,11 @@ sealed interface TeraBoxDeleteOutcome {
  *   known; when none of those is stored the plan warns and the row delete
  *   still goes ahead — trapping the row forever on an unlocatable file
  *   would be worse than a named warning
+ * - a vault item uploaded to two hosts (1.0.46: TeraBox + Telegram)
+ *   stores EVERY copy in `encryptedBlobHosts`, and the plan carries
+ *   them all — the deleter removes each one, so the second copy never
+ *   orphans. Rows written before the list existed fall back to the
+ *   single primary-host fields.
  */
 object TrashLogic {
 
@@ -72,6 +79,13 @@ object TrashLogic {
         val vaultBlobFsId: String?,
         /** the vault blob's Telegram message id */
         val vaultBlobMessageId: String?,
+        /**
+         * EVERY vault blob copy the row stores (1.0.46) — the deleter
+         * removes each one. Empty for rows written before the copies
+         * list existed; then the single-host fields above are the
+         * fallback, so old rows still clean up their primary copy.
+         */
+        val vaultBlobCopies: List<VaultBlobCopy> = emptyList(),
     )
 
     fun hostPlan(item: MediaItem): HostPlan {
@@ -100,6 +114,7 @@ object TrashLogic {
             item.encryptedBlobUrl.isNotEmpty() -> "terabox"
             else -> null
         }
+        val copies = parseVaultBlobCopies(item.extra)
         return HostPlan(
             teraboxPath = teraboxPath,
             teraboxFsId = teraboxFsId,
@@ -111,6 +126,7 @@ object TrashLogic {
             vaultBlobHost = blobHost,
             vaultBlobFsId = item.encryptedBlobFileId.takeIf { it.isNotEmpty() },
             vaultBlobMessageId = item.encryptedBlobMessageId.takeIf { it.isNotEmpty() },
+            vaultBlobCopies = copies,
         )
     }
 

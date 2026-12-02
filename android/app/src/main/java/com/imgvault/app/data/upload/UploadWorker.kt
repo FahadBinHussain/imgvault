@@ -55,7 +55,7 @@ class UploadWorker(
             if (item.isLinkOnly) {
                 throw ImgVaultException(
                     "This share was only a link (${item.sourceText.take(60)}) — " +
-                        "reel / page extraction is not built yet, so there is no file to upload. " +
+                        "no video or image could be extracted from it, so there is no file to upload. " +
                         "Share the file itself (or download it first) and try again.",
                 )
             }
@@ -65,10 +65,13 @@ class UploadWorker(
             // Duplicate check — the extension's rule, same thresholds: block
             // the upload when the file (or a visually identical image) is
             // already in the gallery or trash, unless the user tapped
-            // "Upload anyway" on the failed row.
+            // "Upload anyway" on the failed row. Vault uploads skip it:
+            // the extension's vault path has no dup check either, and the
+            // encrypted blob is opaque — a re-uploaded file is a second
+            // vault item, not a gallery duplicate.
             val isVideo = item.mimeType.startsWith("video/")
             val metadata = buildMetadata(file, item, isVideo)
-            if (!item.ignoreDuplicate) {
+            if (!item.ignoreDuplicate && !item.uploadToVault) {
                 val existing = ServiceLocator.galleryRepository.getAllForDuplicateCheck()
                 if (isVideo) {
                     val match = findVideoDuplicate(
@@ -84,14 +87,20 @@ class UploadWorker(
                 Log.d(tag, "duplicate check: no duplicate for ${item.fileName} (vs ${existing.size} items)")
             }
             val title = item.title.ifBlank { item.fileName.substringBeforeLast('.') }
-            when (item.destination) {
-                UploadDestination.TERABOX -> uploadToTeraBox(queue, item, file, title, metadata)
-                UploadDestination.TELEGRAM -> uploadToTelegram(queue, item, file, title, metadata)
+            if (item.uploadToVault) {
+                uploadToVault(queue, item, file, title, metadata)
+            } else {
+                when (item.destination) {
+                    UploadDestination.TERABOX -> uploadToTeraBox(queue, item, file, title, metadata)
+                    UploadDestination.TELEGRAM -> uploadToTelegram(queue, item, file, title, metadata)
+                    UploadDestination.IMGBB -> uploadToImgbb(queue, item, file, title, metadata)
+                }
             }
             queue.update(item.copy(status = UploadStatus.DONE, progress = 100, error = ""))
             // the file now lives on the host — drop the local copy
             queue.queueDir(item.id).deleteRecursively()
-            Log.d(tag, "upload done: ${item.fileName} -> ${item.destination}")
+            val where = if (item.uploadToVault) "secret vault" else item.destination.name.lowercase()
+            Log.d(tag, "upload done: ${item.fileName} -> $where")
             Result.success()
         } catch (e: Exception) {
             val message = e.message ?: e::class.java.simpleName
@@ -231,6 +240,79 @@ class UploadWorker(
             height = metadata.height,
             sourcePageUrl = metadata.sourcePageUrl,
         )
+    }
+
+    /**
+     * ImgBB (1.0.46): the extension's image host. The key lives in
+     * Settings (SecureStore) — the app ships with zero secrets, so a
+     * missing key fails loudly naming the field instead of posting
+     * without one. ImgBB caps at 32 MB (enforced in the uploader).
+     */
+    private suspend fun uploadToImgbb(
+        queue: UploadQueue,
+        item: QueuedUpload,
+        file: java.io.File,
+        title: String,
+        metadata: NewFileMetadata,
+    ) {
+        val apiKey = ServiceLocator.settings.imgbbApiKey
+            ?: throw ImgVaultException("No ImgBB API key is configured — add it in Settings.")
+        val result = ImgbbUploader(ServiceLocator.http).uploadImage(apiKey, file) { uploaded, total ->
+            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+            runCatching { queue.update(item.copy(progress = pct)) }
+        }
+        ServiceLocator.galleryRepository.insertUploadedItem(
+            id = "android-share-${item.id}",
+            title = title,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+            sizeBytes = item.sizeBytes,
+            isVideo = false,
+            imgbbUrl = result.url,
+            imgbbDeleteUrl = result.deleteUrl,
+            imgbbThumbUrl = result.thumbUrl,
+            imgbbDisplayUrl = result.displayUrl,
+            sha256 = metadata.sha256,
+            pHash = metadata.pHash,
+            aHash = metadata.aHash,
+            dHash = metadata.dHash,
+            width = metadata.width,
+            height = metadata.height,
+            sourcePageUrl = metadata.sourcePageUrl,
+        )
+    }
+
+    /**
+     * The vault save: encrypt the file into an IVG1 blob, upload the
+     * opaque `.bin` to the vault hosts and save the row with the
+     * ciphertext metadata. The vault must be unlocked — the master key
+     * lives only in memory, so a worker in a fresh process (app killed)
+     * fails loudly here instead of saving an undecryptable row.
+     */
+    private suspend fun uploadToVault(
+        queue: UploadQueue,
+        item: QueuedUpload,
+        file: java.io.File,
+        title: String,
+        metadata: NewFileMetadata,
+    ) {
+        val key = ServiceLocator.vaultRepository.masterKey()
+            ?: throw ImgVaultException(
+                "Secret Vault is locked — unlock it in the Vault tab first, then retry this upload.",
+            )
+        val runner = VaultUploadRunner(
+            context = applicationContext,
+            galleryRepository = ServiceLocator.galleryRepository,
+            teraBoxUploader = com.imgvault.app.core.terabox.TeraBoxUploader(
+                ServiceLocator.teraBoxClient,
+                ServiceLocator.http,
+            ),
+            telegramUploader = TelegramUploader(ServiceLocator.http),
+            settings = ServiceLocator.settings,
+        )
+        runner.run(item, file, title, metadata, key) { pct ->
+            runCatching { queue.update(item.copy(progress = pct)) }
+        }
     }
 
     /** network / host-5xx / timeout: worth one retry. Anything else is permanent. */

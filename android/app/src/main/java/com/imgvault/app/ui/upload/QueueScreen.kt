@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -66,10 +67,14 @@ class QueueViewModel : ViewModel() {
     private val queue = ServiceLocator.uploadQueue
     val items = queue.items.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val hasTelegramToken: Boolean get() = !ServiceLocator.settings.telegramBotToken.isNullOrBlank()
+    val hasImgbbKey: Boolean get() = !ServiceLocator.settings.imgbbApiKey.isNullOrBlank()
+
+    /** the vault toggle is only offered while the vault is unlocked (the key lives in memory) */
+    val isVaultUnlocked: Boolean get() = ServiceLocator.vaultRepository.masterKey() != null
 
     /** start (or re-start) the upload for one queued item */
-    fun startUpload(item: QueuedUpload, destination: UploadDestination, title: String) {
-        viewModelScope.launch { queue.startUpload(item, destination, title) }
+    fun startUpload(item: QueuedUpload, destination: UploadDestination, title: String, uploadToVault: Boolean = false) {
+        viewModelScope.launch { queue.startUpload(item, destination, title, uploadToVault) }
     }
 
     /** "Upload anyway" after a duplicate block — skips the check this once */
@@ -77,7 +82,12 @@ class QueueViewModel : ViewModel() {
         viewModelScope.launch {
             val updated = item.copy(ignoreDuplicate = true, duplicateBlocked = false)
             queue.update(updated)
-            queue.startUpload(updated, item.destination, item.title.ifBlank { item.fileName.substringBeforeLast('.') })
+            queue.startUpload(
+                updated,
+                item.destination,
+                item.title.ifBlank { item.fileName.substringBeforeLast('.') },
+                item.uploadToVault,
+            )
         }
     }
 
@@ -104,11 +114,12 @@ class QueueViewModel : ViewModel() {
  *
  * A shared FILE lands here first — it does NOT upload on its own. The
  * user opens the app, taps the item, picks where it goes (TeraBox /
- * Telegram) in the modal, and the upload starts in WorkManager, so it
- * keeps going even after the app is killed. A shared REEL / page link
- * is different (1.0.41): it is extracted into a file on share and
- * uploads DIRECTLY to TeraBox, and only waits here as EXTRACTING /
- * UPLOADING / DONE. A failed item keeps its error on screen and can be
+ * Telegram) and whether it goes to the Secret Vault in the modal, and
+ * the upload starts in WorkManager, so it keeps going even after the
+ * app is killed. A shared REEL / page link is extracted into a file
+ * first (EXTRACTING) and then waits here the same way — it never
+ * uploads before the user picks (1.0.46; the 1.0.41 direct-to-TeraBox
+ * upload is gone). A failed item keeps its error on screen and can be
  * retried from the same modal.
  */
 @Composable
@@ -158,8 +169,9 @@ fun QueueScreen(
                 Text(
                     "Share a photo or video from any app to ImgVault and it " +
                         "will wait here until you pick where it uploads. " +
-                        "Share a reel link and it extracts the video and " +
-                        "uploads it to TeraBox directly.",
+                        "Share a reel link and it extracts the video first, " +
+                        "then waits here for your pick too — nothing uploads " +
+                        "before you choose.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -185,30 +197,33 @@ fun QueueScreen(
         UploadModal(
             item = item,
             telegramAvailable = viewModel.hasTelegramToken,
+            imgbbAvailable = viewModel.hasImgbbKey,
+            vaultUnlocked = viewModel.isVaultUnlocked,
             onDismiss = { selected = null },
             refreshingSession = refreshingSession,
-            onUpload = { destination, title ->
+            onUpload = { destination, title, uploadToVault ->
                 // TeraBox writes need a fresh page context (jsToken +
-                // bdstoken). The worker runs in the background and cannot
-                // open a WebView, so refresh it HERE (foreground, the
-                // Activity is right here) before the work is enqueued.
-                // A failed refresh still enqueues — the worker fails
-                // loudly with the real TeraBox error instead of silently
-                // never starting.
-                if (destination == UploadDestination.TERABOX) {
+                // bdstoken) — the vault save writes to TeraBox too, so
+                // it refreshes the same way. The worker runs in the
+                // background and cannot open a WebView, so refresh it
+                // HERE (foreground, the Activity is right here) before
+                // the work is enqueued. A failed refresh still enqueues
+                // — the worker fails loudly with the real TeraBox error
+                // instead of silently never starting.
+                if (destination == UploadDestination.TERABOX || uploadToVault) {
                     val refresher = ServiceLocator.teraBoxSessionRefresher
                     if (refresher.needsPageContext(11L * 60 * 60 * 1000)) {
                         refreshingSession = true
                         scope.launch {
                             runCatching { refresher.refresh(context) }
                             refreshingSession = false
-                            viewModel.startUpload(item, destination, title)
+                            viewModel.startUpload(item, destination, title, uploadToVault)
                             selected = null
                         }
                         return@UploadModal
                     }
                 }
-                viewModel.startUpload(item, destination, title)
+                viewModel.startUpload(item, destination, title, uploadToVault)
                 selected = null
             },
             onDelete = {
@@ -303,7 +318,8 @@ private fun QueueRow(
         }
         if (item.status == UploadStatus.DONE) {
             Text(
-                "Uploaded to ${item.destination.name.lowercase()}",
+                if (item.uploadToVault) "Saved to Secret Vault"
+                else "Uploaded to ${item.destination.name.lowercase()}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -316,13 +332,16 @@ private fun QueueRow(
 private fun UploadModal(
     item: QueuedUpload,
     telegramAvailable: Boolean,
+    imgbbAvailable: Boolean,
+    vaultUnlocked: Boolean,
     onDismiss: () -> Unit,
-    onUpload: (UploadDestination, String) -> Unit,
+    onUpload: (UploadDestination, String, Boolean) -> Unit,
     onDelete: () -> Unit,
     refreshingSession: Boolean = false,
 ) {
     var title by remember(item.id) { mutableStateOf(item.title) }
     var destination by remember(item.id) { mutableStateOf(item.destination) }
+    var uploadToVault by remember(item.id) { mutableStateOf(item.uploadToVault) }
     val canUpload = !item.isLinkOnly
 
     AlertDialog(
@@ -342,13 +361,20 @@ private fun UploadModal(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
-                if (item.isLinkOnly) {
+                if (item.status == UploadStatus.EXTRACTING) {
                     Text(
-                        "This share was only a link, and the video could not " +
-                            "be extracted from it — the reason is on the queue " +
-                            "row. A reel that needs login needs Facebook logged " +
+                        "Extracting the media from this link… it will wait " +
+                            "here for your pick once the download finishes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (item.isLinkOnly) {
+                    Text(
+                        "This share was only a link, and no video or image " +
+                            "could be extracted from it — the reason is on the queue " +
+                            "row. A post that needs login needs Facebook logged " +
                             "in (Settings), then share it again. Or share the " +
-                            "video file itself instead.",
+                            "file itself instead.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -361,39 +387,61 @@ private fun UploadModal(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("Upload to", style = MaterialTheme.typography.labelLarge)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable { destination = UploadDestination.TERABOX },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        RadioButton(
-                            selected = destination == UploadDestination.TERABOX,
-                            onClick = { destination = UploadDestination.TERABOX },
-                        )
-                        Text("TeraBox")
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            if (telegramAvailable) destination = UploadDestination.TELEGRAM
-                        },
-                    ) {
-                        RadioButton(
-                            selected = destination == UploadDestination.TELEGRAM,
-                            onClick = { if (telegramAvailable) destination = UploadDestination.TELEGRAM },
-                            enabled = telegramAvailable,
-                        )
-                        Column {
-                            Text("Telegram")
-                            if (!telegramAvailable) {
-                                Text(
-                                    "No bot token in Settings",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        Column(Modifier.weight(1f)) {
+                            Text("Upload to Secret Vault", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                if (vaultUnlocked) "Encrypts the file and stores it hidden in the Secret Vault."
+                                else "Unlock the vault in the Vault tab first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
+                        Switch(
+                            checked = uploadToVault,
+                            onCheckedChange = { if (vaultUnlocked) uploadToVault = it },
+                            enabled = vaultUnlocked,
+                        )
                     }
+                    if (uploadToVault) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Stored as an opaque encrypted file on TeraBox" +
+                                if (telegramAvailable) " and Telegram." else " (Telegram copy needs a bot token in Settings).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Upload to", style = MaterialTheme.typography.labelLarge)
+                    // Images get ImgBB first (the extension's image host);
+                    // videos only ever had TeraBox / Telegram on Android.
+                    if (item.mimeType.startsWith("image/")) {
+                        DestinationRow(
+                            label = "ImgBB",
+                            note = if (imgbbAvailable) null else "No ImgBB API key in Settings",
+                            selected = destination == UploadDestination.IMGBB,
+                            enabled = imgbbAvailable && !uploadToVault,
+                            onSelect = { if (!uploadToVault && imgbbAvailable) destination = UploadDestination.IMGBB },
+                        )
+                    }
+                    DestinationRow(
+                        label = "TeraBox",
+                        note = null,
+                        selected = destination == UploadDestination.TERABOX,
+                        enabled = !uploadToVault,
+                        onSelect = { if (!uploadToVault) destination = UploadDestination.TERABOX },
+                    )
+                    DestinationRow(
+                        label = "Telegram",
+                        note = if (telegramAvailable) null else "No bot token in Settings",
+                        selected = destination == UploadDestination.TELEGRAM,
+                        enabled = telegramAvailable && !uploadToVault,
+                        onSelect = { if (!uploadToVault && telegramAvailable) destination = UploadDestination.TELEGRAM },
+                    )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "The upload runs in the background and keeps going even " +
@@ -407,7 +455,7 @@ private fun UploadModal(
         confirmButton = {
             if (canUpload) {
                 Button(
-                    onClick = { onUpload(destination, title) },
+                    onClick = { onUpload(destination, title, uploadToVault) },
                     enabled = !refreshingSession,
                 ) {
                     Text(if (refreshingSession) "Refreshing session…" else "Upload")
@@ -421,6 +469,37 @@ private fun UploadModal(
             }
         },
     )
+}
+
+/** One host radio in the upload modal: a label, an optional "why it is off" note, and the radio. */
+@Composable
+private fun DestinationRow(
+    label: String,
+    note: String?,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable { if (enabled) onSelect() },
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = { if (enabled) onSelect() },
+            enabled = enabled,
+        )
+        Column {
+            Text(label)
+            if (note != null) {
+                Text(
+                    note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 private fun formatSize(bytes: Long): String {

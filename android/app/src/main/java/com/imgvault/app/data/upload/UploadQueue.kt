@@ -27,12 +27,15 @@ private val Context.uploadQueueDataStore by preferencesDataStore(name = "upload_
 
 /** where a queued file goes: TeraBox (the main store) or Telegram (Bot API). */
 @Serializable
-enum class UploadDestination { TERABOX, TELEGRAM }
+/** Where a queued file goes. IMGBB (1.0.46) is images only — the extension's image host, a simple base64 POST. */
+enum class UploadDestination { TERABOX, TELEGRAM, IMGBB }
 
 /**
  * A queued share: QUEUED until the user picks a destination and starts
  * it — or EXTRACTING while a shared reel / page link is being turned
- * into a file (1.0.41), after which it uploads directly.
+ * into a file (1.0.41), after which it WAITS in the queue like any
+ * other file (1.0.46: the 1.0.41 direct-to-TeraBox upload is gone —
+ * the user picks the destination, and the vault, in the modal).
  */
 @Serializable
 enum class UploadStatus { QUEUED, EXTRACTING, UPLOADING, DONE, FAILED }
@@ -66,6 +69,8 @@ data class QueuedUpload(
     val ignoreDuplicate: Boolean = false,
     /** the last failure was a duplicate block (shows "Upload anyway") */
     val duplicateBlocked: Boolean = false,
+    /** user picked "Upload to Secret Vault" in the modal — the worker encrypts + saves a vault item instead of a gallery row */
+    val uploadToVault: Boolean = false,
 ) {
     /** a share that carried only a URL / text, no file */
     val isLinkOnly: Boolean get() = localFileName.isEmpty() && sourceText.isNotBlank()
@@ -130,14 +135,49 @@ class UploadQueue(private val context: Context) {
         else File(queueDir(item.id), item.localFileName)
 
     /**
+     * A file already downloaded into another row's queue dir (a 2nd+
+     * image from one shared link) becomes its own QUEUED row, in its
+     * own dir. The file is MOVED, not copied — the source dir belongs
+     * to the link row and must not keep a stray copy.
+     */
+    suspend fun addDownloadedFile(
+        file: File,
+        sourceApp: String,
+        sourceText: String,
+        mimeType: String,
+        destination: UploadDestination,
+    ): QueuedUpload {
+        val item = QueuedUpload(
+            id = UUID.randomUUID().toString(),
+            fileName = file.name,
+            mimeType = mimeType,
+            sizeBytes = file.length(),
+            localFileName = file.name,
+            title = file.nameWithoutExtension,
+            sourceApp = sourceApp,
+            sourceText = sourceText,
+            destination = destination,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        val dest = File(queueDir(item.id).apply { mkdirs() }, file.name)
+        if (!file.renameTo(dest)) {
+            file.copyTo(dest, overwrite = true)
+            file.delete()
+        }
+        add(item)
+        return item
+    }
+
+    /**
      * Take a share intent and put every shared file / text into the queue.
      *
      * Files are COPIED into internal storage at intake — the content URI
      * permission dies with the share, and the source app may be killed, so
      * holding the URI alone would leave a queue of dead links. Returns the
-     * items queued (so the caller can extract a shared link straight into
-     * an upload). A share that carries nothing readable fails loudly
-     * (returns empty and logs why) instead of queueing a ghost.
+     * items queued (so the caller can extract a shared link into a file
+     * that then waits for the user's pick). A share that carries nothing
+     * readable fails loudly (returns empty and logs why) instead of
+     * queueing a ghost.
      */
     suspend fun enqueueShare(intent: Intent): List<QueuedUpload> = withContext(Dispatchers.IO) {
         val sourceApp = intent.getStringExtra("android.intent.extra.SENDING_PACKAGE")
@@ -186,13 +226,20 @@ class UploadQueue(private val context: Context) {
 
     /**
      * Start (or re-start) the upload for one queued item — the single
-     * path both the queue modal and the direct share flow use, so a
-     * share and a tap can never enqueue the same item twice differently.
-     * The work is unique per queue id (REPLACE), and the worker runs as
-     * a foreground service, so the upload keeps going after the app is
-     * closed or Xiaomi kills it.
+     * path the queue modal uses, so a share and a tap can never enqueue
+     * the same item twice differently. The work is unique per queue id
+     * (REPLACE), and the worker runs as a foreground service, so the
+     * upload keeps going after the app is closed or Xiaomi kills it.
+     * `uploadToVault` routes the worker to the encrypted vault save
+     * instead of the gallery insert; the destination is nominal there
+     * (the vault legs are fixed: TeraBox + Telegram when configured).
      */
-    suspend fun startUpload(item: QueuedUpload, destination: UploadDestination, title: String) {
+    suspend fun startUpload(
+        item: QueuedUpload,
+        destination: UploadDestination,
+        title: String,
+        uploadToVault: Boolean = false,
+    ) {
         update(
             item.copy(
                 destination = destination,
@@ -200,6 +247,7 @@ class UploadQueue(private val context: Context) {
                 status = UploadStatus.QUEUED,
                 progress = 0,
                 error = "",
+                uploadToVault = uploadToVault,
             ),
         )
         val request = OneTimeWorkRequestBuilder<UploadWorker>()

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -133,5 +134,33 @@ class TrashLogicTest {
         assertEquals(TeraBoxDeleteOutcome.AlreadyGone, TrashLogic.classifyTeraBoxDelete(-9))
         assertTrue(TrashLogic.classifyTeraBoxDelete(-6) is TeraBoxDeleteOutcome.Failed)
         assertTrue(TrashLogic.classifyTeraBoxDelete(null) is TeraBoxDeleteOutcome.Failed)
+    }
+
+    @Test
+    fun `host plan carries every vault blob copy`() {
+        // 1.0.46: a vault item saved with two legs (TeraBox + Telegram)
+        // must delete BOTH — the old single-host plan orphaned the second.
+        // The copy rows use the stored shape (buildVaultBlobCopy).
+        val item = itemWithExtra(
+            """{"isVaulted":true,"encryptedBlobUrl":"https://dm-d.terabox.com/file/abc","encryptedBlobHosts":[{"host":"terabox","encryptedBlobFileId":"123","encryptedBlobUrl":"https://dm-d.terabox.com/file/abc","encryptedBlobWatchUrl":"https://www.terabox.com/main?path=/abc"},{"host":"telegram","encryptedBlobMessageId":"456","encryptedBlobUrl":"https://t.me/k7/456"}]}""",
+        )
+        val plan = TrashLogic.hostPlan(item)
+        assertEquals(2, plan.vaultBlobCopies.size)
+        assertEquals("terabox", plan.vaultBlobCopies[0].host)
+        assertEquals("123", plan.vaultBlobCopies[0].encryptedBlobFileId)
+        assertEquals("telegram", plan.vaultBlobCopies[1].host)
+        assertEquals("456", plan.vaultBlobCopies[1].encryptedBlobMessageId)
+    }
+
+    @Test
+    fun `legacy vault row without a copies list falls back to the single host`() {
+        val item = itemWithExtra(
+            """{"isVaulted":true,"encryptedBlobUrl":"https://dm-d.terabox.com/file/abc"}""",
+        )
+        val plan = TrashLogic.hostPlan(item)
+        assertEquals(emptyList<com.imgvault.app.data.upload.VaultBlobCopy>(), plan.vaultBlobCopies)
+        assertEquals("terabox", plan.vaultBlobHost)
+        assertNull(plan.vaultBlobFsId)
+        assertNull(plan.vaultBlobMessageId)
     }
 }

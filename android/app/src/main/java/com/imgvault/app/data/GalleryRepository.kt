@@ -242,6 +242,10 @@ class GalleryRepository(
         thumbUrl: String = "",
         telegramFileId: String = "",
         telegramMessageId: Long = 0L,
+        imgbbUrl: String = "",
+        imgbbDeleteUrl: String = "",
+        imgbbThumbUrl: String = "",
+        imgbbDisplayUrl: String = "",
         sha256: String = "",
         pHash: String = "",
         aHash: String = "",
@@ -267,6 +271,19 @@ class GalleryRepository(
             if (thumbUrl.isNotEmpty()) append(",\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"")
             if (telegramFileId.isNotEmpty()) append(",\"telegramFileId\":\"$telegramFileId\"")
             if (telegramMessageId != 0L) append(",\"telegramMessageId\":$telegramMessageId")
+            // ImgBB (1.0.46): same nesting as TeraBox — the grid only
+            // reads imageHosts / videoHosts for the picture, so a
+            // top-level imgbbUrl alone is invisible to it.
+            if (imgbbUrl.isNotEmpty()) {
+                append(",\"imgbbUrl\":\"${imgbbUrl.replace("\"", "")}\"")
+                if (imgbbDeleteUrl.isNotEmpty()) append(",\"imgbbDeleteUrl\":\"${imgbbDeleteUrl.replace("\"", "")}\"")
+                if (imgbbThumbUrl.isNotEmpty()) append(",\"imgbbThumbUrl\":\"${imgbbThumbUrl.replace("\"", "")}\"")
+                val hostJson = "{\"url\":\"${imgbbUrl.replace("\"", "")}\"," +
+                    "\"directUrl\":\"${imgbbDisplayUrl.replace("\"", "")}\"," +
+                    "\"deleteUrl\":\"${imgbbDeleteUrl.replace("\"", "")}\"," +
+                    "\"thumbnailUrl\":\"${imgbbThumbUrl.replace("\"", "")}\"}"
+                append(",\"imageHosts\":{\"imgbb\":$hostJson}")
+            }
             // The grid only reads imageHosts / videoHosts for the picture
             // (MediaItem.displayImage / thumbnail). A top-level
             // teraboxDirectUrl is invisible to it — a video finds it via
@@ -316,6 +333,72 @@ class GalleryRepository(
             ),
         )
     }
+
+    /**
+     * A vaulted upload — the extension's `saveVaultedUpload` shape: the
+     * plaintext columns stay BLANK (page_title '', file_name is the
+     * opaque `.bin`, file_type is the encrypted container), the real
+     * name / kind / size live inside the ENCRYPTED metadata in
+     * `extra_metadata`, and `file_size` is the PLAINTEXT size. The
+     * insert is `ON CONFLICT (id) DO NOTHING`, same as the gallery
+     * insert — a retried worker cannot double-insert the same vault
+     * item.
+     */
+    suspend fun insertVaultedItem(
+        id: String,
+        kind: String,
+        isVideo: Boolean,
+        opaqueFileName: String,
+        plainSizeBytes: Long,
+        creationDate: String?,
+        durationSec: Double?,
+        extraJson: String,
+        sourcePageUrl: String,
+    ): Unit = withContext(Dispatchers.IO) {
+        val now = java.time.Instant.now().toString()
+        val sql = """
+            insert into public.media_items
+              (id, kind, is_video, is_link, page_title, file_name, file_size,
+               file_type, file_type_source, internal_added_timestamp, creation_date,
+               duration, extra_metadata, source_page_url)
+            values (${'$'}1, ${'$'}2, ${'$'}3, false, '', ${'$'}4, ${'$'}5,
+                    'application/octet-stream', 'Encrypted vault item', ${'$'}6, ${'$'}7,
+                    ${'$'}8, ${'$'}9::jsonb, ${'$'}10)
+            on conflict (id) do nothing
+        """.trimIndent()
+        client().query(
+            sql,
+            listOf(
+                JsonPrimitive(id),
+                JsonPrimitive(kind),
+                JsonPrimitive(isVideo),
+                JsonPrimitive(opaqueFileName),
+                JsonPrimitive(plainSizeBytes),
+                JsonPrimitive(now),
+                if (creationDate.isNullOrBlank()) JsonNull else JsonPrimitive(creationDate),
+                if (durationSec != null) JsonPrimitive(durationSec) else JsonNull,
+                JsonPrimitive(extraJson),
+                JsonPrimitive(sourcePageUrl),
+            ),
+        )
+    }
+
+    /**
+     * The encrypted preview for a vault item — the extension's
+     * `saveVaultPreviewNeon`: one row per item, upserted. Neon only
+     * ever sees ciphertext; the vault page decrypts it with the master
+     * key.
+     */
+    suspend fun saveVaultPreview(id: String, encryptedPreviewB64: String): Unit =
+        withContext(Dispatchers.IO) {
+            val sql = """
+                insert into public.media_item_previews (item_id, preview_encrypted)
+                values (${'$'}1, ${'$'}2)
+                on conflict (item_id) do update
+                  set preview_encrypted = excluded.preview_encrypted, created_at = now()
+            """.trimIndent()
+            client().query(sql, listOf(JsonPrimitive(id), JsonPrimitive(encryptedPreviewB64)))
+        }
 
     companion object {
         /**

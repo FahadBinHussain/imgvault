@@ -5,6 +5,7 @@ import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.upload.TelegramUploader
+import com.imgvault.app.data.upload.VaultBlobCopy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -69,6 +70,14 @@ class HostDeleter(
     }
 
     private suspend fun deleteVaultBlobs(item: MediaItem, plan: TrashLogic.HostPlan) {
+        val copies = plan.vaultBlobCopies
+        if (copies.isNotEmpty()) {
+            // Every stored copy goes — a two-host vault item must not
+            // orphan the second copy when the row is deleted.
+            for (copy in copies) deleteVaultBlobCopy(copy, item.encryptedFileName)
+            return
+        }
+        // Legacy rows (no copies list): the single primary-host path.
         when (plan.vaultBlobHost) {
             "terabox" -> {
                 val fsId = plan.vaultBlobFsId
@@ -108,6 +117,44 @@ class HostDeleter(
             }
             else -> throw HostDeleteException(
                 "Vault blob host '${plan.vaultBlobHost}' is not one the app can delete from. Item kept in trash.",
+            )
+        }
+    }
+
+    /** One stored vault copy — the fs_id / message id live on the copy itself. */
+    private suspend fun deleteVaultBlobCopy(copy: VaultBlobCopy, opaqueFileName: String) {
+        when (copy.host.lowercase()) {
+            "terabox" -> {
+                val fsId = copy.encryptedBlobFileId.ifEmpty {
+                    TeraBoxClient.fsIdFromUrl(copy.encryptedBlobUrl)
+                }
+                if (fsId.isEmpty()) {
+                    throw HostDeleteException(
+                        "Vault blob (TeraBox) has no fs_id (no encryptedBlobFileId, no ?fid= in the blob URL) — " +
+                            "the TeraBox copy cannot be located. Item kept in trash.",
+                    )
+                }
+                val path = terabox.filePathStrict(fsId, opaqueFileName)
+                if (path == null) {
+                    Log.w(tag, "vault blob fs_id $fsId is nowhere on the TeraBox account — already deleted, no host cleanup needed")
+                    return
+                }
+                deleteTeraBoxPath(path)
+            }
+            "telegram" -> {
+                val messageId = copy.encryptedBlobMessageId.ifEmpty {
+                    throw HostDeleteException(
+                        "Vault blob (Telegram) has no encryptedBlobMessageId — the Telegram post cannot be located. Item kept in trash.",
+                    )
+                }
+                deleteTelegramPost(messageId)
+            }
+            "udrop" -> throw HostDeleteException(
+                "Vault blob lives on uDrop, and the Android app stores no uDrop API keys — " +
+                    "delete the blob from the extension or the uDrop dashboard, then retry. Item kept in trash.",
+            )
+            else -> throw HostDeleteException(
+                "Vault blob host '${copy.host}' is not one the app can delete from. Item kept in trash.",
             )
         }
     }
