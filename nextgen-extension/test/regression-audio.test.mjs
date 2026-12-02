@@ -132,7 +132,15 @@ test('2.19.16 (2026-11-11): permanentlyDeleteItem only ever deletes a TRASHED it
   assert.ok(fn.includes("if (!item) throw new Error('Trashed item not found');"));
   assert.ok(fn.includes('await this.deleteVaultBlobFiles(item);'));
   assert.ok(fn.includes('await this.deleteTelegramPosts(item);'));
-  assert.ok(fn.includes('return this.storage.permanentlyDelete(id);'));
+  // Gallery host copies (audit P0 #3) run after the Telegram posts and
+  // before the row delete; the function now returns their summary instead
+  // of the row-delete boolean, so the old `return this.storage...` shape
+  // is gone — the row delete itself still happens, awaited, last.
+  assert.ok(fn.includes('await deleteGalleryHostCopies(item, gallerySettings);'));
+  assert.ok(fn.indexOf('await deleteGalleryHostCopies(item, gallerySettings);') > fn.indexOf('await this.deleteTelegramPosts(item);'));
+  assert.ok(fn.includes('await this.storage.permanentlyDelete(id);'));
+  assert.ok(fn.indexOf('await this.storage.permanentlyDelete(id);') > fn.indexOf('await deleteGalleryHostCopies(item, gallerySettings);'));
+  assert.ok(fn.includes('return galleryResult;'));
   // Empty-trash survivors stay in trash loudly instead of vanishing while
   // their blob lives on.
   assert.ok(bg.includes('could not be deleted (host blob delete failed'));

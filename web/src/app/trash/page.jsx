@@ -651,11 +651,11 @@ export default function TrashPage() {
               {selectedItem?.pixvidUrl && !selectedItem?.filemoonUrl && !selectedItem?.udropUrl && (
                 <li>Pixvid hosting</li>
               )}
-              {selectedItem?.filemoonUrl && (
-                <li className="text-warning">⚠️ Filemoon video (must be manually deleted from dashboard)</li>
-              )}
-              {selectedItem?.udropUrl && (
-                <li className="text-warning">⚠️ UDrop video (must be manually deleted from dashboard)</li>
+              {selectedItem?.filemoonUrl && <li>Filemoon video (deleted with the item)</li>}
+              {selectedItem?.udropUrl && <li>U Drop video (deleted with the item)</li>}
+              {(selectedItem?.videoHosts?.terabox?.watchUrl ||
+                selectedItem?.videoHosts?.terabox?.directUrl) && (
+                <li>TeraBox video (deleted with the item)</li>
               )}
               <li>Your trash bin</li>
             </ul>

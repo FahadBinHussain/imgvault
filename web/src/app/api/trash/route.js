@@ -13,6 +13,7 @@ import { getImageProviderLinks } from '@/lib/image-provider-links'
 import { getVideoProviderLinks } from '@/lib/video-provider-links'
 import { isTruthyFlag } from '@shared/mediaFieldRegistry.js'
 import {
+  deleteGalleryHostCopies,
   deleteImgbbByDeleteUrl,
   deletePixvidByDeleteUrl,
   deleteTelegramPostsForItem,
@@ -101,6 +102,7 @@ async function loadHostSettings(userId) {
       ? userConfig.appSettings
       : {}
   return {
+    filemoonApiKey: globalSettings?.filemoonApiKey || '',
     udropKey1: globalSettings?.udropKey1 || '',
     udropKey2: globalSettings?.udropKey2 || '',
     teraboxCookie: appSettings.teraboxCookie || '',
@@ -169,9 +171,11 @@ async function restoreTrashedItem(row) {
  * Permanent delete of one trashed row — mirror of permanentlyDeleteItem:
  * vault blob host cleanup FIRST (throws keep the row), then the Telegram
  * channel posts (same rule: confirm/absent or throw — the message ids are
- * lost once the row goes), then the imgbb delete URL (must confirm or throw —
- * the URL is lost once the row goes), then the pixvid delete URL (best-effort
- * warn), then the row itself (FK cascade drops the preview row).
+ * lost once the row goes), then the Filemoon / uDrop / TeraBox gallery copies
+ * (audit P0 #3 — same throw/warn/release rules as the other host deletes),
+ * then the imgbb delete URL (must confirm or throw — the URL is lost once
+ * the row goes), then the pixvid delete URL (best-effort warn), then the row
+ * itself (FK cascade drops the preview row).
  */
 async function performPermanentDelete(row, settings) {
   const extra = row.extraMetadata && typeof row.extraMetadata === 'object' ? row.extraMetadata : {}
@@ -179,6 +183,14 @@ async function performPermanentDelete(row, settings) {
   await deleteVaultBlobCopies(extra, settings)
 
   await deleteTelegramPostsForItem(row, settings)
+
+  const galleryResult = await deleteGalleryHostCopies(row, settings)
+  for (const warning of galleryResult.warnings) {
+    console.warn(`[gallery-delete] ${warning.detail}`)
+  }
+  for (const released of galleryResult.released) {
+    console.warn(`[gallery-delete] ${released.detail}`)
+  }
 
   if (row.imgbbDeleteUrl) {
     let confirmed = false

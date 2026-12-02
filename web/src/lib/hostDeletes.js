@@ -18,10 +18,12 @@
  */
 
 import { DEFAULT_VAULT_BLOB_HOST } from 'imgvault-shared/providerCatalog.js'
+import { planGalleryHostDeletes } from 'imgvault-shared/galleryHostDeletes.js'
 import { getImageProviderLinks } from '@/lib/image-provider-links'
 import { getVideoProviderLinks } from '@/lib/video-provider-links'
 
 const UDROP_API_BASE = 'https://www.udrop.com/api/v2'
+const BYSE_API_BASE = 'https://api.byse.sx'
 const TERABOX_API_BASE = 'https://dm.terabox.com'
 // Only the dm homepage moved to a captcha gate (breaks jsToken scraping), so
 // the token/page scrape uses www while all /api/* calls stay on dm (where the
@@ -131,6 +133,24 @@ export async function deletePixvidByDeleteUrl(deleteUrl) {
     console.warn('[pixvid-delete] request failed:', error)
     return false
   }
+}
+
+/**
+ * Delete a file on Filemoon via the Byse API. Port of filemoonApi.deleteFilemoonFile.
+ * @param {string} apiKey
+ * @param {string} filecode
+ * @returns {Promise<boolean>}
+ */
+export async function deleteFilemoonFile(apiKey, filecode) {
+  const resp = await fetch(
+    `${BYSE_API_BASE}/file/delete?key=${apiKey}&file_code=${filecode}`
+  )
+  if (!resp.ok) throw new Error(`Byse /file/delete HTTP ${resp.status}`)
+  const result = await resp.json()
+  if (result.status !== 200) {
+    throw new Error(result.msg || 'Delete failed')
+  }
+  return true
 }
 
 /** Port of udropApi.authorizeUdrop — pure fetch, works server-side. */
@@ -746,4 +766,135 @@ export async function deleteTelegramPostsForItem(row, settings) {
     }
   }
   return { checked: messageIds.length, deleted, alreadyGone }
+}
+
+// ---- Gallery host copies (audit P0 #3) ----
+
+/**
+ * Delete the Filemoon / uDrop / TeraBox GALLERY copies of a trashed row,
+ * BEFORE the row is dropped. Server-side twin of the extension executor
+ * (nextgen-extension/src/utils/galleryHostDeletes.js) — the WHAT is the
+ * shared plan (packages/shared/galleryHostDeletes.js), so both platforms
+ * agree on what gets deleted; only the host calls differ.
+ *
+ * Same rules as the extension twin:
+ *   - no copy on a host → skip silently
+ *   - copy WITH an id but missing credentials → THROW, row stays (the
+ *     credential is fixable in Settings, the ids die with the row)
+ *   - copy with NO identifiable id → loud warning, proceed (the copy cannot
+ *     be located, and trapping the row forever helps nobody — mirrors
+ *     Android 1.0.44; differs deliberately from the vault-blob rule, where
+ *     the blob is the only copy of encrypted data)
+ *   - TeraBox: root resolve → recursive search (throws on listing failure,
+ *     never reads as "already gone") → verifiably absent = warn + release
+ *   - TeraBox delete is ONE path per call — a batch containing an
+ *     already-gone path fails everything (errno 12, measured live)
+ *   - a host API failure throws with host context, row stays, retryable
+ * @param {object} row - raw media_items row (hosts ride extra_metadata)
+ * @param {{filemoonApiKey?: string, udropKey1?: string, udropKey2?: string, teraboxCookie?: string}} settings
+ * @returns {Promise<{deleted: Array<{host: string, detail: string}>, released: Array<{host: string, detail: string}>, warnings: Array<{host: string, detail: string}>}>}
+ */
+export async function deleteGalleryHostCopies(row, settings) {
+  const plans = planGalleryHostDeletes(row)
+  const deleted = []
+  const released = []
+  const warnings = []
+
+  for (const plan of plans) {
+    if (plan.host === 'filemoon') {
+      if (!plan.hasId) {
+        warnings.push({
+          host: 'filemoon',
+          detail: `Filemoon copy (${plan.fileName || 'unnamed'}) has no filecode stored — delete it manually from the Filemoon dashboard.`,
+        })
+        continue
+      }
+      const apiKey = String(settings?.filemoonApiKey || '').trim()
+      if (!apiKey) {
+        throw new Error(
+          'Filemoon API key not configured (Settings → API Keys) — item kept in trash so the filecode is not lost.'
+        )
+      }
+      try {
+        await deleteFilemoonFile(apiKey, plan.filecode)
+      } catch (error) {
+        throw new Error(
+          `Gallery host delete failed on filemoon: ${error?.message || error}. Item kept in trash — fix the host issue and retry.`
+        )
+      }
+      deleted.push({ host: 'filemoon', detail: `Filemoon file ${plan.filecode} deleted` })
+    } else if (plan.host === 'udrop') {
+      if (!plan.hasId) {
+        warnings.push({
+          host: 'udrop',
+          detail: `U Drop copy (${plan.fileName || 'unnamed'}) has no file id stored — delete it manually from the uDrop dashboard.`,
+        })
+        continue
+      }
+      const key1 = String(settings?.udropKey1 || '').trim()
+      const key2 = String(settings?.udropKey2 || '').trim()
+      if (!key1 || !key2) {
+        throw new Error(
+          'UDrop API keys not configured (Settings → API Keys) — item kept in trash so the file id is not lost.'
+        )
+      }
+      try {
+        const auth = await authorizeUdrop(key1, key2)
+        await deleteUdropFile(auth.access_token, auth.account_id, plan.fileId)
+      } catch (error) {
+        throw new Error(
+          `Gallery host delete failed on udrop: ${error?.message || error}. Item kept in trash — fix the host issue and retry.`
+        )
+      }
+      deleted.push({ host: 'udrop', detail: `U Drop file ${plan.fileId} deleted` })
+    } else if (plan.host === 'terabox') {
+      if (!plan.hasId) {
+        warnings.push({
+          host: 'terabox',
+          detail: `TeraBox copy (${plan.fileName || 'unnamed'}) has no fs_id stored — delete it manually from TeraBox.`,
+        })
+        continue
+      }
+      const cookie = String(settings?.teraboxCookie || '').trim()
+      if (!cookie) {
+        throw new Error(
+          'No TeraBox cookie. Set it in Settings → API Keys → TeraBox Cookie — item kept in trash so the fs_id is not lost.'
+        )
+      }
+      try {
+        // Fast path: most gallery uploads land in the root folder.
+        const auth = await teraboxAuthorize(cookie)
+        let path = await teraboxResolveRootPath(auth, plan.fsId, plan.fileName)
+        if (!path) {
+          // Root miss: search RECURSIVELY — it throws on a real listing
+          // failure, so a broken listing can never masquerade as "file
+          // already gone" (same rule as the vault-blob delete).
+          const all = await listAllTeraBoxFiles(cookie)
+          const hit =
+            all.find((f) => String(f.fs_id) === String(plan.fsId)) ||
+            (plan.fileName ? all.find((f) => f.server_filename === plan.fileName) : null)
+          path = String(hit?.path || '')
+        }
+        if (!path) {
+          // The listing is complete and the file is nowhere on the account:
+          // already deleted (recycle bin cleared, manual delete, or an
+          // upload that never finished). Release loudly instead of trapping
+          // the row forever on a file that no longer exists.
+          released.push({
+            host: 'terabox',
+            detail: `TeraBox fs_id ${plan.fsId} (${plan.fileName || 'unnamed'}) absent from the account listing — already deleted, no host cleanup needed`,
+          })
+          continue
+        }
+        await deleteTeraBoxFiles(cookie, [path])
+        deleted.push({ host: 'terabox', detail: `TeraBox file ${path} deleted (moved to recycle bin)` })
+      } catch (error) {
+        throw new Error(
+          `Gallery host delete failed on terabox: ${error?.message || error}. Item kept in trash — fix the host issue and retry.`
+        )
+      }
+    }
+  }
+
+  return { deleted, released, warnings }
 }

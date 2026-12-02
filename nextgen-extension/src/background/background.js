@@ -35,6 +35,7 @@ import { isSunoHost, isSunoUrl, resolveSunoDownloadTarget, decryptSunoEncryptedC
 import { PENDING_UPLOAD_EXTRA_KEYS, withoutPendingUploadFlags } from '../utils/pendingUpload.js';
 import { LINK_PREVIEW_RETRY_EXTRA_KEY, getLinkPreviewRetryAt, isLinkPreviewRefreshGated, planLinkPreviewRefresh } from '../utils/linkPreviewRefresh.js';
 import { deleteUdropFile } from '../utils/udropApi.js';
+import { deleteGalleryHostCopies } from '../utils/galleryHostDeletes.js';
 import { flattenSceneConfig } from '../utils/sceneConfig.js';
 import { getVaultUploadIntent, clearVaultUploadIntent, decideVaultUploadRecovery } from '../utils/vaultUploadIntent.js';
 import {
@@ -3009,7 +3010,22 @@ class ImgVaultServiceWorker {
     await this.deleteVaultBlobFiles(item);
     this._invalidateVaultBlobCaches(id);
     await this.deleteTelegramPosts(item);
-    return this.storage.permanentlyDelete(id);
+    // Gallery host copies (Filemoon / uDrop / TeraBox) — audit P0 #3. The
+    // vault-blob and Telegram deletes above are retry-safe (already-gone
+    // releases); gallery copies run after them and before the row delete.
+    // A host failure throws, so the row (and its host ids) survive in trash.
+    // Unidentifiable copies only warn (see galleryHostDeletes.js) — the
+    // summary is logged loudly and returned to the caller, never swallowed.
+    const gallerySettings = await this.getMergedVideoHostSettings().catch(() => ({}));
+    const galleryResult = await deleteGalleryHostCopies(item, gallerySettings);
+    for (const warning of galleryResult.warnings) {
+      console.warn(`[GALLERY DELETE] ${warning.detail}`);
+    }
+    for (const released of galleryResult.released) {
+      console.warn(`[GALLERY DELETE] ${released.detail}`);
+    }
+    await this.storage.permanentlyDelete(id);
+    return galleryResult;
   }
 
   /**
@@ -3311,7 +3327,7 @@ class ImgVaultServiceWorker {
 
       case 'permanentlyDelete':
         this.permanentlyDeleteItem(request.data.id)
-          .then(() => sendResponse({ success: true }))
+          .then((result) => sendResponse({ success: true, data: result }))
           .catch(error => sendResponse({ success: false, error: error.message }));
         return true;
 

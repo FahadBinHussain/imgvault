@@ -49,6 +49,8 @@ import assert from 'node:assert/strict'
 
 const {
   authorizeUdrop,
+  deleteFilemoonFile,
+  deleteGalleryHostCopies,
   deleteImgbbByDeleteUrl,
   deletePixvidByDeleteUrl,
   deleteTelegramPostsForItem,
@@ -708,4 +710,279 @@ test('deleteTelegramPostsForItem throws naming the message id on a real failure'
       return true
     }
   )
+})
+
+// --- deleteFilemoonFile ----------------------------------------------------
+
+test('deleteFilemoonFile returns true when Byse confirms status 200', async (t) => {
+  restoreFetch(t)
+  const calls = mockFetch(async (url) => {
+    assert.match(url, /api\.byse\.sx\/file\/delete\?key=fake-fm-key&file_code=fm9/)
+    return jsonResponse({ status: 200, msg: 'OK' })
+  })
+  assert.equal(await deleteFilemoonFile('fake-fm-key', 'fm9'), true)
+  assert.equal(calls.length, 1)
+})
+
+test('deleteFilemoonFile throws on an HTTP error and on a non-200 status', async (t) => {
+  restoreFetch(t)
+  mockFetch(async () => new Response('error', { status: 500 }))
+  await assert.rejects(deleteFilemoonFile('k', 'fm9'), /Byse \/file\/delete HTTP 500/)
+  mockFetch(async () => jsonResponse({ status: 404, msg: 'File not found' }))
+  await assert.rejects(deleteFilemoonFile('k', 'fm9'), /File not found/)
+})
+
+// --- deleteGalleryHostCopies ----------------------------------------------
+// Server-side twin of the extension executor: same plan, same rules. All
+// network is mocked; the teraboxRouter helper above answers the TeraBox
+// token/list/filemanager calls.
+
+const GALLERY_SETTINGS = {
+  filemoonApiKey: 'fake-fm-key',
+  udropKey1: 'fake-k1',
+  udropKey2: 'fake-k2',
+  teraboxCookie: 'fake-cookie',
+}
+
+const galleryRow = (videoHosts, extra = {}) => ({
+  id: 'item-1',
+  fileName: 'clip.mp4',
+  videoHosts,
+  extraMetadata: extra,
+})
+
+test('deleteGalleryHostCopies is a no-op for a plain gallery item', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  const calls = mockFetch(async () => {
+    throw new Error('must not fetch')
+  })
+  assert.deepEqual(await deleteGalleryHostCopies({ id: 'x', fileName: 'a.jpg' }, GALLERY_SETTINGS), {
+    deleted: [],
+    released: [],
+    warnings: [],
+  })
+  assert.equal(calls.length, 0)
+})
+
+test('deleteGalleryHostCopies deletes a filemoon copy by stored filecode', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  const calls = mockFetch(async (url) => {
+    assert.match(url, /file\/delete\?key=fake-fm-key&file_code=fm9/)
+    return jsonResponse({ status: 200 })
+  })
+  const result = await deleteGalleryHostCopies(
+    galleryRow({ filemoon: { fileId: 'fm9', watchUrl: 'https://filemoon.sx/d/fm9' } }),
+    GALLERY_SETTINGS
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(result.deleted.length, 1)
+  assert.equal(result.deleted[0].host, 'filemoon')
+})
+
+test('deleteGalleryHostCopies throws naming filemoon when the API key is missing', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  mockFetch(async () => {
+    throw new Error('must not fetch')
+  })
+  await assert.rejects(
+    deleteGalleryHostCopies(galleryRow({ filemoon: { fileId: 'fm9' } }), {
+      ...GALLERY_SETTINGS,
+      filemoonApiKey: '',
+    }),
+    /Filemoon API key not configured/
+  )
+})
+
+test('deleteGalleryHostCopies throws with host context on a filemoon API failure', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  mockFetch(async () => jsonResponse({ status: 500, msg: 'Byse exploded' }))
+  await assert.rejects(
+    deleteGalleryHostCopies(galleryRow({ filemoon: { fileId: 'fm9' } }), GALLERY_SETTINGS),
+    /Gallery host delete failed on filemoon: Byse exploded/
+  )
+})
+
+test('deleteGalleryHostCopies warns and proceeds when the filemoon copy has no filecode', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  const calls = mockFetch(async () => {
+    throw new Error('must not fetch')
+  })
+  const result = await deleteGalleryHostCopies(
+    galleryRow({ filemoon: { watchUrl: 'https://filemoon.sx/some-page' } }),
+    GALLERY_SETTINGS
+  )
+  assert.equal(calls.length, 0)
+  assert.equal(result.warnings.length, 1)
+  assert.match(result.warnings[0].detail, /no filecode stored/)
+})
+
+test('deleteGalleryHostCopies deletes a udrop copy through authorize + delete', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  const calls = mockFetch(async (url) => {
+    if (url.endsWith('/authorize')) {
+      return jsonResponse({ _status: 'success', data: { access_token: 'tok', account_id: 'acc' } })
+    }
+    if (url.endsWith('/file/delete')) return jsonResponse({ _status: 'success' })
+    throw new Error(`unexpected fetch: ${url}`)
+  })
+  const result = await deleteGalleryHostCopies(
+    galleryRow({ udrop: { fileId: '42', watchUrl: 'https://www.udrop.com/v/42' } }),
+    GALLERY_SETTINGS
+  )
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].options.body.get('file_id'), '42')
+  assert.equal(result.deleted.length, 1)
+})
+
+test('deleteGalleryHostCopies throws naming udrop when the keys or file id are missing', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  mockFetch(async () => {
+    throw new Error('must not fetch')
+  })
+  await assert.rejects(
+    deleteGalleryHostCopies(galleryRow({ udrop: { fileId: '42' } }), { ...GALLERY_SETTINGS, udropKey2: '' }),
+    /UDrop API keys not configured/
+  )
+  const result = await deleteGalleryHostCopies(
+    galleryRow({ udrop: { watchUrl: 'https://www.udrop.com/v/abcdef' } }),
+    GALLERY_SETTINGS
+  )
+  assert.equal(result.warnings.length, 1)
+  assert.match(result.warnings[0].detail, /no file id stored/)
+})
+
+test('deleteGalleryHostCopies deletes a terabox copy found in the root folder', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  const calls = mockFetch(
+    teraboxRouter({
+      listPages: {
+        '/|1': {
+          errno: 0,
+          list: [{ fs_id: 777, isdir: 0, path: '/clip.mp4', server_filename: 'clip.mp4', size: 9 }],
+        },
+      },
+    })
+  )
+  const result = await deleteGalleryHostCopies(
+    galleryRow({ terabox: { fileId: '777', filename: 'clip.mp4' } }),
+    GALLERY_SETTINGS
+  )
+  const fm = calls.find((c) => c.url.includes('/api/filemanager'))
+  assert.ok(fm, 'expected a filemanager delete call')
+  assert.deepEqual(JSON.parse(new URLSearchParams(fm.options.body).get('filelist')), ['/clip.mp4'])
+  assert.equal(result.deleted.length, 1)
+})
+
+test('deleteGalleryHostCopies releases the row when the terabox file is verifiably absent', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  const calls = mockFetch(teraboxRouter({ listPages: { '/|1': { errno: 0, list: [] } } }))
+  const result = await deleteGalleryHostCopies(
+    galleryRow({ terabox: { fileId: '777', filename: 'clip.mp4' } }),
+    GALLERY_SETTINGS
+  )
+  assert.equal(calls.filter((c) => c.url.includes('/api/filemanager')).length, 0)
+  assert.equal(result.released.length, 1)
+  assert.match(result.released[0].detail, /absent from the account listing/)
+})
+
+test('deleteGalleryHostCopies throws when the terabox listing fails', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  mockFetch(
+    teraboxRouter({
+      listPages: { '/|1': { errno: -6, errmsg: 'verify' } },
+    })
+  )
+  await assert.rejects(
+    deleteGalleryHostCopies(galleryRow({ terabox: { fileId: '777' } }), GALLERY_SETTINGS),
+    /Gallery host delete failed on terabox: TeraBox \/api\/list failed/
+  )
+})
+
+test('deleteGalleryHostCopies throws naming terabox when the cookie is missing', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  mockFetch(async () => {
+    throw new Error('must not fetch')
+  })
+  await assert.rejects(
+    deleteGalleryHostCopies(galleryRow({ terabox: { fileId: '777' } }), {
+      ...GALLERY_SETTINGS,
+      teraboxCookie: '',
+    }),
+    /No TeraBox cookie/
+  )
+})
+
+test('deleteGalleryHostCopies deletes filemoon, udrop and terabox in plan order', async (t) => {
+  silenceConsole(t)
+  restoreFetch(t)
+  const calls = mockFetch(async (url) => {
+    if (url.includes('api.byse.sx')) return jsonResponse({ status: 200 })
+    if (url.endsWith('/authorize')) {
+      return jsonResponse({ _status: 'success', data: { access_token: 'tok', account_id: 'acc' } })
+    }
+    if (url.endsWith('/file/delete')) return jsonResponse({ _status: 'success' })
+    if (url === 'https://www.terabox.com/') return new Response(JSTOKEN_HTML, { status: 200 })
+    if (url === 'https://www.terabox.com/main') return new Response(MAIN_HTML, { status: 200 })
+    if (url.includes('/api/list')) {
+      return jsonResponse({
+        errno: 0,
+        list: [{ fs_id: 999, isdir: 0, path: '/clip.mp4', server_filename: 'clip.mp4', size: 9 }],
+      })
+    }
+    if (url.includes('/api/filemanager')) return jsonResponse({ errno: 0 })
+    throw new Error(`unexpected fetch: ${url}`)
+  })
+  const result = await deleteGalleryHostCopies(
+    galleryRow({
+      filemoon: { fileId: 'fm1' },
+      udrop: { fileId: 'ud1' },
+      terabox: { fileId: '999' },
+    }),
+    GALLERY_SETTINGS
+  )
+  assert.equal(result.deleted.length, 3)
+  assert.deepEqual(
+    result.deleted.map((d) => d.host),
+    ['filemoon', 'udrop', 'terabox']
+  )
+  assert.ok(calls.some((c) => c.url.includes('api.byse.sx')))
+  assert.ok(calls.some((c) => c.url.includes('/api/filemanager')))
+})
+
+// --- wiring: source-level (the trash route needs db + auth, so it cannot run in plain node) ---
+
+import { readFileSync } from 'node:fs'
+
+const WEB_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const readWebSrc = (rel) => readFileSync(`${WEB_ROOT}/src/${rel}`, 'utf8')
+
+test('trash route runs the gallery host deletes before the row delete', () => {
+  const src = readWebSrc('app/api/trash/route.js')
+  const fn = src.slice(src.indexOf('async function performPermanentDelete'))
+  const galleryAt = fn.indexOf('deleteGalleryHostCopies')
+  const rowAt = fn.indexOf('db.delete(mediaItems)')
+  assert.ok(galleryAt > 0, 'performPermanentDelete must call deleteGalleryHostCopies')
+  assert.ok(rowAt > galleryAt, 'gallery host deletes must run BEFORE the row delete')
+  const telegramAt = fn.indexOf('deleteTelegramPostsForItem')
+  assert.ok(telegramAt > 0 && telegramAt < galleryAt, 'telegram posts delete first, gallery copies after')
+  assert.match(src, /filemoonApiKey: globalSettings\?\.filemoonApiKey/, 'loadHostSettings must load the Filemoon key')
+})
+
+test('trash page no longer tells the user to delete Filemoon/uDrop manually', () => {
+  const src = readWebSrc('app/trash/page.jsx')
+  assert.doesNotMatch(src, /must be manually deleted from dashboard/)
+  assert.match(src, /Filemoon video \(deleted with the item\)/)
+  assert.match(src, /U ?Drop video \(deleted with the item\)/)
+  assert.match(src, /TeraBox video \(deleted with the item\)/)
 })
