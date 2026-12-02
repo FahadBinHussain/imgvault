@@ -62,10 +62,31 @@ class UploadWorker(
             if (file == null || !file.exists() || file.length() <= 0) {
                 throw ImgVaultException("The queued file is missing — it may have been cleared. Re-share it.")
             }
+            // Duplicate check — the extension's rule, same thresholds: block
+            // the upload when the file (or a visually identical image) is
+            // already in the gallery or trash, unless the user tapped
+            // "Upload anyway" on the failed row.
+            val isVideo = item.mimeType.startsWith("video/")
+            val metadata = buildMetadata(file, item, isVideo)
+            if (!item.ignoreDuplicate) {
+                val existing = ServiceLocator.galleryRepository.getAllForDuplicateCheck()
+                if (isVideo) {
+                    val match = findVideoDuplicate(
+                        metadata,
+                        existing,
+                        excludeItemId = "android-share-${item.id}",
+                    )
+                    if (match != null) throw DuplicateBlockedException(buildVideoDuplicateError(match))
+                } else {
+                    val result = checkImageDuplicates(metadata, existing)
+                    if (result.isDuplicate) throw DuplicateBlockedException(buildDuplicateError(result))
+                }
+                Log.d(tag, "duplicate check: no duplicate for ${item.fileName} (vs ${existing.size} items)")
+            }
             val title = item.title.ifBlank { item.fileName.substringBeforeLast('.') }
             when (item.destination) {
-                UploadDestination.TERABOX -> uploadToTeraBox(queue, item, file, title)
-                UploadDestination.TELEGRAM -> uploadToTelegram(queue, item, file, title)
+                UploadDestination.TERABOX -> uploadToTeraBox(queue, item, file, title, metadata)
+                UploadDestination.TELEGRAM -> uploadToTelegram(queue, item, file, title, metadata)
             }
             queue.update(item.copy(status = UploadStatus.DONE, progress = 100, error = ""))
             // the file now lives on the host — drop the local copy
@@ -75,6 +96,13 @@ class UploadWorker(
         } catch (e: Exception) {
             val message = e.message ?: e::class.java.simpleName
             Log.w(tag, "upload failed: ${item.fileName}: $message")
+            // A duplicate block never retries — the file will not change —
+            // and the row remembers it was a block so the queue can offer
+            // "Upload anyway".
+            if (e is DuplicateBlockedException) {
+                queue.update(item.copy(status = UploadStatus.FAILED, error = message, duplicateBlocked = true))
+                return@withContext Result.failure(workDataOf(KEY_ERROR to message))
+            }
             queue.update(item.copy(status = UploadStatus.FAILED, error = message))
             // a retryable failure (network / host 5xx) gets one WorkManager
             // retry; a loud, permanent failure (bad session, over-cap file)
@@ -84,11 +112,55 @@ class UploadWorker(
         }
     }
 
+    /**
+     * The duplicate-check metadata for this file: SHA-256 always, the
+     * three perceptual hashes + dimensions for images only (the extension
+     * never perceptual-hashes a video either). The reel's page URL rides
+     * along as the source page, so a re-shared reel matches by URL too.
+     */
+    private fun buildMetadata(
+        file: java.io.File,
+        item: QueuedUpload,
+        isVideo: Boolean,
+    ): NewFileMetadata {
+        val sha = sha256Hex(file)
+        var pHash = ""
+        var aHash = ""
+        var dHash = ""
+        var width = 0
+        var height = 0
+        if (!isVideo && item.mimeType.startsWith("image/")) {
+            val hashes = imageHashes(file)
+            if (hashes != null) {
+                pHash = hashes.pHash
+                aHash = hashes.aHash
+                dHash = hashes.dHash
+                width = hashes.width
+                height = hashes.height
+            }
+        }
+        val pageUrl = item.sourceText.trim().takeIf { isRealHttpUrl(it) }.orEmpty()
+        return NewFileMetadata(
+            sha256 = sha,
+            pHash = pHash,
+            aHash = aHash,
+            dHash = dHash,
+            width = width,
+            height = height,
+            fileSize = file.length(),
+            fileName = item.fileName,
+            sourceImageUrl = "",
+            sourcePageUrl = pageUrl,
+            isVideo = isVideo,
+        )
+    }
+
     private suspend fun uploadToTeraBox(
         queue: UploadQueue,
         item: QueuedUpload,
         file: java.io.File,
         title: String,
+        metadata: NewFileMetadata,
     ) {
         val uploader = com.imgvault.app.core.terabox.TeraBoxUploader(
             ServiceLocator.teraBoxClient,
@@ -110,6 +182,13 @@ class UploadWorker(
             teraboxDirectUrl = result.dlink,
             teraboxWatchUrl = "https://www.terabox.com/main?category=all&path=${result.path}",
             thumbUrl = result.thumbUrl,
+            sha256 = metadata.sha256,
+            pHash = metadata.pHash,
+            aHash = metadata.aHash,
+            dHash = metadata.dHash,
+            width = metadata.width,
+            height = metadata.height,
+            sourcePageUrl = metadata.sourcePageUrl,
         )
     }
 
@@ -118,6 +197,7 @@ class UploadWorker(
         item: QueuedUpload,
         file: java.io.File,
         title: String,
+        metadata: NewFileMetadata,
     ) {
         val settings = ServiceLocator.settings
         val token = settings.telegramBotToken
@@ -143,6 +223,13 @@ class UploadWorker(
             isVideo = item.mimeType.startsWith("video/"),
             telegramFileId = result.fileId,
             telegramMessageId = result.messageId,
+            sha256 = metadata.sha256,
+            pHash = metadata.pHash,
+            aHash = metadata.aHash,
+            dHash = metadata.dHash,
+            width = metadata.width,
+            height = metadata.height,
+            sourcePageUrl = metadata.sourcePageUrl,
         )
     }
 

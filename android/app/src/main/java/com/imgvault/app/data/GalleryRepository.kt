@@ -6,6 +6,7 @@ import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.toMediaItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 
@@ -42,6 +43,18 @@ class GalleryRepository(
     }
 
     /**
+     * Every row the duplicate check compares against — the same query the
+     * extension's `getAllImagesForDuplicateCheckNeon` runs: all rows,
+     * including trash (`deleted_at` set, flagged on the item), newest
+     * first. System rows are filtered out by the checker, vaulted rows
+     * never count as duplicates.
+     */
+    suspend fun getAllForDuplicateCheck(): List<MediaItem> = withContext(Dispatchers.IO) {
+        val rows = client().query(DUPLICATE_CHECK_SQL)
+        rows.map { it.toMediaItem() }
+    }
+
+    /**
      * Save a row for a file the app just uploaded (share-intent flow), so
      * it appears in the gallery like any other item.
      *
@@ -66,6 +79,14 @@ class GalleryRepository(
         thumbUrl: String = "",
         telegramFileId: String = "",
         telegramMessageId: Long = 0L,
+        sha256: String = "",
+        pHash: String = "",
+        aHash: String = "",
+        dHash: String = "",
+        width: Int = 0,
+        height: Int = 0,
+        sourceImageUrl: String = "",
+        sourcePageUrl: String = "",
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val kind = if (isVideo) "video" else "image"
@@ -100,9 +121,13 @@ class GalleryRepository(
         val sql = """
             insert into public.media_items
               (id, kind, is_video, is_link, page_title, file_name, file_size,
-               file_type, internal_added_timestamp, creation_date, extra_metadata)
+               file_type, internal_added_timestamp, creation_date, extra_metadata,
+               sha256, p_hash, a_hash, d_hash, width, height,
+               source_image_url, source_page_url)
             values (${'$'}1, ${'$'}2, ${'$'}3, false, ${'$'}4, ${'$'}5, ${'$'}6,
-                    ${'$'}7, ${'$'}8, ${'$'}8, ${'$'}9::jsonb)
+                    ${'$'}7, ${'$'}8, ${'$'}8, ${'$'}9::jsonb,
+                    ${'$'}10, ${'$'}11, ${'$'}12, ${'$'}13, ${'$'}14, ${'$'}15,
+                    ${'$'}16, ${'$'}17)
             on conflict (id) do nothing
         """.trimIndent()
         client().query(
@@ -117,6 +142,14 @@ class GalleryRepository(
                 JsonPrimitive(fileType),
                 JsonPrimitive(now),
                 JsonPrimitive(extra),
+                JsonPrimitive(sha256),
+                JsonPrimitive(pHash),
+                JsonPrimitive(aHash),
+                JsonPrimitive(dHash),
+                if (width > 0) JsonPrimitive(width) else JsonNull,
+                if (height > 0) JsonPrimitive(height) else JsonNull,
+                JsonPrimitive(sourceImageUrl),
+                JsonPrimitive(sourcePageUrl),
             ),
         )
     }
@@ -147,6 +180,23 @@ class GalleryRepository(
               and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig'
               and coalesce(lower(extra_metadata->>'isVaulted'), 'false') not in ('true', '1', 'yes')
             order by internal_added_timestamp desc, created_at desc
+        """.trimIndent()
+
+        /**
+         * The duplicate-check fetch — the same columns the extension's
+         * `getAllImagesForDuplicateCheckNeon` reads. No WHERE clause on
+         * purpose: trashed rows count as duplicates too (the extension
+         * checks active AND trash); the checker filters system/vaulted
+         * rows out in code.
+         */
+        val DUPLICATE_CHECK_SQL = """
+            select
+              id, is_video, is_link, page_title, source_image_url, source_page_url,
+              sha256, p_hash, a_hash, d_hash, width, height, file_type,
+              file_name, file_size, deleted_at,
+              internal_added_timestamp, extra_metadata
+            from public.media_items
+            order by internal_added_timestamp desc
         """.trimIndent()
 
         val ITEM_SQL = """

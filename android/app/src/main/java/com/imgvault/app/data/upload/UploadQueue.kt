@@ -62,6 +62,10 @@ data class QueuedUpload(
     val progress: Int = 0,
     val error: String = "",
     val createdAtMs: Long = 0L,
+    /** user chose "Upload anyway" after a duplicate block — skip the check */
+    val ignoreDuplicate: Boolean = false,
+    /** the last failure was a duplicate block (shows "Upload anyway") */
+    val duplicateBlocked: Boolean = false,
 ) {
     /** a share that carried only a URL / text, no file */
     val isLinkOnly: Boolean get() = localFileName.isEmpty() && sourceText.isNotBlank()

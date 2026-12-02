@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -69,6 +70,15 @@ class QueueViewModel : ViewModel() {
     /** start (or re-start) the upload for one queued item */
     fun startUpload(item: QueuedUpload, destination: UploadDestination, title: String) {
         viewModelScope.launch { queue.startUpload(item, destination, title) }
+    }
+
+    /** "Upload anyway" after a duplicate block — skips the check this once */
+    fun uploadAnyway(item: QueuedUpload) {
+        viewModelScope.launch {
+            val updated = item.copy(ignoreDuplicate = true, duplicateBlocked = false)
+            queue.update(updated)
+            queue.startUpload(updated, item.destination, item.title.ifBlank { item.fileName.substringBeforeLast('.') })
+        }
     }
 
     fun remove(item: QueuedUpload) {
@@ -163,6 +173,7 @@ fun QueueScreen(
                         item = item,
                         onClick = { selected = item },
                         onDelete = { viewModel.remove(item) },
+                        onUploadAnyway = { viewModel.uploadAnyway(item) },
                     )
                 }
             }
@@ -213,6 +224,7 @@ private fun QueueRow(
     item: QueuedUpload,
     onClick: () -> Unit,
     onDelete: () -> Unit,
+    onUploadAnyway: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
@@ -282,6 +294,12 @@ private fun QueueRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
+        }
+        if (item.status == UploadStatus.FAILED && item.duplicateBlocked) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onUploadAnyway) {
+                Text("Upload anyway")
+            }
         }
         if (item.status == UploadStatus.DONE) {
             Text(
