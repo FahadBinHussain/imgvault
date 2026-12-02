@@ -151,7 +151,7 @@ fun DetailScreen(
                 },
             )
         },
-    ) { padding ->{
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

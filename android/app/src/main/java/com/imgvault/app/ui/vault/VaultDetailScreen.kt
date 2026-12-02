@@ -106,7 +106,7 @@ fun VaultDetailScreen(
                 },
             )
         },
-    ) { padding ->{
+    ) { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
