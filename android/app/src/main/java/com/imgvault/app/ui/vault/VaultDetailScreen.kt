@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -19,12 +21,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -70,8 +75,12 @@ fun VaultDetailScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val video by viewModel.video.collectAsStateWithLifecycle()
+    val deleted by viewModel.deleted.collectAsStateWithLifecycle()
+    val deleteError by viewModel.deleteError.collectAsStateWithLifecycle()
+    var showDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(itemId) { viewModel.load(itemId) }
+    LaunchedEffect(deleted) { if (deleted) onBack() }
 
     Scaffold(
         modifier = modifier,
@@ -86,9 +95,18 @@ fun VaultDetailScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
+                actions = {
+                    // Un-vault + move to trash — the item stays recoverable
+                    // until it is deleted forever from Trash.
+                    if (state is VaultDetailState.Ready) {
+                        IconButton(onClick = { showDelete = true }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Move to trash")
+                        }
+                    }
+                },
             )
         },
-    ) { padding ->
+    ) { padding ->{
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -115,6 +133,36 @@ fun VaultDetailScreen(
                 is VaultDetailState.Ready -> VaultDetailContent(current.item, current.preview, video)
             }
         }
+    }
+
+    if (showDelete) {
+        AlertDialog(
+            onDismissRequest = { showDelete = false },
+            title = { Text("Move to trash?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(text = "The item is un-vaulted and moved to Trash — restore puts it back in the vault. The encrypted blob is only deleted on a permanent delete.")
+                    deleteError?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDelete = false
+                        viewModel.deleteItem()
+                    },
+                ) { Text("Move to trash") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDelete = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

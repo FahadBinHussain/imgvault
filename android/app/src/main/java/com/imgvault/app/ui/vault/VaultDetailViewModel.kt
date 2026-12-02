@@ -59,6 +59,34 @@ class VaultDetailViewModel : ViewModel() {
 
     private var loadedItemId: String? = null
 
+    private val _deleted = MutableStateFlow(false)
+    val deleted: StateFlow<Boolean> = _deleted.asStateFlow()
+
+    private val _deleteError = MutableStateFlow<String?>(null)
+    val deleteError: StateFlow<String?> = _deleteError.asStateFlow()
+
+    /**
+     * Move the loaded vault item to trash (un-vault first, so restore can
+     * put it back). The detail screen pops back when [_deleted] turns true.
+     */
+    fun deleteItem() {
+        val id = loadedItemId ?: return
+        viewModelScope.launch {
+            try {
+                val moved = ServiceLocator.galleryRepository.deleteVaultItem(id)
+                if (moved) {
+                    _deleted.value = true
+                } else {
+                    _deleteError.value = "That vault item is gone already."
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _deleteError.value = error.message ?: "Delete failed."
+            }
+        }
+    }
+
     fun load(itemId: String) {
         if (itemId.isBlank() || loadedItemId == itemId) return
         loadedItemId = itemId

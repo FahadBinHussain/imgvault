@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -40,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +64,7 @@ import com.imgvault.app.data.model.MediaItem
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /** what the detail screen managed to load */
 private sealed interface DetailLoadState {
@@ -92,6 +96,10 @@ fun DetailScreen(
     modifier: Modifier = Modifier,
 ) {
     var reloadKey by remember { mutableIntStateOf(0) }
+    var showDelete by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val state by produceState<DetailLoadState>(DetailLoadState.Loading, itemId, reloadKey) {
         value = try {
@@ -132,9 +140,18 @@ fun DetailScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
+                actions = {
+                    // Move to trash, not a hard delete — the item stays
+                    // recoverable until it is deleted forever from Trash.
+                    if (state is DetailLoadState.Ready) {
+                        IconButton(onClick = { showDelete = true }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Move to trash")
+                        }
+                    }
+                },
             )
         },
-    ) { padding ->
+    ) { padding ->{
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -177,6 +194,52 @@ fun DetailScreen(
                 }
             }
         }
+    }
+
+    if (showDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!deleting) showDelete = false },
+            title = { Text("Move to trash?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(text = "The item stays in Trash until you delete it forever. The host copies are only removed on a permanent delete.")
+                    deleteError?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleting,
+                    onClick = {
+                        scope.launch {
+                            deleting = true
+                            deleteError = null
+                            try {
+                                val moved = ServiceLocator.galleryRepository.moveToTrash(itemId)
+                                if (moved) {
+                                    showDelete = false
+                                    onBack()
+                                } else {
+                                    deleteError = "That item is already in trash, or it is gone."
+                                }
+                            } catch (e: Exception) {
+                                deleteError = e.message ?: "Move to trash failed."
+                            } finally {
+                                deleting = false
+                            }
+                        }
+                    },
+                ) { Text("Move to trash") }
+            },
+            dismissButton = {
+                TextButton(enabled = !deleting, onClick = { showDelete = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

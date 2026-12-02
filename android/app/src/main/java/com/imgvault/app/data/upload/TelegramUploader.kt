@@ -1,12 +1,15 @@
 package com.imgvault.app.data.upload
 
 import com.imgvault.app.data.ImgVaultException
+import com.imgvault.app.data.trash.TelegramDeleteOutcome
+import com.imgvault.app.data.trash.TrashLogic
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -83,6 +86,45 @@ class TelegramUploader(private val http: OkHttpClient) {
         }
         onProgress(size, size)
         TelegramUploadResult(fileId = fileId, messageId = messageId, fileName = fileName)
+    }
+
+    /**
+     * Delete one channel post (`deleteMessage`) — the only way the Bot API
+     * removes a Telegram copy. The error description decides the outcome
+     * ([TrashLogic.classifyTelegramDelete]): "message to delete not found"
+     * is verifiable absence, "message can't be deleted" is the 48h window
+     * (Android has no native host to ask, so the caller throws and the row
+     * stays — see `HostDeleter`).
+     */
+    suspend fun deleteMessage(
+        token: String,
+        channelId: String,
+        messageId: Long,
+    ): TelegramDeleteOutcome = withContext(Dispatchers.IO) {
+        if (token.isBlank()) {
+            throw ImgVaultException("No Telegram bot token is configured — add it in Settings.")
+        }
+        if (channelId.isBlank()) {
+            throw ImgVaultException("No Telegram channel is configured — add it in Settings.")
+        }
+        val body = FormBody.Builder()
+            .add("chat_id", channelId)
+            .add("message_id", messageId.toString())
+            .build()
+        val req = Request.Builder()
+            .url("https://api.telegram.org/bot$token/deleteMessage")
+            .post(body)
+            .build()
+        val respBody = http.newCall(req).execute().use { it.body?.string().orEmpty() }
+        val root = runCatching { json.parseToJsonElement(respBody).jsonObject }.getOrNull()
+            ?: return@withContext TelegramDeleteOutcome.Failed(
+                "Telegram deleteMessage answered with something that is not JSON.",
+            )
+        if (root["ok"]?.jsonPrimitive?.content == "true") {
+            return@withContext TelegramDeleteOutcome.Deleted
+        }
+        val description = root["description"]?.jsonPrimitive?.content.orEmpty()
+        TrashLogic.classifyTelegramDelete(description)
     }
 
     companion object {

@@ -1,0 +1,251 @@
+package com.imgvault.app.data.trash
+
+import android.util.Log
+import com.imgvault.app.core.settings.SettingsRepository
+import com.imgvault.app.core.terabox.TeraBoxClient
+import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.upload.TelegramUploader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/** a host delete failed in a way that must keep the row in trash */
+class HostDeleteException(message: String) : Exception(message)
+
+/**
+ * Removes an item's host copies before the Neon row is dropped.
+ *
+ * Order mirrors the extension's `permanentlyDeleteItem` (`background.js`):
+ * vault blobs first, then the Telegram posts, then ImgBB (fail-closed),
+ * then Pixvid (best-effort), then the TeraBox gallery copy — which the
+ * extension's trash flow skips entirely (audit P0 #3) and Android does
+ * not. A failure THROWS, so the row (and its host ids) survive in trash
+ * and the user can retry after fixing the host or credentials — a blob is
+ * never orphaned silently. The only things that do NOT throw are the
+ * copies no delete call can reach (Filemoon / uDrop gallery copies, a
+ * TeraBox copy with no stored path or file id): those come back as
+ * warnings the trash screen shows, and the row delete still goes ahead —
+ * trapping a row forever on an unlocatable file would be worse than a
+ * named warning.
+ *
+ * Telegram's 48h window: the extension asks the native host (Telethon)
+ * whether a refused post is actually gone; Android has no native host, so
+ * a "message can't be deleted" throws and the row stays, with the message
+ * telling the user to delete the post in the channel and retry.
+ */
+class HostDeleter(
+    private val settings: SettingsRepository,
+    private val http: OkHttpClient,
+    private val terabox: TeraBoxClient,
+) {
+    private val tag = "ImgVault"
+    private val json = Json { ignoreUnknownKeys = true }
+    private val telegram = TelegramUploader(http)
+
+    /**
+     * Delete every host copy of [item]. Returns the manual warnings
+     * (Filemoon / uDrop / unlocatable TeraBox) for the UI to show.
+     * Throws [HostDeleteException] on any fail-closed host failure — the
+     * caller must keep the row in trash then.
+     */
+    suspend fun deleteForItem(item: MediaItem): List<String> {
+        val plan = TrashLogic.hostPlan(item)
+        val warnings = plan.manualWarnings.toMutableList()
+        if (TrashLogic.wasVaultItem(item)) {
+            deleteVaultBlobs(item, plan)
+        }
+        for (messageId in plan.telegramMessageIds) {
+            deleteTelegramPost(messageId)
+        }
+        plan.imgbbDeleteUrl?.let { deleteFromImgbb(it) }
+        plan.pixvidDeleteUrl?.let { deleteFromPixvid(it) }
+        deleteTeraBoxCopy(item, plan)
+        return warnings
+    }
+
+    private suspend fun deleteVaultBlobs(item: MediaItem, plan: TrashLogic.HostPlan) {
+        when (plan.vaultBlobHost) {
+            "terabox" -> {
+                val fsId = plan.vaultBlobFsId
+                    ?: TeraBoxClient.fsIdFromUrl(item.encryptedBlobUrl)
+                if (fsId.isEmpty()) {
+                    throw HostDeleteException(
+                        "Vault blob has no fs_id (no encryptedBlobFileId, no ?fid= in the blob URL) — " +
+                            "the TeraBox copy cannot be located. Item kept in trash.",
+                    )
+                }
+                val path = terabox.filePathStrict(fsId, item.encryptedFileName)
+                if (path == null) {
+                    Log.w(tag, "vault blob fs_id $fsId is nowhere on the TeraBox account — already deleted, no host cleanup needed")
+                    return
+                }
+                deleteTeraBoxPath(path)
+            }
+            "telegram" -> {
+                val messageId = plan.vaultBlobMessageId
+                    ?: throw HostDeleteException(
+                        "Vault blob has no encryptedBlobMessageId — the Telegram post cannot be located. Item kept in trash.",
+                    )
+                deleteTelegramPost(messageId)
+            }
+            "udrop" -> {
+                // The extension throws here too when the keys are missing;
+                // Android stores no uDrop keys at all, so a uDrop blob can
+                // only be deleted from the extension or the dashboard.
+                throw HostDeleteException(
+                    "Vault blob lives on uDrop, and the Android app stores no uDrop API keys — " +
+                        "delete the blob from the extension or the uDrop dashboard, then retry. Item kept in trash.",
+                )
+            }
+            null -> {
+                // wasVaultItem() is true but no host is named and no blob
+                // URL is stored (a flag-only vault move): nothing to clean.
+            }
+            else -> throw HostDeleteException(
+                "Vault blob host '${plan.vaultBlobHost}' is not one the app can delete from. Item kept in trash.",
+            )
+        }
+    }
+
+    private suspend fun deleteTelegramPost(messageId: String) {
+        val token = settings.telegramBotToken?.trim().orEmpty()
+        val channel = settings.telegramChannel?.trim().orEmpty()
+        if (token.isEmpty() || channel.isEmpty()) {
+            throw HostDeleteException(
+                "Telegram post delete needs the bot token and channel in Settings " +
+                    "(missing ${if (token.isEmpty()) "telegramBotToken" else "telegramChannel"}). " +
+                    "Item kept in trash so the message ids are not lost.",
+            )
+        }
+        val id = messageId.toLongOrNull()
+            ?: throw HostDeleteException("Telegram message id '$messageId' is not a number. Item kept in trash.")
+        when (val result = telegram.deleteMessage(token, channel, id)) {
+            TelegramDeleteOutcome.Deleted -> Log.i(tag, "telegram post $messageId deleted from the channel")
+            TelegramDeleteOutcome.AlreadyGone -> Log.w(tag, "telegram post $messageId already gone from the channel — releasing the row")
+            TelegramDeleteOutcome.CantDelete48h -> throw HostDeleteException(
+                "Telegram post $messageId is older than the bot's 48h delete window and still exists — " +
+                    "delete the post in the channel, then retry. Item kept in trash.",
+            )
+            is TelegramDeleteOutcome.Failed -> throw HostDeleteException(
+                "Telegram post delete failed for message $messageId: ${result.detail}. " +
+                    "Item kept in trash — fix the issue and retry (if the post predates Telegram's bot-delete window, delete it manually in the channel, then retry).",
+            )
+        }
+    }
+
+    /**
+     * The extension's `deleteFromImgbb` (`storage.js:2239`): the upload
+     * response's delete URL carries id + hash in its path; those post to
+     * the ImgBB JSON endpoint (ibb.co first, imgbb.com as fallback). A
+     * direct GET of the delete URL only loads a confirmation page and
+     * proves nothing, so it never counts as a delete.
+     */
+    private suspend fun deleteFromImgbb(deleteUrl: String) {
+        val parts = runCatching { java.net.URL(deleteUrl).path.split("/").filter { it.isNotEmpty() } }.getOrNull()
+        val imageId = parts?.getOrNull(0).orEmpty()
+        val imageHash = parts?.getOrNull(1).orEmpty()
+        if (imageId.isEmpty() || imageHash.isEmpty()) {
+            throw HostDeleteException("ImgBB delete URL could not be parsed ($deleteUrl). Item kept in trash so the delete URL is not lost.")
+        }
+        if (postImgbbDelete("https://ibb.co/json", imageId, imageHash)) return
+        if (postImgbbDelete("https://imgbb.com/json", imageId, imageHash)) return
+        // Last resort, unverified by design: loading the delete URL shows
+        // the confirmation page but never deletes — it only gets logged.
+        runCatching {
+            val req = Request.Builder().url(deleteUrl).get().build()
+            http.newCall(req).execute().use { it.body?.string() }
+        }
+        Log.w(tag, "imgbb direct delete URL loaded, but deletion was not verified")
+        throw HostDeleteException("ImgBB deletion failed; keeping item in trash so the delete URL is not lost.")
+    }
+
+    /** one ImgBB JSON-endpoint delete attempt — true only on a confirmed delete */
+    private suspend fun postImgbbDelete(endpoint: String, imageId: String, imageHash: String): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = FormBody.Builder()
+                    .add("pathname", "/$imageId/$imageHash")
+                    .add("action", "delete")
+                    .add("delete", "image")
+                    .add("from", "resource")
+                    .add("deleting[id]", imageId)
+                    .add("deleting[hash]", imageHash)
+                    .build()
+                val req = Request.Builder().url(endpoint).post(body).build()
+                val text = http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w(tag, "imgbb delete endpoint $endpoint returned ${resp.code}")
+                        return@withContext false
+                    }
+                    resp.body?.string().orEmpty()
+                }
+                if (text.isBlank()) return@withContext true
+                val payload = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                    ?: return@withContext true // not JSON — the extension reads that as success
+                if (payload["error"] != null) {
+                    val message = payload["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                        ?: payload["error"]?.jsonPrimitive?.content
+                        ?: "ImgBB delete endpoint rejected request"
+                    Log.w(tag, "imgbb delete endpoint $endpoint rejected: $message")
+                    return@withContext false
+                }
+                if (payload["status_txt"]?.jsonPrimitive?.content == "error") {
+                    Log.w(tag, "imgbb delete endpoint $endpoint status_txt=error")
+                    return@withContext false
+                }
+                val status = payload["status_code"]?.jsonPrimitive?.content?.toIntOrNull()
+                    ?: payload["status"]?.jsonPrimitive?.content?.toIntOrNull()
+                if (status != null && status >= 400) {
+                    Log.w(tag, "imgbb delete endpoint $endpoint status=$status")
+                    return@withContext false
+                }
+                true
+            } catch (e: Exception) {
+                Log.w(tag, "imgbb delete endpoint $endpoint failed: ${e.message}")
+                false
+            }
+        }
+
+    /** Pixvid delete is best-effort on both sides — it never blocks the row delete */
+    private suspend fun deleteFromPixvid(deleteUrl: String) = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url(deleteUrl).get().build()
+            http.newCall(req).execute().use { it.body?.string() }
+            Log.i(tag, "pixvid delete URL fetched (best-effort)")
+        } catch (e: Exception) {
+            Log.w(tag, "pixvid deletion failed (best-effort, row delete continues): ${e.message}")
+        }
+    }
+
+    private suspend fun deleteTeraBoxCopy(item: MediaItem, plan: TrashLogic.HostPlan) {
+        val path = plan.teraboxPath
+        if (path != null) {
+            deleteTeraBoxPath(path)
+            return
+        }
+        val fsId = plan.teraboxFsId
+            ?: plan.teraboxDlink?.let { TeraBoxClient.fsIdFromUrl(it) }.orEmpty()
+        if (fsId.isEmpty()) return // no locatable copy — the plan already warned
+        val resolved = terabox.filePathStrict(fsId, item.fileName)
+        if (resolved == null) {
+            Log.w(tag, "terabox fs_id $fsId is nowhere on the account — already deleted, no host cleanup needed")
+            return
+        }
+        deleteTeraBoxPath(resolved)
+    }
+
+    private suspend fun deleteTeraBoxPath(path: String) {
+        when (val result = terabox.deleteFile(path)) {
+            TeraBoxDeleteOutcome.Deleted -> Log.i(tag, "terabox $path deleted (moved to recycle bin)")
+            TeraBoxDeleteOutcome.AlreadyGone -> Log.w(tag, "terabox $path already gone — releasing the row")
+            is TeraBoxDeleteOutcome.Failed -> throw HostDeleteException(
+                "TeraBox delete failed for $path: ${result.detail}. Item kept in trash.",
+            )
+        }
+    }
+}

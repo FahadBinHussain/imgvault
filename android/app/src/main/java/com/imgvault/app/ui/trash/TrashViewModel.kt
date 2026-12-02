@@ -1,0 +1,134 @@
+package com.imgvault.app.ui.trash
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.data.model.MediaItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** what the trash screen managed to load */
+sealed interface TrashUiState {
+    data object Loading : TrashUiState
+
+    /** the trashed rows; [notice] is a one-shot line (warnings, or the reason a delete failed) */
+    data class Ready(val items: List<MediaItem>, val notice: String? = null) : TrashUiState
+
+    data class Failed(val message: String) : TrashUiState
+}
+
+/**
+ * The trash screen.
+ *
+ * A restore or a permanent delete that fails keeps the list on screen
+ * and puts the reason in [TrashUiState.Ready.notice] — the row stays in
+ * trash, so the user can fix the host or credentials and retry instead
+ * of losing the item. Only a failed LOAD blanks the screen.
+ */
+class TrashViewModel : ViewModel() {
+
+    private val repository = ServiceLocator.galleryRepository
+    private val hostDeleter = ServiceLocator.hostDeleter
+
+    private val _state = MutableStateFlow<TrashUiState>(TrashUiState.Loading)
+    val state: StateFlow<TrashUiState> = _state.asStateFlow()
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    fun load() {
+        viewModelScope.launch {
+            _state.value = TrashUiState.Loading
+            try {
+                _state.value = TrashUiState.Ready(repository.loadTrash())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.value = TrashUiState.Failed(
+                    error.message ?: "The trash could not be loaded: ${error::class.java.simpleName}",
+                )
+            }
+        }
+    }
+
+    fun restore(id: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val restored = repository.restoreFromTrash(id)
+                val items = repository.loadTrash()
+                _state.value = TrashUiState.Ready(
+                    items,
+                    notice = if (restored) "Item restored to the gallery." else "That item is not in trash any more.",
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val items = runCatching { repository.loadTrash() }.getOrNull()
+                if (items != null) {
+                    _state.value = TrashUiState.Ready(items, notice = "Restore failed: ${error.message}")
+                } else {
+                    _state.value = TrashUiState.Failed(error.message ?: "Restore failed.")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteForever(id: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val warnings = repository.permanentlyDelete(id, hostDeleter)
+                val items = repository.loadTrash()
+                val notice = buildString {
+                    append("Item deleted forever.")
+                    if (warnings.isNotEmpty()) {
+                        append(" ")
+                        append(warnings.joinToString(" "))
+                    }
+                }
+                _state.value = TrashUiState.Ready(items, notice = notice)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val items = runCatching { repository.loadTrash() }.getOrNull()
+                if (items != null) {
+                    _state.value = TrashUiState.Ready(items, notice = "Delete failed: ${error.message}")
+                } else {
+                    _state.value = TrashUiState.Failed(error.message ?: "Delete failed.")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val count = repository.emptyTrash(hostDeleter)
+                _state.value = TrashUiState.Ready(
+                    repository.loadTrash(),
+                    notice = if (count == 0) "Trash is already empty." else "$count item${if (count == 1) "" else "s"} deleted forever.",
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val items = runCatching { repository.loadTrash() }.getOrNull()
+                if (items != null) {
+                    _state.value = TrashUiState.Ready(items, notice = "Empty trash stopped: ${error.message}")
+                } else {
+                    _state.value = TrashUiState.Failed(error.message ?: "Empty trash failed.")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+}

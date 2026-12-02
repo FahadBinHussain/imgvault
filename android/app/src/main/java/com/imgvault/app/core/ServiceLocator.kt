@@ -7,6 +7,7 @@ import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.core.terabox.TeraBoxSessionRefresher
 import com.imgvault.app.data.GalleryRepository
 import com.imgvault.app.data.VaultRepository
+import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.upload.UploadQueue
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -44,6 +45,9 @@ object ServiceLocator {
     val settings: SettingsRepository by lazy { SettingsRepository(appContext, secureStore) }
 
     val galleryRepository: GalleryRepository by lazy { GalleryRepository(settings, http) }
+
+    /** removes an item's host copies before its Neon row is dropped (trash) */
+    val hostDeleter: HostDeleter by lazy { HostDeleter(settings, http, teraBoxClient) }
 
     val vaultRepository: VaultRepository by lazy { VaultRepository(settings, http) }
 

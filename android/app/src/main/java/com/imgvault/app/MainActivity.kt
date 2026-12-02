@@ -32,6 +32,7 @@ import com.imgvault.app.ui.gallery.GalleryScreen
 import com.imgvault.app.ui.settings.SettingsScreen
 import com.imgvault.app.ui.terabox.TeraBoxLoginScreen
 import com.imgvault.app.ui.theme.ImgVaultTheme
+import com.imgvault.app.ui.trash.TrashScreen
 import com.imgvault.app.ui.update.UpdateScreen
 import com.imgvault.app.ui.upload.QueueScreen
 import com.imgvault.app.ui.vault.VaultDetailScreen
@@ -142,6 +143,7 @@ object Routes {
     const val TERABOX_LOGIN = "terabox-login"
     const val FACEBOOK_LOGIN = "facebook-login"
     const val QUEUE = "upload-queue"
+    const val TRASH = "trash"
 
     fun detail(itemId: String) = "detail/$itemId"
     fun vaultDetail(itemId: String) = "vault-detail/$itemId"
@@ -168,8 +170,12 @@ fun AppRoot(
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 onOpenUpdate = { navController.navigate(Routes.UPDATE) },
                 onOpenQueue = { navController.navigate(Routes.QUEUE) },
+                onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenItem = { item -> navController.navigate(Routes.detail(item.id)) },
             )
+        }
+        composable(Routes.TRASH) {
+            TrashScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.QUEUE) {
             QueueScreen(onBack = { navController.popBackStack() })

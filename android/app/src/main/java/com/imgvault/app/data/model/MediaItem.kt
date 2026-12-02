@@ -40,7 +40,9 @@ data class MediaItem(
     val aHash: String = "",
     val dHash: String = "",
     val pixvidUrl: String = "",
+    val pixvidDeleteUrl: String = "",
     val imgbbUrl: String = "",
+    val imgbbDeleteUrl: String = "",
     val imgbbThumbUrl: String = "",
     val filemoonWatchUrl: String = "",
     val filemoonDirectUrl: String = "",
@@ -75,6 +77,7 @@ data class MediaItem(
                     displayUrl = link["displayUrl"].asTextOrEmpty(),
                     directUrl = link["directUrl"].asTextOrEmpty(),
                     deleteUrl = link["deleteUrl"].asTextOrEmpty(),
+                    messageId = link["messageId"].asTextOrEmpty(),
                     thumbnailUrl = link["thumbnailUrl"].asTextOrEmpty()
                         .ifEmpty { link["thumbUrl"].asTextOrEmpty() }
                         .ifEmpty { existing?.thumbnailUrl.orEmpty() },
@@ -115,6 +118,7 @@ data class MediaItem(
                     directUrl = link["directUrl"].asTextOrEmpty()
                         .ifEmpty { existing?.directUrl.orEmpty() },
                     deleteUrl = link["deleteUrl"].asTextOrEmpty(),
+                    messageId = link["messageId"].asTextOrEmpty(),
                     thumbnailUrl = link["thumbnailUrl"].asTextOrEmpty(),
                 )
             }
@@ -206,6 +210,38 @@ data class MediaItem(
         get() = extra["vaultHosts"].asJsonListOrEmpty()
             .ifEmpty { listOfNotNull(extra["vaultHost"].asTextOrEmpty().takeIf { it.isNotEmpty() }) }
 
+    /** the TeraBox path the item was uploaded to (`extra_metadata.teraboxPath`) */
+    val teraboxPath: String
+        get() = extra["teraboxPath"].asTextOrEmpty()
+
+    /** the TeraBox file id (`extra_metadata.teraboxFsId`) */
+    val teraboxFsId: String
+        get() = extra["teraboxFsId"].asTextOrEmpty()
+
+    /**
+     * The channel message ids a permanent delete must remove — the image and
+     * video Telegram copies each carry their own `messageId` in
+     * `extra_metadata.imageHosts/videoHosts.telegram`, and an Android upload
+     * also keeps a top-level `telegramMessageId`. Same sources as the
+     * extension's `deleteTelegramPosts` (`background.js:2938`).
+     */
+    val telegramMessageIds: List<String>
+        get() = listOfNotNull(
+            imageHosts["telegram"]?.messageId?.takeIf { it.isNotEmpty() },
+            videoHosts["telegram"]?.messageId?.takeIf { it.isNotEmpty() },
+            extra["telegramMessageId"].asTextOrEmpty().takeIf { it.isNotEmpty() },
+        ).distinct()
+
+    /** vault provenance markers — the restore path reads these, not the columns */
+    val wasVaulted: Boolean
+        get() = extra["wasVaulted"].asBooleanOrFalse()
+
+    val vaultMode: String
+        get() = extra["vaultMode"].asTextOrEmpty()
+
+    val vaultedAt: String
+        get() = extra["vaultedAt"].asTextOrEmpty()
+
     /** what the card shows as its title */
     val title: String
         get() = pageTitle.ifEmpty { fileName.ifEmpty { sourceImageUrl } }
@@ -277,12 +313,13 @@ data class HostLink(
     val displayUrl: String = "",
     val directUrl: String = "",
     val deleteUrl: String = "",
+    val messageId: String = "",
     val thumbnailUrl: String = "",
     val sourceKey: String = "",
 ) {
     val hasAnything: Boolean
         get() = url.isNotEmpty() || displayUrl.isNotEmpty() || directUrl.isNotEmpty() ||
-            deleteUrl.isNotEmpty() || thumbnailUrl.isNotEmpty()
+            deleteUrl.isNotEmpty() || messageId.isNotEmpty() || thumbnailUrl.isNotEmpty()
 }
 
 /**
@@ -337,7 +374,9 @@ fun Map<String, JsonElement>.toMediaItem(): MediaItem {
         aHash = column("a_hash").asTextOrEmpty(),
         dHash = column("d_hash").asTextOrEmpty(),
         pixvidUrl = column("pixvid_url").asTextOrEmpty().ifEmpty { extra["pixvidUrl"].asTextOrEmpty() },
+        pixvidDeleteUrl = column("pixvid_delete_url").asTextOrEmpty(),
         imgbbUrl = column("imgbb_url").asTextOrEmpty().ifEmpty { extra["imgbbUrl"].asTextOrEmpty() },
+        imgbbDeleteUrl = column("imgbb_delete_url").asTextOrEmpty(),
         imgbbThumbUrl = column("imgbb_thumb_url").asTextOrEmpty().ifEmpty { extra["imgbbThumbUrl"].asTextOrEmpty() },
         filemoonWatchUrl = column("filemoon_watch_url").asTextOrEmpty(),
         filemoonDirectUrl = column("filemoon_direct_url").asTextOrEmpty(),

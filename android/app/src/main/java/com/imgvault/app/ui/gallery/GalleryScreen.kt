@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.CloudUpload
@@ -35,6 +36,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.SubcomposeAsyncImage
@@ -84,6 +89,7 @@ fun GalleryScreen(
     onOpenSettings: () -> Unit,
     onOpenUpdate: () -> Unit = {},
     onOpenQueue: () -> Unit = {},
+    onOpenTrash: () -> Unit = {},
     onOpenItem: (MediaItem) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: GalleryViewModel = viewModel(),
@@ -94,6 +100,22 @@ fun GalleryScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
     val provider by viewModel.provider.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
+
+    // The feed is loaded once in init and cached — a delete in the detail
+    // screen or the trash would otherwise leave the item visible until a
+    // relaunch (the same staleness 1.0.41 trap 3 found after uploads).
+    // Reload on resume, except the first one (init already loaded).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var firstResume by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (firstResume) firstResume = false else viewModel.refresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Keep the TeraBox session alive the way TeraBox itself does: the
     // jsToken is perishable (~12h) while the session cookie is durable
@@ -129,6 +151,9 @@ fun GalleryScreen(
                     }
                     IconButton(onClick = onOpenQueue) {
                         Icon(Icons.Filled.CloudUpload, contentDescription = "Upload queue")
+                    }
+                    IconButton(onClick = onOpenTrash) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Trash")
                     }
                     IconButton(onClick = onOpenVault) {
                         Icon(Icons.Filled.Lock, contentDescription = "Vault")

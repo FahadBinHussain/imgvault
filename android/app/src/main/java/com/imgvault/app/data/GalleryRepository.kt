@@ -1,9 +1,12 @@
 package com.imgvault.app.data
 
+import android.util.Log
 import com.imgvault.app.core.neon.NeonClient
 import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.toMediaItem
+import com.imgvault.app.data.trash.HostDeleter
+import com.imgvault.app.data.trash.TrashLogic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
@@ -52,6 +55,166 @@ class GalleryRepository(
     suspend fun getAllForDuplicateCheck(): List<MediaItem> = withContext(Dispatchers.IO) {
         val rows = client().query(DUPLICATE_CHECK_SQL)
         rows.map { it.toMediaItem() }
+    }
+
+    // ------------------------------------------------------------------
+    // Trash — soft delete, restore, permanent delete (extension
+    // `storage.js:2611 moveToTrashNeon`, `2641 restoreFromTrashNeon`,
+    // `2684 permanentlyDeleteNeon`, `2730 deleteVaultItemNeon`).
+    //
+    // Never ship a hard delete without the soft delete + restore around
+    // it: a permanent delete that throws on a host failure keeps the row
+    // (and its host ids) in trash, so the user can retry instead of
+    // losing the ids — and every day trash is missing, Android-uploaded
+    // Telegram posts age past the 48h Bot API delete window and become
+    // permanently un-deletable.
+    // ------------------------------------------------------------------
+
+    /** the trashed rows, newest trashed first */
+    suspend fun loadTrash(): List<MediaItem> = withContext(Dispatchers.IO) {
+        val rows = client().query(TRASH_SQL)
+        rows.map { it.toMediaItem() }
+    }
+
+    /** one trashed row, or null when it is not in trash */
+    suspend fun loadTrashedItem(id: String): MediaItem? = withContext(Dispatchers.IO) {
+        val rows = client().query(TRASH_ITEM_SQL, listOf(JsonPrimitive(id)))
+        rows.firstOrNull()?.toMediaItem()
+    }
+
+    /** the row with no gallery / trash / vault filter — trash ops read the row as it is */
+    suspend fun loadRowAny(id: String): MediaItem? = withContext(Dispatchers.IO) {
+        val rows = client().query(ROW_SQL, listOf(JsonPrimitive(id)))
+        rows.firstOrNull()?.toMediaItem()
+    }
+
+    /**
+     * Soft delete: set `deleted_at`, drop the collection count by one.
+     * Returns false when the row does not exist or is already in trash
+     * (a double-tap must not decrement the count twice).
+     */
+    suspend fun moveToTrash(id: String, skipCollectionCount: Boolean = false): Boolean =
+        withContext(Dispatchers.IO) {
+            val current = loadRowAny(id) ?: return@withContext false
+            if (current.deletedAt.isNotEmpty()) return@withContext false
+            client().query(
+                "update public.media_items set deleted_at = now(), updated_at = now() where id = ${'$'}1",
+                listOf(JsonPrimitive(id)),
+            )
+            if (current.collectionId != null && !skipCollectionCount) {
+                adjustCollectionCount(current.collectionId, -1)
+            }
+            true
+        }
+
+    /**
+     * Restore a trashed row. A vault item is re-vaulted when it shows vault
+     * provenance (an encrypted blob, the `wasVaulted` flag, `vaultMode:
+     * hidden`, or a `vaultedAt` stamp) — otherwise a plain restore would
+     * leave an encrypted .bin with no provider URLs, invisible in both
+     * gallery and vault (extension 2.12.77). A plain item that only carries
+     * a stale vault marker gets the marker cleared, and its encrypted
+     * preview is dropped (it is meaningless outside the vault).
+     */
+    suspend fun restoreFromTrash(id: String): Boolean = withContext(Dispatchers.IO) {
+        val current = loadTrashedItem(id) ?: return@withContext false
+        val wasVault = TrashLogic.wasVaultItem(current)
+        client().query(
+            "update public.media_items set deleted_at = null, updated_at = now() where id = ${'$'}1",
+            listOf(JsonPrimitive(id)),
+        )
+        val now = java.time.Instant.now().toString()
+        if (wasVault) {
+            mergeExtra(id, "{\"isVaulted\":true,\"wasVaulted\":false,\"vaultMode\":\"hidden\",\"vaultedAt\":\"$now\"}")
+        } else if (current.wasVaulted || current.vaultMode == "hidden") {
+            mergeExtra(id, "{\"wasVaulted\":false,\"vaultMode\":\"\",\"vaultedAt\":\"\"}")
+        }
+        if (!wasVault) {
+            runCatching {
+                client().query(
+                    "delete from public.media_item_previews where item_id = ${'$'}1",
+                    listOf(JsonPrimitive(id)),
+                )
+            }.onFailure {
+                Log.w("ImgVault", "trash restore: vault preview cleanup failed for $id: ${it.message}")
+            }
+        }
+        // Vaulted items are excluded from collection counts, same as the delete side.
+        if (current.collectionId != null && !wasVault) {
+            adjustCollectionCount(current.collectionId, 1)
+        }
+        true
+    }
+
+    /**
+     * Delete a vault item: un-vault the visibility flag only
+     * (`vaultMode` / `vaultedAt` stay as the provenance marker, plus
+     * explicit `wasVaulted`, so restore-from-trash can put flag-only
+     * vault items back in the vault — extension 2.12.82), then move it
+     * to trash. The collection count is NOT decremented: vaulted items
+     * were already excluded from their collection count when they
+     * entered the vault.
+     */
+    suspend fun deleteVaultItem(id: String): Boolean = withContext(Dispatchers.IO) {
+        loadRowAny(id) ?: return@withContext false
+        mergeExtra(id, "{\"isVaulted\":false,\"wasVaulted\":true}")
+        moveToTrash(id, skipCollectionCount = true)
+    }
+
+    /**
+     * Permanently delete a trashed row: the host copies go first
+     * ([HostDeleter] — a failure throws, so the row and its host ids
+     * survive in trash), then the row itself, then the stored vault
+     * preview when the item was a vault item. Returns the manual
+     * warnings (Filemoon / uDrop / unlocatable TeraBox) for the UI.
+     */
+    suspend fun permanentlyDelete(id: String, hostDeleter: HostDeleter): List<String> =
+        withContext(Dispatchers.IO) {
+            val current = loadTrashedItem(id)
+                ?: throw ImgVaultException("Trashed item not found — it may already be deleted.")
+            val warnings = hostDeleter.deleteForItem(current)
+            client().query(
+                "delete from public.media_items where id = ${'$'}1",
+                listOf(JsonPrimitive(id)),
+            )
+            if (TrashLogic.wasVaultItem(current)) {
+                runCatching {
+                    client().query(
+                        "delete from public.media_item_previews where item_id = ${'$'}1",
+                        listOf(JsonPrimitive(id)),
+                    )
+                }.onFailure {
+                    Log.w("ImgVault", "trash permanent delete: vault preview cleanup failed for $id: ${it.message}")
+                }
+            }
+            warnings
+        }
+
+    /** permanently delete every trashed row, in order — a throw aborts the rest, like the extension */
+    suspend fun emptyTrash(hostDeleter: HostDeleter): Int = withContext(Dispatchers.IO) {
+        val trashed = loadTrash()
+        var count = 0
+        for (item in trashed) {
+            permanentlyDelete(item.id, hostDeleter)
+            count++
+        }
+        count
+    }
+
+    /** merge one JSON object into `extra_metadata` (a JSONB `||` merge) */
+    private suspend fun mergeExtra(id: String, mergeJson: String) {
+        client().query(
+            "update public.media_items set extra_metadata = coalesce(extra_metadata, '{}'::jsonb) || ${'$'}2::jsonb, updated_at = now() where id = ${'$'}1",
+            listOf(JsonPrimitive(id), JsonPrimitive(mergeJson)),
+        )
+    }
+
+    /** collection counts move only through item operations, clamped at zero (web `images/route.js`) */
+    private suspend fun adjustCollectionCount(collectionId: String, delta: Int) {
+        client().query(
+            "update public.collections set image_count = greatest(0, image_count + ${'$'}2), updated_at = now() where id = ${'$'}1",
+            listOf(JsonPrimitive(collectionId), JsonPrimitive(delta)),
+        )
     }
 
     /**
@@ -215,6 +378,63 @@ class GalleryRepository(
               and left(id, 9) <> '__imgvault_'
               and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig'
               and coalesce(lower(extra_metadata->>'isVaulted'), 'false') not in ('true', '1', 'yes')
+            limit 1
+        """.trimIndent()
+
+        /**
+         * The trash feed — the same columns as the gallery, but
+         * `deleted_at is not null`, newest trashed first. No `isVaulted`
+         * exclusion: a row trashed while vaulted (the extension un-vaults
+         * before trash, but a row can still carry the flag) must still
+         * show in trash so restore can re-vault it.
+         */
+        val TRASH_SQL = """
+            select
+              id, kind, is_video, is_link, page_title, description, tags, collection_id,
+              internal_added_timestamp, source_image_url, source_page_url, file_name, file_size,
+              width, height, duration, file_type, file_type_source, creation_date, creation_date_source,
+              sha256, p_hash, a_hash, d_hash,
+              pixvid_url, pixvid_delete_url, imgbb_url, imgbb_delete_url, imgbb_thumb_url,
+              filemoon_watch_url, filemoon_direct_url, udrop_watch_url, udrop_direct_url,
+              link_url, link_url_canonical, link_preview_image_url, favicon_url, last_visited_at,
+              spz_url, spz_file_size, texture_url, texture_file_size, config_json,
+              deleted_at, created_at, updated_at, extra_metadata
+            from public.media_items
+            where deleted_at is not null
+              and left(id, 9) <> '__imgvault_'
+              and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig'
+            order by deleted_at desc
+        """.trimIndent()
+
+        val TRASH_ITEM_SQL = """
+            select
+              id, kind, is_video, is_link, page_title, description, tags, collection_id,
+              internal_added_timestamp, source_image_url, source_page_url, file_name, file_size,
+              width, height, duration, file_type, file_type_source, creation_date, creation_date_source,
+              sha256, p_hash, a_hash, d_hash,
+              pixvid_url, pixvid_delete_url, imgbb_url, imgbb_delete_url, imgbb_thumb_url,
+              filemoon_watch_url, filemoon_direct_url, udrop_watch_url, udrop_direct_url,
+              link_url, link_url_canonical, link_preview_image_url, favicon_url, last_visited_at,
+              spz_url, spz_file_size, texture_url, texture_file_size, config_json,
+              deleted_at, created_at, updated_at, extra_metadata
+            from public.media_items
+            where id = ${'$'}1 and deleted_at is not null
+            limit 1
+        """.trimIndent()
+
+        val ROW_SQL = """
+            select
+              id, kind, is_video, is_link, page_title, description, tags, collection_id,
+              internal_added_timestamp, source_image_url, source_page_url, file_name, file_size,
+              width, height, duration, file_type, file_type_source, creation_date, creation_date_source,
+              sha256, p_hash, a_hash, d_hash,
+              pixvid_url, pixvid_delete_url, imgbb_url, imgbb_delete_url, imgbb_thumb_url,
+              filemoon_watch_url, filemoon_direct_url, udrop_watch_url, udrop_direct_url,
+              link_url, link_url_canonical, link_preview_image_url, favicon_url, last_visited_at,
+              spz_url, spz_file_size, texture_url, texture_file_size, config_json,
+              deleted_at, created_at, updated_at, extra_metadata
+            from public.media_items
+            where id = ${'$'}1
             limit 1
         """.trimIndent()
     }

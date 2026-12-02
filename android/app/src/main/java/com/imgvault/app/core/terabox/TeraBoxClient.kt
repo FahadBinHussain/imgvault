@@ -2,15 +2,21 @@ package com.imgvault.app.core.terabox
 
 import android.util.Log
 import com.imgvault.app.core.settings.SettingsRepository
+import com.imgvault.app.data.ImgVaultException
+import com.imgvault.app.data.trash.TeraBoxDeleteOutcome
+import com.imgvault.app.data.trash.TrashLogic
 import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -235,14 +241,24 @@ class TeraBoxClient(
     /**
      * List the root folder (paginated past the 100-per-page cap). Cached 60s.
      * Returns an empty list on failure — the caller logs the errno.
+     *
+     * Strict mode is for deletes: a listing failure THROWS instead of
+     * returning an empty list, so a delete never reads "file already gone"
+     * out of a broken listing and orphans the blob (same rule as the
+     * extension's `resolveTeraBoxFilePath` fallback).
      */
-    private suspend fun listRoot(forceFresh: Boolean = false): List<TeraBoxFile> {
-        val cookie = cookie() ?: return emptyList()
+    private suspend fun listRoot(forceFresh: Boolean = false, strict: Boolean = false): List<TeraBoxFile> {
+        fun fail(message: String): List<TeraBoxFile> {
+            Log.w(tag, message)
+            if (strict) throw ImgVaultException(message)
+            return emptyList()
+        }
+        val cookie = cookie() ?: return fail("terabox /api/list: no cookie set — paste the TeraBox cookie in Settings")
         val now = System.currentTimeMillis()
         if (!forceFresh && cachedListing != null && now - listingAtMs < LISTING_TTL_MS) {
             return cachedListing.orEmpty()
         }
-        val token = jsToken(forceFresh) ?: return emptyList()
+        val token = jsToken(forceFresh) ?: return fail("terabox /api/list: no jsToken")
         val all = mutableListOf<TeraBoxFile>()
         var page = 1
         while (page <= MAX_PAGES) {
@@ -257,13 +273,12 @@ class TeraBoxClient(
             ))
             val obj = apiGet(url, cookie)
             if (obj == null) {
-                Log.w(tag, "terabox /api/list page $page: no response")
-                return emptyList()
+                return fail("terabox /api/list page $page: no response")
             }
             val errno = obj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
             if (errno == ERRNO_NEED_VERIFY && !forceFresh) {
                 // stale token — one forced refresh, then retry this page once.
-                val fresh = jsToken(forceFresh = true) ?: return emptyList()
+                val fresh = jsToken(forceFresh = true) ?: return fail("terabox /api/list page $page: no jsToken after refresh")
                 val retryUrl = apiUrl("/api/list", fresh, mapOf(
                     "dir" to "/",
                     "order" to "time",
@@ -273,11 +288,10 @@ class TeraBoxClient(
                     "num" to PAGE_SIZE.toString(),
                     "page" to page.toString(),
                 ))
-                val retryObj = apiGet(retryUrl, cookie) ?: return emptyList()
+                val retryObj = apiGet(retryUrl, cookie) ?: return fail("terabox /api/list page $page: no response after refresh")
                 val retryErrno = retryObj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
                 if (retryErrno != 0) {
-                    Log.w(tag, "terabox /api/list page $page after token refresh: errno=$retryErrno")
-                    return emptyList()
+                    return fail("terabox /api/list page $page after token refresh: errno=$retryErrno")
                 }
                 val list = retryObj["list"]?.jsonArray.orEmpty()
                 list.forEach { el -> parseFile(el.jsonObject)?.let { all.add(it) } }
@@ -286,8 +300,7 @@ class TeraBoxClient(
                 continue
             }
             if (errno != 0) {
-                Log.w(tag, "terabox /api/list page $page: errno=$errno")
-                return emptyList()
+                return fail("terabox /api/list page $page: errno=$errno")
             }
             val list = obj["list"]?.jsonArray.orEmpty()
             list.forEach { el -> parseFile(el.jsonObject)?.let { all.add(it) } }
@@ -316,11 +329,104 @@ class TeraBoxClient(
     private suspend fun filePath(fsId: String, fileName: String): String? {
         if (fsId.isEmpty() && fileName.isEmpty()) return null
         val entries = listRoot()
+        return findInRoot(entries, fsId, fileName)
+    }
+
+    /**
+     * The path of a file by fs_id / name, or null when the listing
+     * SUCCEEDED and the file is not on the account. A listing failure
+     * THROWS — a delete must never read "file already gone" out of a broken
+     * listing and orphan the blob.
+     */
+    suspend fun filePathStrict(fsId: String, fileName: String): String? {
+        if (fsId.isEmpty() && fileName.isEmpty()) return null
+        val entries = listRoot(forceFresh = true, strict = true)
+        return findInRoot(entries, fsId, fileName)
+    }
+
+    private fun findInRoot(entries: List<TeraBoxFile>, fsId: String, fileName: String): String? {
         val hit = when {
             fsId.isNotEmpty() -> entries.firstOrNull { it.fsId == fsId }
             else -> null
         } ?: entries.firstOrNull { it.name.isNotEmpty() && it.name == fileName }
         return hit?.path?.ifEmpty { null }
+    }
+
+    /**
+     * Delete one file by path (`/api/filemanager?opera=delete`).
+     *
+     * ONE path per call, on purpose: a batch that contains a path that is
+     * already gone fails the WHOLE batch (errno 12, every entry -9 —
+     * measured live 2026-12-02), so a multi-path call can never tell which
+     * paths it actually deleted. The caller deletes one path at a time and
+     * maps the single errno through [TrashLogic.classifyTeraBoxDelete].
+     *
+     * The delete moves the file to the recycle bin (recoverable) — it never
+     * clears the bin. Write ops need bdstoken + dp-logid from the page
+     * context, like the uploader's precreate; without them the call fails
+     * with errno -6 / 4000023.
+     */
+    suspend fun deleteFile(path: String): TeraBoxDeleteOutcome = withContext(Dispatchers.IO) {
+        val cookie = cookie()
+            ?: return@withContext TeraBoxDeleteOutcome.Failed(
+                null,
+                "No TeraBox cookie — paste the TeraBox cookie in Settings.",
+            )
+        val token = jsToken()
+            ?: return@withContext TeraBoxDeleteOutcome.Failed(
+                null,
+                "No TeraBox jsToken — open the gallery once so the session refreshes, or paste a jsToken in Settings.",
+            )
+        val params = mutableMapOf("onnest" to "fail", "opera" to "delete")
+        val bdstoken = currentBdstoken()
+        if (bdstoken.isNotEmpty()) params["bdstoken"] = bdstoken
+        val dpLogid = currentDpLogid()
+        if (dpLogid.isNotEmpty()) params["dp-logid"] = dpLogid
+        val url = apiUrl("/api/filemanager", token, params)
+        val body = FormBody.Builder()
+            .add("filelist", json.encodeToString(JsonArray.serializer(), JsonArray(listOf(JsonPrimitive(path)))))
+            .build()
+        val responseText: String? = try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Cookie", cookie)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Referer", "$API_BASE/")
+                .header("User-Agent", USER_AGENT)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .post(body)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.w(tag, "terabox filemanager delete HTTP ${resp.code}")
+                    return@withContext TeraBoxDeleteOutcome.Failed(
+                        null,
+                        "TeraBox filemanager delete HTTP ${resp.code}",
+                    )
+                }
+                text
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "terabox filemanager delete failed: ${e.message}")
+            return@withContext TeraBoxDeleteOutcome.Failed(
+                null,
+                "TeraBox delete call failed: ${e.message}",
+            )
+        }
+        val obj = runCatching { json.parseToJsonElement(responseText.orEmpty()).jsonObject }.getOrNull()
+            ?: return@withContext TeraBoxDeleteOutcome.Failed(
+                null,
+                "TeraBox delete answered with something that is not JSON.",
+            )
+        val errno = obj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
+        val outcome = TrashLogic.classifyTeraBoxDelete(errno)
+        if (outcome is TeraBoxDeleteOutcome.Failed) {
+            Log.w(tag, "terabox delete $path: ${outcome.detail}")
+        } else {
+            Log.i(tag, "terabox delete $path: $outcome")
+        }
+        outcome
     }
 
     /**
