@@ -317,7 +317,7 @@ TeraBox copy — and when every host fails the error names them all
 
 **Trap:** `ndk { abiFilters }` belongs inside `defaultConfig`, not at the `android { }` top level — the top-level placement fails CI with "Unresolved reference: ndk" at script-compile time, before any test runs.
 
-**Verified live 2026-12-02:** (to fill in after the phone check — Instagram reel + Facebook photo post + public Facebook reel → queue items → modal → upload → gallery rows; file share still shows the modal; vault toggle path.)
+**Verified live 2026-12-02:** BLOCKED — the laptop is asleep (SSH "Connection closed by UNKNOWN port 65535", confirmed twice ~23:50), and adb to the phone only runs from the laptop. Install + phone check wait until the laptop is on again: Instagram reel + Facebook photo post + public Facebook reel → queue items → modal → upload → gallery rows; file share still shows the modal; vault toggle path.
 
 ## 1.0.10 — six fixes in one release
 
