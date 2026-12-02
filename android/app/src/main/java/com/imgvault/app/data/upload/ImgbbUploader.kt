@@ -39,7 +39,7 @@ class ImgbbUploader(private val http: OkHttpClient) {
     suspend fun uploadImage(
         apiKey: String,
         file: File,
-        onProgress: (uploaded: Long, total: Long) -> Unit = { _, _ -> },
+        onProgress: suspend (uploaded: Long, total: Long) -> Unit = { _, _ -> },
     ): ImgbbUploadResult = withContext(Dispatchers.IO) {
         if (file.length() > IMGBB_MAX_BYTES) {
             throw ImgVaultException(
