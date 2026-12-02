@@ -61,6 +61,26 @@ class GalleryViewModel : ViewModel() {
         refresh()
     }
 
+    /**
+     * Whether the gallery has resumed once already. Lives in the ViewModel,
+     * not in a `remember` in the screen: Navigation Compose disposes the
+     * gallery from composition when another destination is on top, so a
+     * remembered flag is re-created `true` on every return and the reload
+     * is skipped forever (1.0.44 bug — the feed only refreshed on relaunch).
+     * The ViewModel survives the back stack, so this flag does too.
+     */
+    private var hasResumed = false
+
+    /**
+     * Called on every ON_RESUME. The first resume is the launch itself —
+     * `init` already loaded — every later resume reloads, so a delete in
+     * the detail screen, a restore in the trash, or an upload in the
+     * queue shows up without a relaunch.
+     */
+    fun onResumed() {
+        if (hasResumed) refresh() else hasResumed = true
+    }
+
     /** pull the feed again — a failure lands in [error], never in a blank grid */
     fun refresh() {
         viewModelScope.launch {

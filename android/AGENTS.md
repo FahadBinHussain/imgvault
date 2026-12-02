@@ -246,6 +246,22 @@ item lists — Telegram first when its token is configured, otherwise the
 TeraBox copy — and when every host fails the error names them all
 (`vaultVideoHosts`, pinned by `VaultRepositoryTest.kt`).
 
+## 1.0.42 — duplicate check before upload, same rules as the extension (2026-12-02)
+
+**Problem:** Android rows were uploaded with NULL hashes and no source URLs, so the extension's duplicate checks never saw them — the same file could be uploaded twice with no warning. **Fix:** `data/upload/DuplicateChecker.kt` (port of `nextgen-extension/src/utils/duplicate-detector.js` + `findVideoDuplicateInItems`) + `data/upload/FileHashes.kt` (streaming SHA-256; perceptual hashes via BitmapFactory, long edge ≤64px; pHash = 32×32 average-threshold — the extension's "legacy pHash" is NOT a DCT pHash). Rules: context phase on normalized source+page URL; exact SHA-256; visual pHash ≤100/1024, aHash ≤15/64, dHash ≤20/64, blocking at ≥2 matches — 3/3 "strong", 2/3 with pHash "likely", 2/3 without pHash "review"; single hash = possible; aspect-ratio gate 0.25; video rule = canonicalized URL OR filename+size OR SHA-256; trash rows count, system/vaulted/pending skipped. `UploadWorker` checks before upload unless `ignoreDuplicate`; a dup → FAILED + `duplicateBlocked`, never WorkManager-retried; QueueScreen shows "Upload anyway" → `uploadAnyway`. `insertUploadedItem` now stores the hashes/dimensions/source ($10–$17) so future dup checks see Android rows too.
+
+**Deviation, deliberate and loud:** an undecodable image returns null and skips the visual hashes (logged) — the extension THROWS. Do not "fix" this to match the extension without asking.
+
+**Test trap:** 2/3 hashes without pHash is "review", not "likely"; an aspect-incompatible match is "possible", not ignored — the first CI run failed on MY wrong expectations, not on code. `DuplicateCheckerTest.kt` (14 cases) pins both.
+
+**Verified live 2026-12-02:** second share of an already-gallery image blocked as duplicate (the message bug there → 1.0.43).
+
+## 1.0.43 — merged duplicate matches keep the visual numbers (2026-12-02)
+
+**Bug:** sharing the exact same file twice produced a merged exact+visual match whose message read "0% similar (0/3 hashes: unknown)" — the merge kept the exact call's empty defaults. **Fix:** in `DuplicateChecker.kt`, merging a second match type also takes the new call's similarity/matchCount/visualStrength/matchedHashes (mirrors the extension's `addMatch` overwrite). Pinned by "exact plus visual merge keeps the visual numbers" in `DuplicateCheckerTest.kt`. **Verified live 2026-12-02:** re-share of `img_1_1759412896130.jpg` → FAILED with "Duplicate image detected! (1 unique items found) • img_1_1759412896130.jpg — exact file, visually identical (100.0% similar (3/3 hashes: pHash, aHash, dHash))" + "Upload anyway".
+
+**Manifest lag (not a failed publish):** right after the release, `GET /api/app-release` still showed 1.0.42 — the manifest commit lands after the release; re-check before declaring a publish broken.
+
 ## 1.0.10 — six fixes in one release
 
 **The signing certificate changed every release (the update could never

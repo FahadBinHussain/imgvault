@@ -104,14 +104,13 @@ fun GalleryScreen(
     // The feed is loaded once in init and cached — a delete in the detail
     // screen or the trash would otherwise leave the item visible until a
     // relaunch (the same staleness 1.0.41 trap 3 found after uploads).
-    // Reload on resume, except the first one (init already loaded).
+    // Reload on every resume after the first; the "first" is tracked in
+    // the ViewModel, because a remembered flag here is re-created on every
+    // return (Navigation Compose disposes this screen off the top).
     val lifecycleOwner = LocalLifecycleOwner.current
-    var firstResume by remember { mutableStateOf(true) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (firstResume) firstResume = false else viewModel.refresh()
-            }
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.onResumed()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
