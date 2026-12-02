@@ -127,6 +127,23 @@ class DuplicateCheckerTest {
     }
 
     @Test
+    fun `exact plus visual merge keeps the visual numbers`() {
+        // Same file twice: the exact call has no similarity, the visual
+        // call is 3/3 at 100% — the merged match must show the visual
+        // numbers, not "0% similar (0/3 hashes: unknown)".
+        val existing = item(sha256 = "deadbeef", pHash = zeros1024, aHash = zeros64, dHash = zeros64)
+        val result = checkImageDuplicates(newImage(sha256 = "deadbeef"), listOf(existing))
+        assertTrue(result.isDuplicate)
+        val match = result.allMatches.single()
+        assertEquals(listOf("exact", "visual"), match.matchTypes)
+        assertEquals("strong", match.visualStrength)
+        assertEquals(3, match.matchCount)
+        assertEquals(100.0, match.similarity ?: 0.0, 0.001)
+        assertEquals(listOf("pHash", "aHash", "dHash"), match.matchedHashes)
+        assertTrue(buildDuplicateError(result).contains("100.0% similar (3/3 hashes: pHash, aHash, dHash)"))
+    }
+
+    @Test
     fun `same source and page url is a context match`() {
         val meta = newImage().copy(
             sourceImageUrl = "https://cdn.example.com/a.jpg",

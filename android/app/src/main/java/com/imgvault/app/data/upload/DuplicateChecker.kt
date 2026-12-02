@@ -288,11 +288,19 @@ fun checkImageDuplicates(
         val targetMap = if (blocks) blocking else possible
         val existingMatch = targetMap[key]
         if (existingMatch != null) {
-            // same item matched twice — merge the type, keep the first reason
+            // Same item matched twice (e.g. exact SHA + visual): merge the
+            // type AND the new call's numbers — the extension's addMatch
+            // overwrites similarity / matchCount / hashResults with the
+            // latest call, so a merged "exact + visual" match shows the
+            // visual 100% / 3/3, not the exact call's empty defaults.
             if (type !in existingMatch.matchTypes) {
                 val merged = existingMatch.copy(
                     matchTypes = existingMatch.matchTypes + type,
                     matchReason = existingMatch.matchReason + " + " + reason,
+                    similarity = similarity ?: existingMatch.similarity,
+                    matchCount = if (matchCount > 0) matchCount else existingMatch.matchCount,
+                    visualStrength = strength ?: existingMatch.visualStrength,
+                    matchedHashes = if (matchedHashes.isNotEmpty()) matchedHashes else existingMatch.matchedHashes,
                 )
                 targetMap[key] = merged
                 return merged
