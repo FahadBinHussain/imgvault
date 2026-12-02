@@ -88,7 +88,7 @@ object TrashLogic {
         val teraboxFsId = item.teraboxFsId.takeIf { it.isNotEmpty() }
         val teraboxDlink = (item.videoHosts["terabox"]?.directUrl
             ?: item.imageHosts["terabox"]?.directUrl)
-            .takeIf { it.isNotEmpty() }
+            .takeIf { !it.isNullOrEmpty() }
         val hasTeraBoxLink = teraboxPath != null || teraboxFsId != null || teraboxDlink != null ||
             item.videoHosts.containsKey("terabox") || item.imageHosts.containsKey("terabox")
         if (hasTeraBoxLink && teraboxPath == null && teraboxFsId == null && teraboxDlink == null) {

@@ -214,10 +214,6 @@ data class MediaItem(
     val teraboxPath: String
         get() = extra["teraboxPath"].asTextOrEmpty()
 
-    /** the TeraBox file id (`extra_metadata.teraboxFsId`) */
-    val teraboxFsId: String
-        get() = extra["teraboxFsId"].asTextOrEmpty()
-
     /**
      * The channel message ids a permanent delete must remove — the image and
      * video Telegram copies each carry their own `messageId` in
@@ -286,6 +282,11 @@ data class MediaItem(
      */
     val teraboxFsId: String
         get() {
+            // the stored id wins — an Android upload writes it to
+            // extra_metadata.teraboxFsId; the URL derivation below is the
+            // fallback for rows the extension uploaded, which never stores it.
+            val stored = extra["teraboxFsId"].asTextOrEmpty()
+            if (stored.isNotEmpty()) return stored
             val candidates = listOf(
                 videoHosts["terabox"]?.url,
                 videoHosts["terabox"]?.directUrl,
