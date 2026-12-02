@@ -262,6 +262,22 @@ TeraBox copy — and when every host fails the error names them all
 
 **Manifest lag (not a failed publish):** right after the release, `GET /api/app-release` still showed 1.0.42 — the manifest commit lands after the release; re-check before declaring a publish broken.
 
+## 1.0.44 — trash on Android: soft delete, restore, permanent delete with host cleanup (2026-12-02)
+
+**Problem:** Android had no delete at all — the audit P0 #1. **Fix:** port of extension `storage.js` `moveToTrashNeon` / `restoreFromTrashNeon` / `permanentlyDeleteNeon` / `deleteVaultItemNeon` + `background.js` `deleteVaultBlobFiles` / `deleteTelegramPosts` / `permanentlyDeleteItem`. New `data/trash/TrashLogic.kt` (pure logic, 15 unit cases) + `data/trash/HostDeleter.kt` + `ui/trash/TrashViewModel.kt` / `TrashScreen.kt`; gallery top bar gains a trash icon, DetailScreen and VaultDetailScreen gain Delete buttons. Soft delete sets `deleted_at`, collection count −1 (clamped with `greatest(0, …)` like the web, not the extension's unclamped increment); restore clears it and re-vaults when vault provenance exists; permanent delete runs the host cleanup FIRST (a throw keeps the row in trash), then deletes the row, then the vault preview row for vault items. Empty trash iterates and aborts on the first throw, like the extension.
+
+**Host cleanup — Android goes further than the extension on purpose:** the extension's trash flow never deletes the TeraBox gallery copy (audit P0 #3) — Android's `HostDeleter` DOES delete it, plus vault blobs (TeraBox via fs_id → strict root listing → path → delete; Telegram via encryptedBlobMessageId), Telegram gallery posts, ImgBB (fail-closed: confirmed only on an empty/non-JSON/no-error body), Pixvid (best-effort). Filemoon/uDrop gallery copies and a TeraBox copy with no stored path/fsId/dlink-fid are loud manual warnings returned to the UI; the row delete still proceeds.
+
+**Traps:** TeraBox delete is ONE path per filemanager call — a batch containing an already-gone path fails everything (errno 12, measured live); errno 0 = deleted, −9 = already gone, anything else throws. Delete moves to the recycle bin; never clear the bin. A listing failure THROWS, never reads as "already gone". `teraboxFsId` is a MERGED getter (stored `extra["teraboxFsId"]` first, then the pre-existing URL-derivation fallback) — a duplicate getter caused a CI "Conflicting declarations" failure. A stray extra `{` in the TopAppBar edits failed CI first. The gallery reloads on ON_RESUME except the first resume — see 1.0.45 for why that was still broken.
+
+**Verified live 2026-12-02:** test upload `trash-test-img.png` → delete → Trash → Restore → gallery back to 525 → delete again → Delete forever → "Item deleted forever" with the TeraBox plan line shown in the dialog; Neon test rows 0, `/trash-test-img.png` GONE from the TeraBox root listing, gallery back to 524, queue cleared. The Trash screen also lists the user's older extension-trashed items — never touch rows that aren't yours.
+
+## 1.0.45 — gallery reloads on every return, not only on relaunch (2026-12-02)
+
+**Bug found live testing 1.0.44:** after an upload, returning from the queue to the gallery still showed 524 — the new item only appeared after a force-stop + relaunch, even though Neon already had the row (gallery-visible count 525) and the 1.0.44 ON_RESUME reload was in place. **Root cause:** Navigation Compose disposes the gallery from composition when another destination is on top, so the `remember { mutableStateOf(true) }` first-resume flag was re-created `true` on every return and the reload was skipped forever. **Fix:** the "resumed once" flag lives in `GalleryViewModel` now (`hasResumed` + `onResumed()`), which survives the back stack; the screen just calls `viewModel.onResumed()` on every ON_RESUME. Never track cross-destination state in a screen-local `remember` — the ViewModel is the thing that survives.
+
+**Verified live 2026-12-02:** after the fix, delete → gallery 524, restore → gallery 525, delete forever → gallery 524 — all without a relaunch.
+
 ## 1.0.10 — six fixes in one release
 
 **The signing certificate changed every release (the update could never
