@@ -315,6 +315,8 @@ TeraBox copy — and when every host fails the error names them all
 
 **Tests:** `ReelExtractorTest` is now `LinkMediaExtractorTest` (47 cases) — the video-HTML parser tests are deleted with the parser; kept are the image/mime/completion tests (updated names) plus new pure tests for the mirror rewrite, cookie domains, the Netscape writer (byte-identical to the Rust shape, pinned), the direct-media pick, all three classifiers + the error summary, the TeraBox link parse, and the image-URL extraction (extension pattern order + `<img>` fallback). yt-dlp execution itself cannot run in a JVM unit test — the phone covers it.
 
+**Trap:** `ndk { abiFilters }` belongs inside `defaultConfig`, not at the `android { }` top level — the top-level placement fails CI with "Unresolved reference: ndk" at script-compile time, before any test runs.
+
 **Verified live 2026-12-02:** (to fill in after the phone check — Instagram reel + Facebook photo post + public Facebook reel → queue items → modal → upload → gallery rows; file share still shows the modal; vault toggle path.)
 
 ## 1.0.10 — six fixes in one release

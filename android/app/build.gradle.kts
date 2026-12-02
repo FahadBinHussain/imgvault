@@ -16,13 +16,13 @@ android {
         versionCode = 48
         versionName = "1.0.47"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    }
 
-    // yt-dlp ships native .so per ABI; a universal APK would carry all
-    // four (~4x the payload). This app is sideloaded for one arm64 phone,
-    // so only arm64-v8a ships. See AGENTS.md 1.0.47.
-    ndk {
-        abiFilters += "arm64-v8a"
+        // yt-dlp ships native .so per ABI; a universal APK would carry all
+        // four (~4x the payload). This app is sideloaded for one arm64 phone,
+        // so only arm64-v8a ships. See AGENTS.md 1.0.47.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     signingConfigs {
