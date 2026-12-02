@@ -2,6 +2,7 @@ package com.imgvault.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,6 +22,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.data.upload.QueuedUpload
+import com.imgvault.app.data.upload.ReelExtractor
+import com.imgvault.app.data.upload.UploadDestination
+import com.imgvault.app.data.upload.UploadStatus
+import com.imgvault.app.ui.facebook.FacebookLoginScreen
 import com.imgvault.app.ui.gallery.DetailScreen
 import com.imgvault.app.ui.gallery.GalleryScreen
 import com.imgvault.app.ui.settings.SettingsScreen
@@ -39,7 +45,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleShareIntent(intent)
         setContent {
             ImgVaultTheme {
                 Surface(
@@ -50,6 +55,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // After setContent: the decor view exists, so the reel
+        // extractor's invisible WebView can attach to it.
+        handleShareIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -64,12 +72,61 @@ class MainActivity : ComponentActivity() {
      * A share from another app: copy the file(s) into the queue and open
      * the queue screen. The copy is the durable part — the content URI
      * permission dies with the share, so the queue holds its own file.
+     *
+     * A shared reel / page LINK is different (1.0.41): it is extracted
+     * into a file right here and uploads DIRECTLY to TeraBox, with no
+     * modal wait — the queue only shows it as EXTRACTING → UPLOADING →
+     * DONE. Files still wait in the queue for the user to pick a
+     * destination. Sequential on purpose: one invisible WebView at a time.
      */
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return
         lifecycleScope.launch {
             val queued = ServiceLocator.uploadQueue.enqueueShare(intent)
-            if (queued > 0) pendingShare = true
+            if (queued.isEmpty()) return@launch
+            pendingShare = true
+            for (item in queued) {
+                if (!item.isLinkOnly) continue
+                extractAndUpload(item)
+            }
+        }
+    }
+
+    /** Extract one shared link into a file and upload it straight to TeraBox. */
+    private suspend fun extractAndUpload(item: QueuedUpload) {
+        val queue = ServiceLocator.uploadQueue
+        queue.update(item.copy(status = UploadStatus.EXTRACTING, error = ""))
+        try {
+            val file = ReelExtractor(this, ServiceLocator.http).extract(item)
+            // The user may have deleted the row mid-extraction — then
+            // there is nothing to upload and no row to resurrect.
+            val ready = queue.get(item.id) ?: run { file.delete(); return }
+            val title = file.nameWithoutExtension
+            queue.update(
+                ready.copy(
+                    fileName = file.name,
+                    mimeType = "video/mp4",
+                    sizeBytes = file.length(),
+                    localFileName = file.name,
+                    title = title,
+                    status = UploadStatus.QUEUED,
+                ),
+            )
+            // TeraBox writes need a fresh page context — refresh it HERE
+            // (foreground, this Activity is right here) before the work
+            // is enqueued, same as the queue modal does.
+            val refresher = ServiceLocator.teraBoxSessionRefresher
+            if (refresher.needsPageContext(11L * 60 * 60 * 1000)) {
+                runCatching { refresher.refresh(this) }
+            }
+            val fresh = queue.get(item.id) ?: return
+            queue.startUpload(fresh, UploadDestination.TERABOX, title)
+            Log.d("ImgVault", "reel share: ${file.name} extracted, direct upload to terabox started")
+        } catch (e: Exception) {
+            val message = e.message ?: e::class.java.simpleName
+            Log.w("ImgVault", "reel share: extraction failed: $message")
+            val current = queue.get(item.id) ?: return
+            queue.update(current.copy(status = UploadStatus.FAILED, error = message))
         }
     }
 }
@@ -83,6 +140,7 @@ object Routes {
     const val DETAIL = "detail/{itemId}"
     const val VAULT_DETAIL = "vault-detail/{itemId}"
     const val TERABOX_LOGIN = "terabox-login"
+    const val FACEBOOK_LOGIN = "facebook-login"
     const val QUEUE = "upload-queue"
 
     fun detail(itemId: String) = "detail/$itemId"
@@ -135,10 +193,14 @@ fun AppRoot(
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onOpenTeraBoxLogin = { navController.navigate(Routes.TERABOX_LOGIN) },
+                onOpenFacebookLogin = { navController.navigate(Routes.FACEBOOK_LOGIN) },
             )
         }
         composable(Routes.TERABOX_LOGIN) {
             TeraBoxLoginScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.FACEBOOK_LOGIN) {
+            FacebookLoginScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.UPDATE) {
             UpdateScreen(onBack = { navController.popBackStack() })

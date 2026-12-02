@@ -57,6 +57,7 @@ import com.imgvault.app.core.settings.AppSettings
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenTeraBoxLogin: () -> Unit = {},
+    onOpenFacebookLogin: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -162,6 +163,18 @@ fun SettingsScreen(
             Text(
                 text = "Sign in once in the app's browser and the session stays fresh " +
                     "on its own — no more pasting a cookie that keeps expiring.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = onOpenFacebookLogin,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Log in to Facebook")
+            }
+            Text(
+                text = "For reels that need login — a shared reel extracts " +
+                    "and uploads directly only when Facebook can see the video.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

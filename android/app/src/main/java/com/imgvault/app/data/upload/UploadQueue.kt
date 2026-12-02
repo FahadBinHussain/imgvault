@@ -7,6 +7,10 @@ import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -25,9 +29,13 @@ private val Context.uploadQueueDataStore by preferencesDataStore(name = "upload_
 @Serializable
 enum class UploadDestination { TERABOX, TELEGRAM }
 
-/** a queued share: QUEUED until the user picks a destination and starts it. */
+/**
+ * A queued share: QUEUED until the user picks a destination and starts
+ * it — or EXTRACTING while a shared reel / page link is being turned
+ * into a file (1.0.41), after which it uploads directly.
+ */
 @Serializable
-enum class UploadStatus { QUEUED, UPLOADING, DONE, FAILED }
+enum class UploadStatus { QUEUED, EXTRACTING, UPLOADING, DONE, FAILED }
 
 /**
  * One item the user shared into the app.
@@ -123,67 +131,86 @@ class UploadQueue(private val context: Context) {
      * Files are COPIED into internal storage at intake — the content URI
      * permission dies with the share, and the source app may be killed, so
      * holding the URI alone would leave a queue of dead links. Returns the
-     * number of items queued. A share that carries nothing readable fails
-     * loudly (returns 0 and logs why) instead of queueing a ghost.
+     * items queued (so the caller can extract a shared link straight into
+     * an upload). A share that carries nothing readable fails loudly
+     * (returns empty and logs why) instead of queueing a ghost.
      */
-    suspend fun enqueueShare(intent: Intent): Int = withContext(Dispatchers.IO) {
+    suspend fun enqueueShare(intent: Intent): List<QueuedUpload> = withContext(Dispatchers.IO) {
         val sourceApp = intent.getStringExtra("android.intent.extra.SENDING_PACKAGE")
             ?: intent.`package`
             ?: "another app"
-        var queued = 0
+        val queued = mutableListOf<QueuedUpload>()
+        suspend fun queueText(text: String) {
+            val item = QueuedUpload(
+                id = UUID.randomUUID().toString(),
+                fileName = text.take(80),
+                mimeType = "text/plain",
+                sizeBytes = text.length.toLong(),
+                sourceApp = sourceApp,
+                sourceText = text,
+                createdAtMs = System.currentTimeMillis(),
+            )
+            add(item)
+            queued.add(item)
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 @Suppress("DEPRECATION")
                 val stream = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
                 if (stream != null) {
-                    if (enqueueStream(stream, sourceApp)) queued++
+                    enqueueStream(stream, sourceApp)?.let { queued.add(it) }
                 } else if (text.isNotBlank()) {
-                    add(
-                        QueuedUpload(
-                            id = UUID.randomUUID().toString(),
-                            fileName = text.take(80),
-                            mimeType = "text/plain",
-                            sizeBytes = text.length.toLong(),
-                            sourceApp = sourceApp,
-                            sourceText = text,
-                            createdAtMs = System.currentTimeMillis(),
-                        ),
-                    )
-                    queued++
+                    queueText(text)
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 @Suppress("DEPRECATION")
                 val streams = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
                 for (stream in streams) {
-                    if (enqueueStream(stream, sourceApp)) queued++
+                    enqueueStream(stream, sourceApp)?.let { queued.add(it) }
                 }
                 if (streams.isEmpty()) {
                     val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-                    if (text.isNotBlank()) {
-                        add(
-                            QueuedUpload(
-                                id = UUID.randomUUID().toString(),
-                                fileName = text.take(80),
-                                mimeType = "text/plain",
-                                sizeBytes = text.length.toLong(),
-                                sourceApp = sourceApp,
-                                sourceText = text,
-                                createdAtMs = System.currentTimeMillis(),
-                            ),
-                        )
-                        queued++
-                    }
+                    if (text.isNotBlank()) queueText(text)
                 }
             }
         }
-        Log.d(tag, "upload queue: enqueued $queued item(s) from $sourceApp")
+        Log.d(tag, "upload queue: enqueued ${queued.size} item(s) from $sourceApp")
         queued
     }
 
-    /** copy one shared stream into internal storage and queue it */
-    private suspend fun enqueueStream(uri: Uri, sourceApp: String): Boolean {
+    /**
+     * Start (or re-start) the upload for one queued item — the single
+     * path both the queue modal and the direct share flow use, so a
+     * share and a tap can never enqueue the same item twice differently.
+     * The work is unique per queue id (REPLACE), and the worker runs as
+     * a foreground service, so the upload keeps going after the app is
+     * closed or Xiaomi kills it.
+     */
+    suspend fun startUpload(item: QueuedUpload, destination: UploadDestination, title: String) {
+        update(
+            item.copy(
+                destination = destination,
+                title = title.ifBlank { item.title },
+                status = UploadStatus.QUEUED,
+                progress = 0,
+                error = "",
+            ),
+        )
+        val request = OneTimeWorkRequestBuilder<UploadWorker>()
+            .setInputData(workDataOf(UploadWorker.KEY_QUEUE_ID to item.id))
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(
+                UploadWorker.uniqueName(item.id),
+                ExistingWorkPolicy.REPLACE,
+                request,
+            )
+    }
+
+    /** copy one shared stream into internal storage and queue it; null when it cannot be copied */
+    private suspend fun enqueueStream(uri: Uri, sourceApp: String): QueuedUpload? {
         val id = UUID.randomUUID().toString()
         val resolver = context.contentResolver
         val mime = resolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
@@ -209,29 +236,28 @@ class UploadQueue(private val context: Context) {
         val bytes = try {
             resolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(outFile).use { output -> input.copyTo(output) }
-            } ?: return false
+            } ?: return null
             outFile.length()
         } catch (e: Exception) {
             Log.w(tag, "upload queue: could not copy shared file $uri: ${e.message}")
             dir.deleteRecursively()
-            return false
+            return null
         }
         if (bytes <= 0) {
             dir.deleteRecursively()
-            return false
+            return null
         }
-        add(
-            QueuedUpload(
-                id = id,
-                fileName = name,
-                mimeType = mime,
-                sizeBytes = bytes,
-                sourceApp = sourceApp,
-                localFileName = name,
-                title = name.substringBeforeLast('.'),
-                createdAtMs = System.currentTimeMillis(),
-            ),
+        val item = QueuedUpload(
+            id = id,
+            fileName = name,
+            mimeType = mime,
+            sizeBytes = bytes,
+            sourceApp = sourceApp,
+            localFileName = name,
+            title = name.substringBeforeLast('.'),
+            createdAtMs = System.currentTimeMillis(),
         )
-        return true
+        add(item)
+        return item
     }
 }

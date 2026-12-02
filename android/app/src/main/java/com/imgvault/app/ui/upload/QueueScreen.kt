@@ -51,10 +51,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.upload.QueuedUpload
 import com.imgvault.app.data.upload.UploadDestination
@@ -71,26 +68,7 @@ class QueueViewModel : ViewModel() {
 
     /** start (or re-start) the upload for one queued item */
     fun startUpload(item: QueuedUpload, destination: UploadDestination, title: String) {
-        viewModelScope.launch {
-            queue.update(
-                item.copy(
-                    destination = destination,
-                    title = title.ifBlank { item.title },
-                    status = UploadStatus.QUEUED,
-                    progress = 0,
-                    error = "",
-                ),
-            )
-            val request = OneTimeWorkRequestBuilder<UploadWorker>()
-                .setInputData(workDataOf(UploadWorker.KEY_QUEUE_ID to item.id))
-                .build()
-            WorkManager.getInstance(ServiceLocator.appContextForWork())
-                .enqueueUniqueWork(
-                    UploadWorker.uniqueName(item.id),
-                    ExistingWorkPolicy.REPLACE,
-                    request,
-                )
-        }
+        viewModelScope.launch { queue.startUpload(item, destination, title) }
     }
 
     fun remove(item: QueuedUpload) {
@@ -114,11 +92,14 @@ class QueueViewModel : ViewModel() {
 /**
  * The upload queue: everything the user shared into the app, waiting.
  *
- * A share lands here first — it does NOT upload on its own. The user opens
- * the app, taps the item, picks where it goes (TeraBox / Telegram) in the
- * modal, and the upload starts in WorkManager, so it keeps going even
- * after the app is killed. A failed item keeps its error on screen and can
- * be retried from the same modal.
+ * A shared FILE lands here first — it does NOT upload on its own. The
+ * user opens the app, taps the item, picks where it goes (TeraBox /
+ * Telegram) in the modal, and the upload starts in WorkManager, so it
+ * keeps going even after the app is killed. A shared REEL / page link
+ * is different (1.0.41): it is extracted into a file on share and
+ * uploads DIRECTLY to TeraBox, and only waits here as EXTRACTING /
+ * UPLOADING / DONE. A failed item keeps its error on screen and can be
+ * retried from the same modal.
  */
 @Composable
 fun QueueScreen(
@@ -166,7 +147,9 @@ fun QueueScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Share a photo or video from any app to ImgVault and it " +
-                        "will wait here until you pick where it uploads.",
+                        "will wait here until you pick where it uploads. " +
+                        "Share a reel link and it extracts the video and " +
+                        "uploads it to TeraBox directly.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -271,6 +254,15 @@ private fun QueueRow(
                 }
             }
         }
+        if (item.status == UploadStatus.EXTRACTING) {
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(
+                "Extracting reel…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (item.status == UploadStatus.UPLOADING) {
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
@@ -334,9 +326,11 @@ private fun UploadModal(
                 Spacer(Modifier.height(12.dp))
                 if (item.isLinkOnly) {
                     Text(
-                        "This share was only a link, not a file — reel / page " +
-                            "extraction is not built yet, so there is nothing to upload. " +
-                            "Share the file itself instead.",
+                        "This share was only a link, and the video could not " +
+                            "be extracted from it — the reason is on the queue " +
+                            "row. A reel that needs login needs Facebook logged " +
+                            "in (Settings), then share it again. Or share the " +
+                            "video file itself instead.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
