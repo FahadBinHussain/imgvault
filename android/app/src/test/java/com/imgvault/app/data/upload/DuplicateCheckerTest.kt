@@ -86,8 +86,18 @@ class DuplicateCheckerTest {
 
     @Test
     fun `two of three visual hashes block`() {
-        // aHash + dHash identical, pHash completely different.
+        // aHash + dHash identical, pHash completely different — 2/3 without
+        // pHash is "review" in the extension, still blocking.
         val existing = item(aHash = zeros64, dHash = zeros64, pHash = "1".repeat(1024))
+        val result = checkImageDuplicates(newImage(), listOf(existing))
+        assertTrue(result.isDuplicate)
+        assertEquals("review", result.visualMatch?.visualStrength)
+        assertEquals(2, result.visualMatch?.matchCount)
+    }
+
+    @Test
+    fun `phash plus one more hash is likely`() {
+        val existing = item(pHash = flip(zeros1024, 50), aHash = zeros64, dHash = ones64)
         val result = checkImageDuplicates(newImage(), listOf(existing))
         assertTrue(result.isDuplicate)
         assertEquals("likely", result.visualMatch?.visualStrength)
@@ -104,13 +114,16 @@ class DuplicateCheckerTest {
     }
 
     @Test
-    fun `single hash match with incompatible aspect is ignored entirely`() {
-        // pHash close, but 16:9 vs 1:1 — aspect diff 0.44 > 0.25.
-        val existing = item(pHash = flip(zeros1024, 50), aHash = ones64, dHash = ones64)
-        val meta = newImage(pHash = zeros1024, aHash = ones64, dHash = ones64).copy(width = 1600, height = 900)
+    fun `two hashes matching but aspect incompatible downgrades to possible`() {
+        // pHash close + aHash identical = 2/3, but 16:9 vs 1:1 — aspect
+        // diff 0.44 > 0.25 — so the extension records it as a possible
+        // match, never a block.
+        val existing = item(pHash = flip(zeros1024, 50), aHash = zeros64, dHash = ones64)
+        val meta = newImage().copy(width = 1600, height = 900)
         val result = checkImageDuplicates(meta, listOf(existing))
         assertFalse(result.isDuplicate)
-        assertTrue(result.possibleMatches.isEmpty())
+        assertEquals(1, result.possibleMatches.size)
+        assertEquals("possible", result.possibleMatches[0].visualStrength)
     }
 
     @Test
