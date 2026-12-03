@@ -85,3 +85,28 @@ for the upload staging only; trash/delete/verify steps run fine in background.
 3. Delete all test uploads after verification (Neon rows + host copies).
 4. Fill the AGENTS.md 1.0.47 "Verified live" line in the repo (commit + push) and report: version, per-link results, hosts the modal offered.
 - APK is 68 MB (was 15.7 MB) — youtubedl-android bundles CPython + yt-dlp + ffmpeg. GPL-3.0 flag is the user's call, not a blocker.
+
+## DEC 3 RESULTS — host-cleanup verification (run 2026-12-03, extension 2.19.52 + web, commit ed8d94d)
+
+Cycle A (extension permanent delete) — PASS with caveats:
+- Upload via extension gallery (test video hostdel-test.mp4): uDrop OK (fileId 2650692, shortUrl R51q), Telegram OK (message 717). Filemoon FAILED — "account was disabled by administrator". TeraBox FAILED — "security verification required (errno 4000023)". Both are account-side, not code.
+- Row c4abe8e5-98f4-44bd-9b4f-c1db57881ca3. Soft delete set deleted_at 2026-12-03 02:04:21 UTC. Permanent delete via extension TrashPage: Neon row GONE (rowCount 0), trash 5→4, uDrop copy → status "trash" (uDrop delete moves to trash; extension list filters trash out). Telegram 717 delete passed without throw (within 48h window; no read-only re-check exists). Filemoon/TeraBox cleanup not verifiable in Cycle A (no copies existed); the no-copy skip path ran without throwing.
+- His 4 old trashed items (deleted 2026-11-24/25) never touched.
+
+Cycle B (web permanent delete) — BLOCKED on missing web TeraBox cookie, fail-closed verified:
+- Upload again via extension: row 99cb8df3-2d54-475a-a7bc-c9e19b8cd755, THREE hosts: uDrop 2650705/R51D, TeraBox fsId 162703816961826 (dlink minted), Telegram 718. Filemoon still missing (account disabled). TeraBox worked this time (session resolved on its own). Soft delete done (deleted_at 2026-12-03 02:16:12 UTC).
+- Web permanent delete (POST /api/trash {action:'delete'}) returned 500: "No TeraBox cookie. Set it in Settings → API Keys → TeraBox Cookie — item kept in trash so the fs_id is not lost." Web loadHostSettings (web/src/app/api/trash/route.js:91) reads teraboxCookie from the signed-in user's userConfigs.appSettings.teraboxCookie in Neon — the web has none; the extension's cookie lives in chrome.storage.sync, a different store.
+- Fail-closed verified live: row SURVIVED (rowCount 1, still in trash, web trash still 5 items); uDrop R51D was deleted BEFORE the throw (web delete order: filemoon skip → uDrop delete → TeraBox throw; both test files now status "trash" on uDrop); TeraBox untouched (throw at teraboxAuthorize before any TeraBox call). Telegram 718 presumably deleted (web runs deleteTelegramPostsForItem before gallery, no throw) — same no-read-only-check caveat.
+- RETRY (needs user first): user pastes the TeraBox cookie into web Settings → API Keys → TeraBox Cookie, then retry permanent delete on row 99cb8df3 (still in trash) → verify TeraBox fsId 162703816961826 gone + row gone. Do NOT move the cookie myself (credential transfer without explicit authorization; value must never be printed).
+- TeraBox tab BD74C99EA1155EA31996B2A683FF313F (dm.terabox.com/main) left OPEN for the user — still shows "Security verification"; file list behind it could not be read.
+
+Focus note (user order 2026-12-03 08:11, overrides earlier focus approvals): Cycle A ran fully focused; Cycle B staging ran focused (finished before the order arrived). All remaining Cycle B steps ran FOCUS-FREE (switch_tab only, no activate_tab) and worked — DOM clicks and js work fine in a hidden tab; only video metadata loading ever needed visibility. Do NOT redo the focused cycles. Focus-free order for next time: (1) CDP Target.activateTarget, (2) Edge window non-minimized / small separate background window, (3) check document.visibilityState via js, (4) if after 30–60s unfocused video still readyState 0 with no loadedmetadata, capture evidence and STOP that cycle — do NOT silently focus.
+
+Still owed: Filemoon live verification is blocked until the Filemoon account (disabled by administrator) is restored. TeraBox security-verification tab is open for the user to complete.
+
+## DEC 3 RESULTS — Android 1.0.47 CODE AUDIT (audit-only, no phone work, user order 2026-12-03 07:44 + scope add 07:50)
+
+- User tests 1.0.47 himself; no install, no live share tests, no test uploads by this agent. Parent installs android-v48 separately via adb.
+- Audit tables (extension vs Android 1.0.47, file:line on both sides) are in the final report to the parent (2026-12-03): original items (a)–(d) — generic yt-dlp, site-fixes, modal flow, Suno loud failure — plus the three added areas — duplicate checkers, metadata 100%, best version.
+- Headline findings: (a)–(d) all PRESENT/ADAPTED, nothing MISSING. Duplicate checker: same thresholds (pHash 100/1024, aHash 15/64, dHash 20/64), same blocking rule, trash rows counted, image+video covered — and Android does NOT have the extension's direct-upload sha256 hole (UploadWorker.buildMetadata computes SHA-256 always). Link-dup: extension blocks re-saving a link (background.js:706) + 'L' badge (326); Android has NO intake link check — only the upload-time URL match in findVideoDuplicate. Metadata: Android gallery rows MISS duration + video width/height (vault path has them via MediaMetadataRetriever), file_type_source/creation_date_source, real creation date, link_url/canonical/preview/favicon, exif, description/tags/collection; Filemoon/uDrop columns never populated (hosts not offered on Android). Best version: identical -f bestvideo+bestaudio/best + mkv merge; retry-with-best is AUTOMATIC on Android vs manual "Retry with best" click on the extension.
+- Do NOT fill the AGENTS.md 1.0.47 "Verified live" line (user tests himself now).
