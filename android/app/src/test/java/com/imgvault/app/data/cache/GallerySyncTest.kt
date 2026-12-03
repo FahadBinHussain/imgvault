@@ -106,6 +106,6 @@ class GallerySyncTest {
         )
         val restored = original.toCacheEntity().toMediaItem()
         assertEquals(original, restored)
-        assertEquals(original.id, restored.teraboxFsId)
+        assertEquals("162703816961826", restored.teraboxFsId)
     }
 }

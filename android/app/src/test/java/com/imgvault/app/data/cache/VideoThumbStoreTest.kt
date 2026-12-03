@@ -77,7 +77,7 @@ class VideoThumbStoreTest {
         try {
             val file = store.storeBytes("../../evil", jpegBytes())
             assertNotNull(file)
-            assertEquals(dir.canonicalPath, file!!.parentFile.canonicalPath)
+            assertEquals(dir.canonicalPath, file!!.parentFile?.canonicalPath)
         } finally {
             dir.deleteRecursively()
         }
