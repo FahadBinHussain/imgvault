@@ -5,6 +5,7 @@ import com.imgvault.app.core.neon.asJsonListOrEmpty
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asLongOrNull
 import com.imgvault.app.core.neon.asTextOrEmpty
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -15,7 +16,13 @@ import kotlinx.serialization.json.JsonObject
  * -> camelCase fields, `extra_metadata` spread over the item). The vault
  * fields live INSIDE `extra_metadata`, so they are read from there — the same
  * place the extension reads them from.
+ *
+ * `@Serializable` (1.0.48): the local gallery cache stores the whole row as
+ * one JSON blob, so a field added here is cached automatically — no mapper
+ * column to forget. Only constructor properties are serialized; the computed
+ * `val`s (imageHosts, teraboxFsId, …) are derived on read.
  */
+@Serializable
 data class MediaItem(
     val id: String = "",
     val kind: String = "",
@@ -309,6 +316,7 @@ data class MediaItem(
 }
 
 /** one host's link bundle */
+@Serializable
 data class HostLink(
     val url: String = "",
     val displayUrl: String = "",

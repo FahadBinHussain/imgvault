@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
 }
 
 android {
@@ -13,8 +14,8 @@ android {
         applicationId = "com.imgvault.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 48
-        versionName = "1.0.47"
+        versionCode = 49
+        versionName = "1.0.48"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // yt-dlp ships native .so per ABI; a universal APK would carry all
@@ -106,6 +107,13 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.work.runtime.ktx)
+
+    // Local gallery cache (1.0.48): Room is the grid's source of truth —
+    // the feed shows instantly from the phone and a background sync only
+    // applies the delta. KSP generates the DAO implementation.
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
 
     // Morph (androidx.graphics.shapes.Morph / RoundedPolygon) — the Material 3
     // Expressive wavy progress ring ported from the bolo-keyboard app.

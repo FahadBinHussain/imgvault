@@ -7,6 +7,8 @@ import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.core.terabox.TeraBoxSessionRefresher
 import com.imgvault.app.data.GalleryRepository
 import com.imgvault.app.data.VaultRepository
+import com.imgvault.app.data.cache.GalleryCache
+import com.imgvault.app.data.cache.VideoThumbStore
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.upload.UploadQueue
 import java.io.File
@@ -65,5 +67,17 @@ object ServiceLocator {
      */
     val teraBoxSessionRefresher: TeraBoxSessionRefresher by lazy {
         TeraBoxSessionRefresher(settings)
+    }
+
+    /**
+     * The gallery's local cache (1.0.48) — the grid's source of truth, so
+     * the feed shows instantly from the phone and a background sync only
+     * applies the delta.
+     */
+    val galleryCache: GalleryCache by lazy { GalleryCache(appContext) }
+
+    /** video thumbnails on disk (1.0.48) — a fetched frame is kept, not re-decoded */
+    val videoThumbStore: VideoThumbStore by lazy {
+        VideoThumbStore(java.io.File(appContext.filesDir, "thumbs"), http, teraBoxClient)
     }
 }

@@ -3,6 +3,8 @@ package com.imgvault.app.data
 import android.util.Log
 import com.imgvault.app.core.neon.NeonClient
 import com.imgvault.app.core.settings.SettingsRepository
+import com.imgvault.app.data.cache.GalleryCache
+import com.imgvault.app.data.cache.GallerySyncOutcome
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.toMediaItem
 import com.imgvault.app.data.trash.HostDeleter
@@ -38,6 +40,24 @@ class GalleryRepository(
     suspend fun loadGallery(): List<MediaItem> = withContext(Dispatchers.IO) {
         val rows = client().query(GALLERY_SQL)
         rows.map { it.toMediaItem() }
+    }
+
+    /**
+     * The background sync (1.0.48): fetch the feed from Neon and apply only
+     * the delta to the local cache — new rows in, changed rows updated,
+     * rows the fetch no longer lists (deleted / trashed / vaulted
+     * elsewhere) out. The grid observes the cache, so it never waits for
+     * this and never blanks while it runs. Returns what changed, for the log.
+     */
+    suspend fun syncGallery(cache: GalleryCache): GallerySyncOutcome {
+        val fresh = loadGallery()
+        val outcome = cache.applyFresh(fresh)
+        Log.i(
+            "ImgVault",
+            "gallery sync: ${fresh.size} rows from Neon, " +
+                "+${outcome.inserted} ~${outcome.updated} -${outcome.deleted} in cache",
+        )
+        return outcome
     }
 
     suspend fun loadItem(id: String): MediaItem? = withContext(Dispatchers.IO) {

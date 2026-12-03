@@ -101,12 +101,14 @@ fun GalleryScreen(
     val provider by viewModel.provider.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
 
-    // The feed is loaded once in init and cached — a delete in the detail
+    // The feed lives in the local cache (1.0.48) — the grid shows the
+    // cached rows the moment it composes, and a delete in the detail
     // screen or the trash would otherwise leave the item visible until a
     // relaunch (the same staleness 1.0.41 trap 3 found after uploads).
-    // Reload on every resume after the first; the "first" is tracked in
+    // Sync on every resume after the first; the "first" is tracked in
     // the ViewModel, because a remembered flag here is re-created on every
-    // return (Navigation Compose disposes this screen off the top).
+    // return (Navigation Compose disposes this screen off the top). The
+    // sync only applies the delta, so the grid never blanks on a return.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -277,8 +279,21 @@ private fun PhotoTile(
     var thumbFailed by remember(url, fsId) { mutableStateOf(false) }
     var freshVideo by remember(videoUrl, fsId) { mutableStateOf<String?>(null) }
     var triedFreshVideo by remember(videoUrl, fsId) { mutableStateOf(false) }
-    val effectiveThumb = freshThumb ?: url
-    val showThumb = effectiveThumb.isNotEmpty() && !thumbFailed
+    // a frame fetched once lives on disk (filesDir/thumbs/<id>.jpg) — the
+    // tile shows the file, instantly, instead of re-decoding a frame over
+    // the network on every gallery entry (1.0.48). The fetch runs once per
+    // video, in the background; until it lands the URL path below still
+    // applies, so a tile is never worse off than before.
+    val thumbStore = remember { ServiceLocator.videoThumbStore }
+    var diskThumb by remember(item.id) { mutableStateOf(thumbStore.get(item.id)) }
+    LaunchedEffect(item.id) {
+        if (item.isVideo && diskThumb == null) {
+            diskThumb = runCatching { thumbStore.fetchAndStore(item, provider) }.getOrNull()
+        }
+    }
+    // the disk file wins over any URL — it is already on the phone.
+    val thumbModel: Any? = diskThumb ?: (freshThumb ?: url).ifEmpty { null }
+    val showThumb = thumbModel != null && !thumbFailed
     val effectiveVideo = freshVideo ?: videoUrl
     // once the stored thumbnail fails, mint a fresh one from TeraBox.
     LaunchedEffect(thumbFailed) {
@@ -319,13 +334,13 @@ private fun PhotoTile(
     ) {
         if (showThumb) {
             SubcomposeAsyncImage(
-                model = effectiveThumb,
+                model = thumbModel,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 loading = { TileFallback(item.title, isVideo = item.isVideo, loading = true) },
                 error = {
-                    Log.w("ImgVault", "image failed: $effectiveThumb")
+                    Log.w("ImgVault", "image failed: $thumbModel")
                     thumbFailed = true
                     TileFallback(item.title, isVideo = item.isVideo)
                 },
@@ -355,7 +370,7 @@ private fun PhotoTile(
         if (item.isVideo) {
             VideoBadge(
                 duration = item.durationLabel,
-                withPlayIcon = effectiveThumb.isNotEmpty() || effectiveVideo.isNotEmpty(),
+                withPlayIcon = thumbModel != null || effectiveVideo.isNotEmpty(),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(6.dp),

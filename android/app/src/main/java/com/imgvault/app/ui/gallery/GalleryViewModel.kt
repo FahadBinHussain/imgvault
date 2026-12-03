@@ -1,5 +1,6 @@
 package com.imgvault.app.ui.gallery
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.imgvault.app.core.ServiceLocator
@@ -16,17 +17,27 @@ import kotlinx.coroutines.launch
 /**
  * The gallery feed.
  *
- * The whole feed is pulled once and kept in memory: search and sort run on the
- * phone so typing is instant and no query ever leaves the device again. A
- * failed load always names what failed — a silent empty grid would look like
- * "no media exists" and hide a broken database link.
+ * The feed lives ON the phone now (1.0.48): the grid observes the local
+ * Room cache, so opening the app, switching back from recents, or
+ * returning from Settings or any other view shows the rows that are
+ * already there — instantly, with no network round trip. A background
+ * sync only applies the delta (new rows in, changed rows updated, gone
+ * rows out), so the grid never blanks and never re-resolves the tiles it
+ * already drew. Search and sort run on the phone so typing is instant
+ * and no query ever leaves the device again. A failed FIRST sync always
+ * names what failed — a silent empty grid would look like "no media
+ * exists" and hide a broken database link. A failed background sync is
+ * different: the cached feed stays on screen and the failure is only
+ * logged, because blanking a grid the user is looking at is worse than
+ * showing yesterday's rows for one more resume.
  */
 class GalleryViewModel : ViewModel() {
 
     private val galleryRepository = ServiceLocator.galleryRepository
+    private val galleryCache = ServiceLocator.galleryCache
     private val settingsRepository = ServiceLocator.settings
 
-    /** everything the database handed over, unfiltered and unsorted */
+    /** everything the cache holds, unfiltered and unsorted */
     private val _loaded = MutableStateFlow<List<MediaItem>>(emptyList())
 
     /** what the grid shows: the loaded items after search and sort */
@@ -36,7 +47,7 @@ class GalleryViewModel : ViewModel() {
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
-    private val _loading = MutableStateFlow(false)
+    private val _loading = MutableStateFlow(true)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
@@ -58,6 +69,17 @@ class GalleryViewModel : ViewModel() {
             applySettings(stored)
             settingsRepository.settings.drop(1).collect { applySettings(it) }
         }
+        // the cache is the feed: cached rows show the moment they arrive
+        // (first launch: the first sync fills them; later launches: they
+        // are already there), and every sync only moves the rows that
+        // actually changed — the grid never re-resolves the rest.
+        viewModelScope.launch {
+            galleryCache.observeAll().collect { cached ->
+                _loaded.value = cached
+                if (cached.isNotEmpty()) _loading.value = false
+                recompute()
+            }
+        }
         refresh()
     }
 
@@ -73,29 +95,50 @@ class GalleryViewModel : ViewModel() {
 
     /**
      * Called on every ON_RESUME. The first resume is the launch itself —
-     * `init` already loaded — every later resume reloads, so a delete in
-     * the detail screen, a restore in the trash, or an upload in the
-     * queue shows up without a relaunch.
+     * `init` already synced — every later resume syncs again in the
+     * background, so a delete in the detail screen, a restore in the
+     * trash, an upload in the queue, or an upload from the extension/web
+     * shows up without a relaunch. The sync never blanks the grid: the
+     * cache keeps showing the rows it holds until the delta lands.
      */
     fun onResumed() {
         if (hasResumed) refresh() else hasResumed = true
     }
 
-    /** pull the feed again — a failure lands in [error], never in a blank grid */
+    /**
+     * Sync the feed in the background. Google Photos rule: the feed that
+     * is already on screen stays on screen while a sync runs — only a
+     * first sync (an empty cache) shows the spinner, and only a first-sync
+     * failure shows the error screen. A resume after an app switch used
+     * to blank the whole grid and re-resolve every tile even though the
+     * items were already in memory (1.0.47 bug); a background sync that
+     * fails just keeps the cached items and logs, and the next resume
+     * retries.
+     */
     fun refresh() {
         viewModelScope.launch {
-            _loading.value = true
-            _error.value = null
+            val firstLoad = _loaded.value.isEmpty()
+            if (firstLoad) {
+                _loading.value = true
+                _error.value = null
+            }
             try {
-                _loaded.value = galleryRepository.loadGallery()
-                recompute()
+                galleryRepository.syncGallery(galleryCache)
+                _error.value = null
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _error.value = error.message
-                    ?: "The gallery could not be loaded: ${error::class.java.simpleName}"
+                if (firstLoad) {
+                    _error.value = error.message
+                        ?: "The gallery could not be loaded: ${error::class.java.simpleName}"
+                } else {
+                    Log.w(
+                        "ImgVault",
+                        "gallery background sync failed, keeping ${_loaded.value.size} cached items: ${error.message}",
+                    )
+                }
             } finally {
-                _loading.value = false
+                if (firstLoad) _loading.value = false
             }
         }
     }
