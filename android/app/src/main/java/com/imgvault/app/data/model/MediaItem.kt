@@ -171,35 +171,42 @@ data class MediaItem(
     }
 
     /**
-     * The video to PLAY — a direct file link wins, because a watch page is an
-     * html page and the player cannot read it.
+     * The video hosts the item actually has a PLAYABLE link on, preferred
+     * host first — the same order [displayVideo] plays in. A direct file
+     * link wins over a watch page (a watch page is HTML, the player
+     * cannot read it), and a t.me post page is skipped in both passes:
+     * a private Telegram channel stores its post page as the direct link,
+     * and feeding it to the player mounts an HTML page.
      */
-    fun displayVideo(preferredProvider: String): HostLink? {
+    fun videoSources(preferredProvider: String): List<HostLink> {
         val links = videoHosts
-        if (links.isEmpty()) return null
+        if (links.isEmpty()) return emptyList()
         val preferred = preferredProvider.trim().lowercase()
         val order = listOf(preferred) + links.keys.filter { it != preferred }
+        val playable = mutableListOf<HostLink>()
         for (key in order) {
             val link = links[key] ?: continue
             val direct = link.directUrl
-            // a t.me post page is not playable media (the extension's
-            // video link picker skips it for directUrl) — a private
-            // Telegram channel stores its post page as the direct link,
-            // so skip it here and fall to a host with real bytes instead
-            // of mounting an HTML page in the player.
             if (direct.isNotEmpty() && !isTelegramPostPageUrl(direct)) {
-                return link.copy(url = direct, sourceKey = key)
+                playable += link.copy(url = direct, sourceKey = key)
             }
         }
         for (key in order) {
             val link = links[key] ?: continue
             val url = link.url.ifEmpty { link.displayUrl }
-            // same post-page skip as the direct loop above — a watch
-            // page is not playable media in either position.
-            if (url.isNotEmpty() && !isTelegramPostPageUrl(url)) return link.copy(url = url, sourceKey = key)
+            if (url.isNotEmpty() && !isTelegramPostPageUrl(url)) {
+                playable += link.copy(url = url, sourceKey = key)
+            }
         }
-        return null
+        return playable
     }
+
+    /**
+     * The video to PLAY — a direct file link wins, because a watch page is an
+     * html page and the player cannot read it.
+     */
+    fun displayVideo(preferredProvider: String): HostLink? =
+        videoSources(preferredProvider).firstOrNull()
 
     /** the thumbnail to show in the grid (falls back to the full image) */
     fun thumbnail(preferredProvider: String): String {
@@ -213,6 +220,42 @@ data class MediaItem(
         }
         return displayImage(preferredProvider)?.url.orEmpty()
     }
+
+    /**
+     * The preview image for a link item — the extension's chain
+     * (`nextgen-extension/src/utils/linkPreview.js` `pickLinkPreviewImage`):
+     * linkPreviewImageUrl → previewImageUrl → ogImage → thumbnailUrl.
+     * The favicon is deliberately NOT in the chain: a 16px favicon
+     * stretched over a full card renders as a blurry smear. The last
+     * three come from `extra_metadata` — the extension's `fromNeonMediaRow`
+     * spreads every extra key top-level, so they live there, not in columns.
+     */
+    fun linkPreviewImage(): String =
+        linkPreviewImageUrl.ifEmpty { previewImageUrl }
+            .ifEmpty { ogImage }
+            .ifEmpty { thumbnailUrl }
+
+    /** the extra_metadata mirrors of the preview chain (no columns exist) */
+    val previewImageUrl: String
+        get() = extra["previewImageUrl"].asTextOrEmpty()
+
+    val ogImage: String
+        get() = extra["ogImage"].asTextOrEmpty()
+
+    val thumbnailUrl: String
+        get() = extra["thumbnailUrl"].asTextOrEmpty()
+
+    /**
+     * The self-healing refresh gate (`extra_metadata.linkPreviewRetryAt`,
+     * epoch ms — the extension's `LINK_PREVIEW_RETRY_EXTRA_KEY`): while
+     * it is in the future the item must not be re-scraped.
+     */
+    val linkPreviewRetryAt: Long?
+        get() = extra["linkPreviewRetryAt"].asLongOrNull()
+
+    /** the URL a link item opens — the saved URL first, canonical as fallback */
+    val linkTargetUrl: String
+        get() = linkUrl.ifEmpty { linkUrlCanonical }
 
     /** a vaulted item keeps its plaintext columns blank and carries encrypted metadata */
     val isVaulted: Boolean
@@ -355,6 +398,21 @@ data class HostLink(
     val hasAnything: Boolean
         get() = url.isNotEmpty() || displayUrl.isNotEmpty() || directUrl.isNotEmpty() ||
             deleteUrl.isNotEmpty() || messageId.isNotEmpty() || thumbnailUrl.isNotEmpty()
+}
+
+/**
+ * The display name of a host key — the extension's providerCatalog labels
+ * (`packages/shared/providerCatalog.js`); an unknown key reads as itself,
+ * never as a blank.
+ */
+fun hostLabel(key: String): String = when (key.trim().lowercase()) {
+    "imgbb" -> "ImgBB"
+    "pixvid" -> "Pixvid"
+    "filemoon" -> "Filemoon"
+    "udrop" -> "UDrop"
+    "terabox" -> "TeraBox"
+    "telegram" -> "Telegram"
+    else -> key.trim()
 }
 
 /**

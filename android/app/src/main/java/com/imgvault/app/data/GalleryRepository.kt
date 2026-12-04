@@ -337,6 +337,32 @@ class GalleryRepository(
         )
     }
 
+    /**
+     * Store a freshly re-scraped link preview (self-healing refresh):
+     * the `link_preview_image_url` column takes the new URL and the retry
+     * gate is deleted from `extra_metadata` — removing it from only one
+     * side would resurrect it from the other (the extension's
+     * `withLinkPreviewUrl` lesson, via `extraMetadataDeletes`).
+     */
+    suspend fun saveLinkPreview(id: String, previewUrl: String): Unit = withContext(Dispatchers.IO) {
+        client().query(
+            "update public.media_items set link_preview_image_url = ${'$'}2, " +
+                "extra_metadata = coalesce(extra_metadata, '{}'::jsonb) - '$LINK_PREVIEW_RETRY_KEY', " +
+                "updated_at = now() where id = ${'$'}1",
+            listOf(JsonPrimitive(id), JsonPrimitive(previewUrl)),
+        )
+    }
+
+    /**
+     * Gate a link item's preview refresh: the page had no usable image (or
+     * still serves the dead URL), so `extra_metadata.linkPreviewRetryAt`
+     * suppresses re-scraping until [retryAtMs] (now + 7 days — the
+     * extension's `LINK_PREVIEW_RETRY_EXTRA_KEY`).
+     */
+    suspend fun setLinkPreviewRetryGate(id: String, retryAtMs: Long): Unit = withContext(Dispatchers.IO) {
+        mergeExtra(id, """{"$LINK_PREVIEW_RETRY_KEY":$retryAtMs}""")
+    }
+
     /** collection counts move only through item operations, clamped at zero (web `images/route.js`) */
     private suspend fun adjustCollectionCount(collectionId: String, delta: Int) {
         client().query(
@@ -595,6 +621,9 @@ class GalleryRepository(
         }
 
     companion object {
+        /** extra_metadata key holding the link-preview retry timestamp (extension: LINK_PREVIEW_RETRY_EXTRA_KEY) */
+        const val LINK_PREVIEW_RETRY_KEY = "linkPreviewRetryAt"
+
         /**
          * The gallery insert as pure SQL + params (1.0.50) — the Neon call
          * itself needs a database, but the SHAPE is pinned by unit tests

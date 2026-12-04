@@ -11,6 +11,8 @@ import com.imgvault.app.data.VaultRepository
 import com.imgvault.app.data.cache.GalleryCache
 import com.imgvault.app.data.cache.VideoThumbStore
 import com.imgvault.app.data.collections.CollectionsRepository
+import com.imgvault.app.data.download.ItemDownloader
+import com.imgvault.app.data.link.LinkPreviewRefresher
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.upload.CookieSync
 import com.imgvault.app.data.upload.ImgbbUploader
@@ -139,4 +141,20 @@ object ServiceLocator {
     val videoThumbStore: VideoThumbStore by lazy {
         VideoThumbStore(java.io.File(appContext.filesDir, "thumbs"), http, teraBoxClient)
     }
+
+    /**
+     * Self-healing link previews — the refresh runs at most once per item
+     * per process, so one instance holds the claim set for the whole app.
+     * The Neon writes go through the gallery repository.
+     */
+    val linkPreviewRefresher: LinkPreviewRefresher by lazy {
+        LinkPreviewRefresher(
+            http,
+            onUpdate = { id, url -> galleryRepository.saveLinkPreview(id, url) },
+            onGate = { id, retryAt -> galleryRepository.setLinkPreviewRetryGate(id, retryAt) },
+        )
+    }
+
+    /** download-to-device: the original file into Downloads/ImgVault (MediaStore) */
+    val itemDownloader: ItemDownloader by lazy { ItemDownloader(appContext, http) }
 }

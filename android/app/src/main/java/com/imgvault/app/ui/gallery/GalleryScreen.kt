@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sort
@@ -41,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -398,6 +400,25 @@ private fun PhotoTile(
     var thumbFailed by remember(url, fsId) { mutableStateOf(false) }
     var freshVideo by remember(videoUrl, fsId) { mutableStateOf<String?>(null) }
     var triedFreshVideo by remember(videoUrl, fsId) { mutableStateOf(false) }
+    // a link item shows its preview image (the chain:
+    // linkPreviewImageUrl → previewImageUrl → ogImage → thumbnailUrl),
+    // never a stretched favicon — and a failed preview triggers one
+    // self-healing refresh (7-day gate, session claim).
+    val isLink = item.isLink
+    val linkPreview = if (isLink) item.linkPreviewImage() else ""
+    var linkPreviewFailed by remember(item.id) { mutableStateOf(false) }
+    var linkFaviconFailed by remember(item.id) { mutableStateOf(false) }
+    // a failed preview triggers one self-healing refresh (7-day gate,
+    // session claim) — in an effect, not in the error slot itself
+    LaunchedEffect(linkPreviewFailed) {
+        if (linkPreviewFailed && linkPreview.isNotEmpty()) {
+            runCatching {
+                ServiceLocator.linkPreviewRefresher.refresh(item, linkPreview)
+            }.onFailure {
+                Log.w("ImgVault", "link preview refresh failed for ${item.id}: ${it.message}")
+            }
+        }
+    }
     // a frame fetched once lives on disk (filesDir/thumbs/<id>.jpg) — the
     // tile shows the file, instantly, instead of re-decoding a frame over
     // the network on every gallery entry (1.0.48). The fetch runs once per
@@ -451,7 +472,36 @@ private fun PhotoTile(
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable { onOpen() },
     ) {
-        if (showThumb) {
+        if (isLink) {
+            if (linkPreview.isNotEmpty() && !linkPreviewFailed) {
+                SubcomposeAsyncImage(
+                    model = linkPreview,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = { TileFallback(item.title, isVideo = false, loading = true) },
+                    error = {
+                        Log.w("ImgVault", "link preview failed: $linkPreview")
+                        linkPreviewFailed = true
+                        TileFallback(item.title, isVideo = false)
+                    },
+                )
+            } else {
+                LinkPlaceholder(title = item.title)
+            }
+            if (item.faviconUrl.isNotEmpty() && !linkFaviconFailed) {
+                SubcomposeAsyncImage(
+                    model = item.faviconUrl,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(20.dp),
+                    error = { linkFaviconFailed = true },
+                )
+            }
+            LinkBadge(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
+        } else if (showThumb) {
             SubcomposeAsyncImage(
                 model = thumbModel,
                 contentDescription = item.title,
@@ -495,6 +545,56 @@ private fun PhotoTile(
                     .padding(6.dp),
             )
         }
+    }
+}
+
+/**
+ * A link tile with no preview image: the honest Link icon + the title,
+ * the way the web gallery renders a link with no og image (Link2
+ * placeholder) — never a stretched 16px favicon.
+ */
+@Composable
+private fun LinkPlaceholder(title: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(8.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Link,
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+/** the link mark on a link tile, mirroring the video badge */
+@Composable
+private fun LinkBadge(modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.scrim,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Link,
+            contentDescription = "Link",
+            modifier = Modifier
+                .padding(4.dp)
+                .size(16.dp),
+        )
     }
 }
 

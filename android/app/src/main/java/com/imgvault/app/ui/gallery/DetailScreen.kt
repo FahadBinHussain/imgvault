@@ -3,14 +3,16 @@
 package com.imgvault.app.ui.gallery
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
@@ -25,14 +29,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -61,13 +69,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.data.collections.Collection
+import com.imgvault.app.data.link.LinkPreviewRefreshResult
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.model.hostLabel
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -87,6 +99,17 @@ private sealed interface DetailLoadState {
 
 /** the two host preferences the gallery and the player use */
 private data class HostDefaults(val image: String, val video: String)
+
+/** what the download-to-device button is doing right now */
+private sealed interface DownloadState {
+    data object Idle : DownloadState
+    data class Downloading(val bytesRead: Long, val totalBytes: Long) : DownloadState
+    data class Done(val fileName: String) : DownloadState
+    data class Failed(val message: String) : DownloadState
+}
+
+/** one host's playback failure — the picker names it, the user picks another */
+private data class VideoFailure(val sourceKey: String, val label: String, val message: String)
 
 /**
  * The full-screen item view.
@@ -112,6 +135,27 @@ fun DetailScreen(
     var showAssign by remember { mutableStateOf(false) }
     var assignError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    var downloadState by remember { mutableStateOf<DownloadState>(DownloadState.Idle) }
+
+    // Download-to-device: the original file from the currently-playing /
+    // shown source, into Downloads/ImgVault. One download at a time — a
+    // second tap while one runs is ignored, not queued silently.
+    fun startDownload(item: MediaItem, url: String, sourceKey: String) {
+        if (downloadState is DownloadState.Downloading) return
+        scope.launch {
+            downloadState = DownloadState.Downloading(0L, -1L)
+            try {
+                val name = ServiceLocator.itemDownloader.download(item, url, sourceKey) { read, total ->
+                    downloadState = DownloadState.Downloading(read, total)
+                }
+                downloadState = DownloadState.Done(name)
+            } catch (e: Exception) {
+                downloadState = DownloadState.Failed(
+                    e.message ?: "Download failed for an unknown reason.",
+                )
+            }
+        }
+    }
 
     val state by produceState<DetailLoadState>(DetailLoadState.Loading, itemId, reloadKey) {
         value = try {
@@ -206,23 +250,42 @@ fun DetailScreen(
 
                 is DetailLoadState.Ready -> {
                     val item = current.item
+                    val onDownload: (String, String) -> Unit = { url, key ->
+                        startDownload(item, url, key)
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                     ) {
-                        if (item.isVideo) {
-                            VideoPane(item = item, provider = hosts.video)
-                        } else {
-                            ZoomableImage(item = item, provider = hosts.image)
+                        when {
+                            item.isLink -> LinkPane(
+                                item = item,
+                                onReload = { reloadKey++ },
+                            )
+
+                            item.isVideo -> VideoPane(
+                                item = item,
+                                provider = hosts.video,
+                                onDownload = onDownload,
+                            )
+
+                            else -> ZoomableImage(
+                                item = item,
+                                provider = hosts.image,
+                                onDownload = onDownload,
+                            )
                         }
                     }
-                    ItemInfo(
-                        item = item,
-                        hosts = hosts,
-                        collectionName = collections.find { it.id == item.collectionId }?.name,
-                        onAssign = { showAssign = true },
-                    )
+                    if (!item.isLink) {
+                        DownloadStatusRow(state = downloadState)
+                        ItemInfo(
+                            item = item,
+                            hosts = hosts,
+                            collectionName = collections.find { it.id == item.collectionId }?.name,
+                            onAssign = { showAssign = true },
+                        )
+                    }
                 }
             }
         }
@@ -429,88 +492,200 @@ private fun CollectionOption(
 private fun ZoomableImage(
     item: MediaItem,
     provider: String,
+    onDownload: (url: String, sourceKey: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
 
-    val url = item.displayImage(provider)?.url.orEmpty()
-    if (url.isEmpty()) {
-        DetailMessage(
-            title = "This image has no image host link",
-            body = "No image host link exists for this item — neither ImgBB nor Pixvid has it. " +
-                "Open it from the extension.",
-            modifier = modifier,
-        )
-    } else {
-        Box(modifier = modifier.fillMaxSize()) {
-            AsyncImage(
-                model = url,
-                contentDescription = item.title,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(item.id) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val next = (scale * zoom).coerceIn(1f, MAX_SCALE)
-                            scale = next
-                            offset = if (next > 1f) offset + pan else Offset.Zero
-                        }
-                    }
-                    .pointerInput(item.id) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.05f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = DOUBLE_TAP_SCALE
-                                    offset = Offset.Zero
-                                }
-                            },
-                        )
-                    }
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
-                    },
-            )
-
-            if (scale > ZOOM_BADGE_THRESHOLD) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    // the host that actually holds the file — the preferred host first,
+    // then any other host with a link (MediaItem.displayImage). When the
+    // picture comes from another host the label says so, like the web
+    // image modal ("Showing from X — Y has no link for this image").
+    val link = item.displayImage(provider)
+    val url = link?.url.orEmpty()
+    val preferredKey = provider.trim().lowercase()
+    val isFallback = link != null && link.sourceKey != preferredKey
+    Column(modifier = modifier.fillMaxSize()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (url.isEmpty()) {
+                DetailMessage(
+                    title = "This image has no image host link",
+                    body = "No image host link exists for this item — neither ImgBB nor Pixvid has it. " +
+                        "Open it from the extension.",
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                AsyncImage(
+                    model = url,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp),
-                ) {
-                    TextButton(onClick = { scale = 1f; offset = Offset.Zero }) {
-                        Text("${formatScale(scale)}x")
+                        .fillMaxSize()
+                        .pointerInput(item.id) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val next = (scale * zoom).coerceIn(1f, MAX_SCALE)
+                                scale = next
+                                offset = if (next > 1f) offset + pan else Offset.Zero
+                            }
+                        }
+                        .pointerInput(item.id) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = DOUBLE_TAP_SCALE
+                                        offset = Offset.Zero
+                                    }
+                                },
+                            )
+                        }
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                )
+
+                if (scale > ZOOM_BADGE_THRESHOLD) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp),
+                    ) {
+                        TextButton(onClick = { scale = 1f; offset = Offset.Zero }) {
+                            Text("${formatScale(scale)}x")
+                        }
                     }
                 }
             }
         }
+        if (isFallback && link != null) {
+            Text(
+                text = "Showing from ${hostLabel(link.sourceKey)} — ${hostLabel(preferredKey)} has no link for this image",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        if (link != null && url.isNotEmpty()) {
+            DownloadButtonRow(
+                onDownload = { onDownload(url, link.sourceKey) },
+            )
+        }
     }
 }
 
+/** the Download button under the media pane — the original file, not a thumb */
+@Composable
+private fun DownloadButtonRow(onDownload: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(onClick = onDownload) {
+            Icon(Icons.Filled.Download, contentDescription = null)
+            Text("Download", modifier = Modifier.padding(start = 4.dp))
+        }
+    }
+}
+
+/** download progress / success / loud failure, under the Download button */
+@Composable
+private fun DownloadStatusRow(state: DownloadState) {
+    when (state) {
+        DownloadState.Idle -> Unit
+        is DownloadState.Downloading -> Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val progress = if (state.totalBytes > 0) {
+                state.bytesRead.toFloat() / state.totalBytes.toFloat()
+            } else {
+                null
+            }
+            if (progress != null) {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = "Downloading… ${formatBytes(state.bytesRead)} of ${formatBytes(state.totalBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = "Downloading… ${formatBytes(state.bytesRead)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        is DownloadState.Done -> Text(
+            text = "Saved to Downloads/ImgVault/${state.fileName}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        is DownloadState.Failed -> Text(
+            text = "Download failed: ${state.message}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
+    return String.format(Locale.US, "%.1f GB", mb / 1024.0)
+}
+
+/**
+ * The video player with a per-host source picker — the web video modal's
+ * behaviour (`GalleryPage.jsx` `renderModalSourcePicker` /
+ * `renderModalSourceSwitcher`): the preferred host plays first; on failure
+ * a loud picker lists every host that holds the file; while playing, a
+ * "Playing from X" row offers the other hosts as one-click switches.
+ * The Download button saves the file that is actually playing.
+ */
 @Composable
 private fun VideoPane(
     item: MediaItem,
     provider: String,
+    onDownload: (url: String, sourceKey: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val link = item.displayVideo(provider)
-    val storedUrl = link?.url.orEmpty()
-    val context = LocalContext.current
-    // A stored TeraBox dlink expires in 8h, so mint a fresh one on open.
-    // Without this the player (or the WebView) gets error 31360
-    // "expire time out error" from the stale link.
+    // every host with a playable link, preferred host first
+    val sources = remember(item, provider) { item.videoSources(provider) }
+    var sourceOverride by remember(item.id) { mutableStateOf<String?>(null) }
+    var failed by remember(item.id) { mutableStateOf<VideoFailure?>(null) }
+    // a retry of the same source must re-run the player even though the
+    // URL is unchanged — the picker increments this on every pick
+    var retryKey by remember(item.id) { mutableIntStateOf(0) }
+
+    val current = sourceOverride?.let { key -> sources.find { it.sourceKey == key } }
+        ?: sources.firstOrNull()
+    val failure = failed
+
+    // A stored TeraBox dlink expires in 8h, so mint a fresh one when the
+    // playing host is TeraBox — the player AND the Download button share
+    // this URL, so a download never fetches the stale link the player
+    // just refused (error 31360 "expire time out error").
     val fsId = item.teraboxFsId
-    val freshDlink by produceState<String?>(initialValue = null, fsId, item.title) {
-        value = if (fsId.isNotEmpty()) {
+    val freshDlink by produceState<String?>(initialValue = null, fsId, item.title, current?.sourceKey) {
+        value = if (current?.sourceKey == "terabox" && fsId.isNotEmpty()) {
             runCatching {
                 ServiceLocator.teraBoxClient.resolveDlink(fsId, item.title)
             }.getOrNull()
@@ -518,7 +693,142 @@ private fun VideoPane(
             null
         }
     }
-    val url = freshDlink ?: storedUrl
+    val effectiveUrl = freshDlink ?: current?.url.orEmpty()
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                sources.isEmpty() -> DetailMessage(
+                    title = "This video has no video host link",
+                    body = "No video host link exists for this item — Filemoon, UDrop, TeraBox and Telegram all " +
+                        "have nothing for it. Open it from the extension.",
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                failure != null -> SourcePicker(
+                    item = item,
+                    sources = sources,
+                    failure = failure,
+                    onPick = { key ->
+                        failed = null
+                        sourceOverride = key
+                        retryKey++
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                current != null -> VideoPlayer(
+                    item = item,
+                    url = effectiveUrl,
+                    retryKey = retryKey,
+                    onFailed = { message ->
+                        failed = VideoFailure(current.sourceKey, hostLabel(current.sourceKey), message)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        if (current != null) {
+            SourceSwitcherRow(
+                sources = sources,
+                current = current,
+                onSwitch = { key ->
+                    failed = null
+                    sourceOverride = key
+                    retryKey++
+                },
+            )
+            DownloadButtonRow(onDownload = { onDownload(effectiveUrl, current.sourceKey) })
+        }
+    }
+}
+
+/** the loud picker: names the host that failed, lists every playable host */
+@Composable
+private fun SourcePicker(
+    item: MediaItem,
+    sources: List<com.imgvault.app.data.model.HostLink>,
+    failure: VideoFailure,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // the failed host's watch page, for "Open on X" — the raw host link,
+    // not the playable URL (which may be a direct file link).
+    val failedWatch = item.videoHosts[failure.sourceKey]
+        ?.let { it.url.ifEmpty { it.displayUrl } }.orEmpty()
+    Column(
+        modifier = modifier.padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(text = "${failure.label} failed to load this video", style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = if (failure.message.isNotBlank()) failure.message
+            else "The file may be gone from that host. Pick another source to play from.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 8.dp),
+        ) {
+            sources.forEach { source ->
+                Button(
+                    onClick = { onPick(source.sourceKey) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Play from ${hostLabel(source.sourceKey)}")
+                }
+            }
+        }
+        if (failedWatch.isNotEmpty()) {
+            val context = LocalContext.current
+            TextButton(onClick = { openExternalUrl(context, failedWatch) }) {
+                Text("Open on ${failure.label}")
+            }
+        }
+    }
+}
+
+/** "Playing from X" + one-click switches to the other playable hosts */
+@Composable
+private fun SourceSwitcherRow(
+    sources: List<com.imgvault.app.data.model.HostLink>,
+    current: com.imgvault.app.data.model.HostLink,
+    onSwitch: (String) -> Unit,
+) {
+    val others = sources.filter { it.sourceKey != current.sourceKey }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Playing from ${hostLabel(current.sourceKey)}",
+            style = MaterialTheme.typography.labelMedium,
+        )
+        others.forEach { source ->
+            TextButton(onClick = { onSwitch(source.sourceKey) }) {
+                Text(hostLabel(source.sourceKey))
+            }
+        }
+    }
+}
+
+/** the player for one host: a direct file link in ExoPlayer, a watch page in a WebView */
+@Composable
+private fun VideoPlayer(
+    item: MediaItem,
+    url: String,
+    retryKey: Int,
+    onFailed: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
     when {
         url.isEmpty() -> DetailMessage(
             title = "This video has no video host link",
@@ -537,7 +847,19 @@ private fun VideoPane(
                 onDispose { exoPlayer.release() }
             }
 
-            LaunchedEffect(url) {
+            // the listener is re-registered when the playing source
+            // changes, so the failure names the host that actually failed
+            DisposableEffect(exoPlayer, url) {
+                val listener = object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        onFailed(error.message ?: "playback failed: ${error::class.java.simpleName}")
+                    }
+                }
+                exoPlayer.addListener(listener)
+                onDispose { exoPlayer.removeListener(listener) }
+            }
+
+            LaunchedEffect(url, retryKey) {
                 exoPlayer.setMediaItem(Media3Item.fromUri(url))
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
@@ -558,7 +880,11 @@ private fun VideoPane(
         // a host that serves a PAGE plays in an in-app WebView instead of
         // the external browser: the page IS the player, and the WebView
         // carries the TeraBox session cookie so it loads logged-in.
-        else -> WebVideoPane(url = url, modifier = modifier)
+        else -> WebVideoPane(
+            url = url,
+            onFailed = onFailed,
+            modifier = modifier,
+        )
     }
 }
 
@@ -572,6 +898,7 @@ private fun VideoPane(
 @Composable
 private fun WebVideoPane(
     url: String,
+    onFailed: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -591,6 +918,30 @@ private fun WebVideoPane(
                         request: WebResourceRequest?,
                     ): Boolean {
                         return false
+                    }
+
+                    // a watch page that fails to load is a playback failure
+                    // like any other — the picker names the host and offers
+                    // the rest. Subresource failures (ads, trackers) are
+                    // not the page failing, so only the main frame counts.
+                    override fun onReceivedError(
+                        view: WebView,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            onFailed("the watch page failed to load (${error?.description ?: "unknown error"})")
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?,
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            onFailed("the watch page answered HTTP ${errorResponse?.statusCode ?: "?"}")
+                        }
                     }
                 }
                 // Seed the stored TeraBox session cookie so the watch page
@@ -650,6 +1001,149 @@ private fun isTeraBoxDlink(url: String): Boolean {
 private val MEDIA_FILE_ENDINGS = listOf(
     ".mp4", ".webm", ".m3u8", ".mov", ".m4v", ".mkv", ".mp3", ".m4a", ".ogv",
 )
+
+/**
+ * A link item in the detail view: title + favicon + the preview image
+ * from the chain (linkPreviewImageUrl → previewImageUrl → ogImage →
+ * thumbnailUrl — the favicon is never the preview image), the URL, and
+ * an "Open link" button. A preview that fails to load triggers ONE
+ * self-healing refresh (7-day gate, session claim — see
+ * LinkPreviewRefresher); a healed preview reloads the item.
+ */
+@Composable
+private fun LinkPane(
+    item: MediaItem,
+    onReload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val targetUrl = item.linkTargetUrl
+    val previewUrl = item.linkPreviewImage()
+    var previewFailed by remember(item.id) { mutableStateOf(false) }
+    var faviconFailed by remember(item.id) { mutableStateOf(false) }
+    var refreshNote by remember(item.id) { mutableStateOf<String?>(null) }
+    var openError by remember(item.id) { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (item.faviconUrl.isNotEmpty() && !faviconFailed) {
+                AsyncImage(
+                    model = item.faviconUrl,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    onError = { faviconFailed = true },
+                )
+            } else {
+                Icon(Icons.Filled.Link, contentDescription = null)
+            }
+            Text(
+                text = item.title.ifBlank { targetUrl.ifBlank { "Link" } },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        if (targetUrl.isNotEmpty()) {
+            Text(
+                text = targetUrl,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (previewUrl.isNotEmpty() && !previewFailed) {
+            AsyncImage(
+                model = previewUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                onError = {
+                    previewFailed = true
+                    scope.launch {
+                        runCatching {
+                            ServiceLocator.linkPreviewRefresher.refresh(item, previewUrl)
+                        }.onSuccess { result ->
+                            when (result) {
+                                is LinkPreviewRefreshResult.Updated -> onReload()
+                                is LinkPreviewRefreshResult.Gated ->
+                                    refreshNote = "No new preview image found — retry paused for 7 days."
+                                else -> Unit
+                            }
+                        }.onFailure { error ->
+                            // a fetch failure is not a no-image verdict:
+                            // nothing was written, no gate was set, so the
+                            // item can re-scrape next time — say so once
+                            refreshNote = "Preview refresh failed: ${error.message}"
+                        }
+                    }
+                },
+            )
+        } else if (previewUrl.isEmpty()) {
+            // the 2.19.37 placeholder: a link with no real preview image
+            // shows the honest Link icon, never a stretched favicon
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .padding(vertical = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Link,
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        refreshNote?.let { note ->
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (item.description.isNotBlank()) {
+            Text(
+                text = item.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (targetUrl.isEmpty()) {
+            Text(
+                text = "This link item has no URL stored — there is nothing to open.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else {
+            Button(onClick = {
+                openError = null
+                if (!openExternalUrl(context, targetUrl)) {
+                    openError = "That link could not be opened: $targetUrl"
+                }
+            }) {
+                Text("Open link")
+            }
+            openError?.let { error ->
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun ItemInfo(

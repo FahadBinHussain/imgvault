@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -24,6 +25,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.upload.QueuedUpload
 import com.imgvault.app.data.upload.LinkAlreadySavedException
 import com.imgvault.app.data.upload.LinkMediaExtractor
@@ -37,6 +39,7 @@ import com.imgvault.app.ui.collections.CollectionsScreen
 import com.imgvault.app.ui.facebook.FacebookLoginScreen
 import com.imgvault.app.ui.gallery.DetailScreen
 import com.imgvault.app.ui.gallery.GalleryScreen
+import com.imgvault.app.ui.gallery.openExternalUrl
 import com.imgvault.app.ui.settings.SettingsScreen
 import com.imgvault.app.ui.terabox.TeraBoxLoginScreen
 import com.imgvault.app.ui.theme.ImgVaultTheme
@@ -250,6 +253,21 @@ fun AppRoot(
     onUpdateConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
+    val context = LocalContext.current
+
+    // a link tile opens its URL in the browser, like the web gallery —
+    // everything else opens the detail screen. When the URL cannot be
+    // opened (no browser, odd scheme) the detail screen still shows the
+    // link and says so loudly instead of doing nothing.
+    val openItem: (MediaItem) -> Unit = { item ->
+        if (item.isLink && item.linkTargetUrl.isNotEmpty()) {
+            if (!openExternalUrl(context, item.linkTargetUrl)) {
+                navController.navigate(Routes.detail(item.id))
+            }
+        } else {
+            navController.navigate(Routes.detail(item.id))
+        }
+    }
 
     LaunchedEffect(pendingShare) {
         if (pendingShare) {
@@ -274,7 +292,7 @@ fun AppRoot(
                 onOpenQueue = { navController.navigate(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
-                onOpenItem = { item -> navController.navigate(Routes.detail(item.id)) },
+                onOpenItem = openItem,
             )
         }
         composable(Routes.COLLECTIONS) {
@@ -301,7 +319,7 @@ fun AppRoot(
                 onOpenQueue = { navController.navigate(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
-                onOpenItem = { item -> navController.navigate(Routes.detail(item.id)) },
+                onOpenItem = openItem,
                 collectionId = entry.arguments?.getString("collectionId"),
                 collectionName = entry.arguments?.getString("collectionName"),
             )

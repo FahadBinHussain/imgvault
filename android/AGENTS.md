@@ -1380,3 +1380,99 @@ writes the same row); if the row does not exist yet, the first Android
 sync pushes and creates it. A phone that never synced before and an
 extension with different keys will hit the first-sync conflict screen
 once — that is the design, not a bug.
+
+## unreleased — detail-view source picker, download-to-device, link items
+
+**Problem:** the detail view played exactly one host (Settings default) and
+stranded the item on failure ("Open it from the extension"); there was no
+Download button at all; and `kind='link'` rows were dead — the model carried
+`link_url` / `canonical` / `favicon` but gallery/detail never rendered or
+opened them, with no og fetch and no refresh.
+
+**Fix 1 — per-host source picker (`ui/gallery/DetailScreen.kt`):**
+`MediaItem.videoSources(preferred)` lists every host with a playable link,
+preferred first — the same direct-first, watch-second order `displayVideo`
+already played in (a t.me post page is skipped in both passes, exactly as
+before); `displayVideo` is now `videoSources(...).firstOrNull()`, same
+behaviour. `VideoPane` plays the preferred host first; an ExoPlayer error
+(`Player.Listener.onPlayerError`, re-registered per source so the failure
+names the host that actually failed) or a WebView main-frame error
+(`onReceivedError` / `onReceivedHttpError`, subresource failures ignored)
+shows a loud picker — "{Label} failed to load this video" + "Play from X"
+buttons for every playable host + "Open on {Label}" for the failed host's
+watch page. While playing, a "Playing from X" row offers the other hosts as
+one-click switches. A retry of the same source re-runs the player via a
+`retryKey` (the URL alone is unchanged). The fresh TeraBox dlink is now
+minted only when the playing host IS TeraBox, and the player AND the
+Download button share that URL — a download never fetches the stale link
+the player just refused. Images keep the playable-first fallback
+(`displayImage`) and now say so: "Showing from X — Y has no link for this
+image" (the web image modal's label).
+
+**Fix 2 — download-to-device (`data/download/`, `DetailScreen.kt`):**
+a Download button under the media pane saves the ORIGINAL file from the
+currently-playing/shown source — never a resized/thumb variant, never a
+silent cross-host fallback. The app's existing storage model is plain file
+writes through temp + rename (VideoThumbStore, UploadQueue); the
+user-visible equivalent is MediaStore Downloads (`ItemDownloader`): the row
+is created IS_PENDING (the temp file), bytes stream in with progress, the
+pending flag clears only when the whole file landed — into
+`Downloads/ImgVault/<sanitized title>.<ext>`. DownloadManager was NOT
+used: it saves first and validates never, so an HTML watch page would land
+as a file before anything could refuse it. Validation is the extension's
+(`downloads.js` / `downloadTargets.js`, ported in `ItemDownload.kt`):
+an HTML content-type throws before a byte is written, an empty response
+throws after the stream and the pending row is deleted. Filename is the
+extension's `getDownloadFileName` (title sanitised, extension from URL
+path → content-type → kind default; a title already carrying an extension
+keeps it). Progress shows bytes/total (indeterminate when no
+Content-Length); failure is loud with the reason. Android 10+ only
+(MediaStore Downloads needs API 29) — older phones fail loudly naming the
+API level instead of silently doing nothing. Link items have no Download
+button: they have no file (the extension throws the same way).
+
+**Fix 3 — link items (`ui/gallery/`, `data/link/`, `MainActivity.kt`):**
+link tiles render in the grid (`PhotoTile` link branch): preview image from
+the chain, favicon overlay, link badge; no preview → the honest Link icon +
+title (the web's Link2 placeholder), never a stretched favicon. Tapping a
+link tile opens the URL in the browser (plain ACTION_VIEW intent — the app
+has no Custom Tabs dependency; `ui/gallery/ExternalLinks.kt`
+`openExternalUrl`, http/https only, false when unopenable) — when it cannot
+be opened the detail screen opens instead and says so. The detail
+`LinkPane` shows title + favicon + preview + URL + description + "Open
+link". The preview chain is the extension's `pickLinkPreviewImage`
+(`linkPreviewImageUrl → previewImageUrl → ogImage → thumbnailUrl`,
+favicon excluded) — the last three come from `extra_metadata` (the
+extension's `fromNeonMediaRow` spreads every extra key top-level, so no
+columns exist; new `MediaItem` vals `previewImageUrl` / `ogImage` /
+`thumbnailUrl` / `linkPreviewRetryAt` / `linkTargetUrl`). Self-healing
+refresh is a port of `linkPreviewRefresh.js` (2.19.38) + the save-time
+extractor (`extractMetaImageFromHtml` — same patterns, never a second
+parser): failure-triggered only, one refresh per item per session (claim
+set in `LinkPreviewRefresher`, one instance in `ServiceLocator`), 7-day
+no-image gate (`extra_metadata.linkPreviewRetryAt`), a fresh URL equal to
+the failed/stored one is gated instead of re-stored, a page FETCH failure
+writes nothing and sets no gate. Writes go through
+`GalleryRepository.saveLinkPreview` (column + gate deletion in one
+statement — removing the gate from only one side would resurrect it) and
+`setLinkPreviewRetryGate` (JSONB `||` merge, same as `mergeExtra`).
+
+**Tests:** `MediaItemSourcesTest` (12 — playable-source ordering,
+direct-beats-watch, t.me post-page skip, chain order + favicon exclusion,
+link target, host labels), `ItemDownloadTest` (17 — HTML/empty rejection,
+URL resolution incl. post-page skip, filename port cases),
+`LinkPreviewTest` (16 — 7-day gate incl. boundary, refresh plan cases,
+extractor pattern order + relative URLs + img fallback),
+`LinkPreviewRefresherTest` (7 — fresh URL stored, no-image gate, dead-URL
+gate, fetch failure writes nothing, session claim, gated item never
+fetched, no-URL item throws). The refresher takes its Neon writes as
+callbacks so it runs against `FakeHttp` with no database; `ItemDownloader`
+has no unit test — MediaStore needs a real device, the phone covers it.
+
+**Not verified here:** no JDK/Gradle on this VM, so no local test run —
+CI (`:app:testDebugUnitTest`) is the verifier at merge. Not phone-tested:
+picker on a real failed host, switcher + download of a TeraBox video
+(fresh dlink path), download of a Filemoon watch-page video (must fail
+loudly with the HTML message), link tile tap opening the browser, a healed
+preview appearing after a refresh, and the 7-day gate suppressing a second
+refresh are all still owed on the phone.
