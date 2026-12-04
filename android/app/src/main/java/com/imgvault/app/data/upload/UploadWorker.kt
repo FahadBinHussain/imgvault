@@ -62,6 +62,15 @@ class UploadWorker(
             if (file == null || !file.exists() || file.length() <= 0) {
                 throw ImgVaultException("The queued file is missing — it may have been cleared. Re-share it.")
             }
+            // Per-host caps, BEFORE any byte is sent (the extension's
+            // partitionHostsByUploadLimit): a host that cannot take this
+            // file — over its cap, or the wrong kind — fails HERE with
+            // the reason named, instead of the upload dying at the end
+            // after the bytes went out. A host with no published cap
+            // passes through and its own server rejection surfaces.
+            if (!item.uploadToVault) {
+                checkHostUploadLimit(item.destination, file.length(), item.fileName, item.mimeType)
+            }
             // Duplicate check — the extension's rule, same thresholds: block
             // the upload when the file (or a visually identical image) is
             // already in the gallery or trash, unless the user tapped
@@ -225,6 +234,15 @@ class UploadWorker(
         )
     }
 
+    /**
+     * Telegram: mp4 goes out as sendVideo with the public CDN hotlink
+     * nested under `extra_metadata.videoHosts.telegram` (the
+     * extension's shape — a top-level-only URL is invisible to the
+     * grid); everything else goes as sendDocument under the 20 MB
+     * getFile gate (enforced in the uploader + the pre-flight check
+     * above). The method is picked from the file itself, never a
+     * silent fallback.
+     */
     private suspend fun uploadToTelegram(
         queue: UploadQueue,
         item: QueuedUpload,
@@ -237,11 +255,12 @@ class UploadWorker(
             ?: throw ImgVaultException("No Telegram bot token is configured — add it in Settings.")
         val channel = settings.telegramChannel
             ?: throw ImgVaultException("No Telegram channel is configured — add it in Settings.")
-        val result = TelegramUploader(ServiceLocator.http).uploadDocument(
+        val result = TelegramUploader(ServiceLocator.http).upload(
             token = token,
             channelId = channel,
             file = file,
             fileName = item.fileName,
+            mimeType = item.mimeType,
             caption = title,
         ) { uploaded, total ->
             val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
@@ -256,6 +275,9 @@ class UploadWorker(
             isVideo = item.mimeType.startsWith("video/"),
             telegramFileId = result.fileId,
             telegramMessageId = result.messageId,
+            telegramDirectUrl = result.directUrl,
+            telegramWatchUrl = result.watchUrl,
+            telegramThumbUrl = result.thumbUrl,
             sha256 = metadata.sha256,
             pHash = metadata.pHash,
             aHash = metadata.aHash,

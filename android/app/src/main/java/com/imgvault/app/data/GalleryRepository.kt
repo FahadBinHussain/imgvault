@@ -289,6 +289,12 @@ class GalleryRepository(
         thumbUrl: String = "",
         telegramFileId: String = "",
         telegramMessageId: Long = 0L,
+        /** sendVideo only: the public CDN hotlink scraped off the channel page. */
+        telegramDirectUrl: String = "",
+        /** the public post page (t.me/<channel>/<messageId>). */
+        telegramWatchUrl: String = "",
+        /** sendVideo only: the poster frame from the channel page. */
+        telegramThumbUrl: String = "",
         imgbbUrl: String = "",
         imgbbDeleteUrl: String = "",
         imgbbThumbUrl: String = "",
@@ -329,6 +335,26 @@ class GalleryRepository(
             if (thumbUrl.isNotEmpty()) append(",\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"")
             if (telegramFileId.isNotEmpty()) append(",\"telegramFileId\":\"$telegramFileId\"")
             if (telegramMessageId != 0L) append(",\"telegramMessageId\":$telegramMessageId")
+            // Telegram sendVideo (mp4): the hotlink nests under
+            // extra_metadata.videoHosts.telegram — the extension's
+            // buildVideoProviderLinkFromResult shape (watchUrl,
+            // directUrl, fileId, messageId, thumbnailUrl) — because the
+            // grid reads videoHosts for the player, and a top-level-only
+            // URL is invisible to it. A private channel stores its post
+            // page as the direct link (no public CDN url exists); the
+            // player skips t.me post pages (MediaItem.displayVideo),
+            // exactly like the extension's video link picker.
+            if (isVideo && telegramDirectUrl.isNotEmpty()) {
+                if (telegramWatchUrl.isNotEmpty()) append(",\"telegramWatchUrl\":\"${telegramWatchUrl.replace("\"", "")}\"")
+                append(",\"telegramDirectUrl\":\"${telegramDirectUrl.replace("\"", "")}\"")
+                val hostJson = "{\"url\":\"${telegramWatchUrl.replace("\"", "")}\"," +
+                    "\"watchUrl\":\"${telegramWatchUrl.replace("\"", "")}\"," +
+                    "\"directUrl\":\"${telegramDirectUrl.replace("\"", "")}\"," +
+                    "\"fileId\":\"$telegramFileId\"," +
+                    "\"messageId\":\"$telegramMessageId\"," +
+                    "\"thumbnailUrl\":\"${telegramThumbUrl.replace("\"", "")}\"}"
+                append(",\"videoHosts\":{\"telegram\":$hostJson}")
+            }
             // ImgBB (1.0.46): same nesting as TeraBox — the grid only
             // reads imageHosts / videoHosts for the picture, so a
             // top-level imgbbUrl alone is invisible to it.

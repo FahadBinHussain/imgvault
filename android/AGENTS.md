@@ -1092,3 +1092,96 @@ CI (`:app:testDebugUnitTest`) is the verifier at merge. Not
 phone-tested: the gallery dropdown, chips, and collection open/banner
 against the live feed.
 
+## Telegram sendVideo (mp4 hotlink) + the 20 MB getFile gate + per-host caps
+
+**Problem:** Android sent EVERYTHING to Telegram as `sendDocument` under
+a flat 50 MB cap — an mp4 never got the extension's public CDN hotlink,
+and a 25 MB document uploaded fine and then could never be read back
+(Bot API `getFile` stops at 20 MB). There was also no pre-flight cap
+check anywhere: a host that could not take the file was only discovered
+after the bytes went out.
+
+**Fix — a port, not a re-derivation** (`packages/shared/telegramLimits.js`
++ `packages/shared/hostUploadLimits.js` + the catalog's
+`videoMaxBytes` / `videoMp4MaxBytes`, which stay the source of truth):
+
+* `data/upload/TelegramLimits.kt` (new, pure): `telegramUploadField` /
+  `telegramUploadMethod` — mp4 (extension, or `video/mp4` mime) is
+  `video`, everything else `document` (images always documents);
+  `assertTelegramUploadSize` — sendVideo 50 MB, sendDocument 20 MB
+  getFile gate, exactly at the cap passes; `formatBytesForError`
+  (identical to the JS, `Locale.US` so a comma-decimal locale never
+  prints "20,0 MB"); `describeHostUploadLimit` /
+  `partitionHostsByUploadLimit` / `checkHostUploadLimit` — Telegram
+  20 MB docs / 50 MB mp4, ImgBB 32 MB (the cap its own uploader
+  already enforces); TeraBox, Pixvid, Filemoon, uDrop publish NO cap,
+  so they are uncapped and their server rejection surfaces loudly —
+  no invented numbers. Filemoon's published `videoOnly` is the one
+  kind rule: a non-video file is refused up front naming the kind.
+* `data/upload/TelegramUploader.kt`: new `upload()` dispatcher (mp4 →
+  `uploadVideo`, else `uploadDocument`); `uploadVideo` posts the
+  `video` field with `supports_streaming` + `disable_notification`,
+  then scrapes `https://t.me/s/<channel>/<messageId>` (up to 4
+  attempts, `data-post="<channel>/<id>"` marker,
+  `https://cdn*.telesco.pe/…` urls — first `.mp4` is the hotlink,
+  first non-mp4 the poster). No CDN url on a public channel → the
+  just-posted message is deleted again and the upload FAILS, never a
+  half-resolved link. A private (numeric) channel has no public page:
+  the scrape is skipped and the post page (`t.me/c/<bare-id>/<id>`)
+  is stored as the direct link. `uploadDocument` now enforces the
+  20 MB getFile gate (the old flat 50 MB check is gone) and carries
+  the extension's webp-as-sticker `file_id` fallback.
+* `data/GalleryRepository.kt`: `insertUploadedItem` takes
+  `telegramDirectUrl` / `telegramWatchUrl` / `telegramThumbUrl` and
+  nests them under `extra_metadata.videoHosts.telegram`
+  (`watchUrl`, `directUrl`, `fileId`, `messageId`, `thumbnailUrl` —
+  the extension's `buildVideoProviderLinkFromResult` shape) for
+  videos, because the grid reads `videoHosts` for the player and a
+  top-level-only URL is invisible to it. Documents are unchanged
+  (file_id + messageId only).
+* `data/model/MediaItem.kt`: `displayVideo` skips t.me post pages in
+  BOTH loops (direct + fallback), exactly like the extension's video
+  link picker — a private-channel video with no other host returns
+  null instead of mounting an HTML page in the player.
+* `data/upload/UploadWorker.kt`: the partition runs BEFORE any byte
+  is sent (after the file-exists check, before the duplicate check) —
+  a host that cannot take the file fails HERE with the reason named.
+  Vault uploads skip it (their legs are gated separately in
+  `VaultUploadRunner`, 20 MB blob cap). `uploadToTelegram` uses the
+  new `upload()` dispatcher and passes the hotlink through to the
+  insert.
+* `ui/upload/UploadDestinations.kt` + `QueueScreen.kt`: the modal
+  takes the file's size/name/mime and disables over-cap hosts with
+  the cap named (same pattern as a missing key); a missing key still
+  wins over the cap reason. The new params default to "unknown", so
+  the old call shape still compiles.
+
+**Deliberate deviation:** a poster-only scrape (CDN poster found, no
+mp4) deletes the posted message too — the extension throws there
+WITHOUT deleting, leaving an orphan post. Android deletes it so a
+retry stays clean.
+
+**Tests:** `HostUploadLimitsTest` (21 cases) — method selection
+(mp4 / mime / mov-webm-mkv / images-always-documents), both gate
+boundaries (20 MB doc, 50 MB mp4, exactly-at passes), partition
+splits + named reasons, uncapped hosts pass a 900 MB file through,
+Filemoon kind rejection, byte formatting, post-page + numeric-channel
+helpers. `TelegramUploaderTest` (+12) — dispatch, the `video` field +
+`supports_streaming` multipart shape, CDN hotlink + post page +
+poster stored, private channel stores the post page and never
+scrapes, no-CDN deletes the message and fails, the 20 MB gate fires
+before any HTTP call, the pure post-page parse. `UploadDestinationsTest`
+(+5) — modal disables Telegram over 20 MB non-mp4 / ImgBB over
+32 MB with the cap named, 25 MB mp4 keeps Telegram, uncapped hosts
+stay enabled at 900 MB, missing key wins. `MediaItemTelegramTest`
+(4 cases) — CDN hotlink plays, post page does not play, post page
+falls through to TeraBox, message id carried for delete.
+
+**Not verified here:** no JDK/Gradle on this VM, so no local test run
+— CI (`:app:testDebugUnitTest`) is the verifier at merge. No live
+Telegram upload was attempted — the bot token is NOT set in the app,
+and this branch only builds the paths. Not phone-tested: an mp4 share
+→ Telegram → gallery row plays from the CDN hotlink; a 25 MB .mov
+share → FAILED with the getFile reason before uploading; the modal
+disabling live.
+

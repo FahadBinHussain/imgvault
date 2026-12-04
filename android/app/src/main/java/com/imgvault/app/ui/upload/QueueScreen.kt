@@ -441,6 +441,9 @@ private fun UploadModal(
                         hasFilemoonKey = filemoonAvailable,
                         hasUdropKeys = udropAvailable,
                         hasTelegramToken = telegramAvailable,
+                        fileSizeBytes = item.sizeBytes,
+                        fileName = item.fileName,
+                        mimeType = item.mimeType,
                     )
                     for (option in options) {
                         DestinationRow(

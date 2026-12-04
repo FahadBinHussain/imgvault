@@ -5,6 +5,7 @@ import com.imgvault.app.core.neon.asJsonListOrEmpty
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asLongOrNull
 import com.imgvault.app.core.neon.asTextOrEmpty
+import com.imgvault.app.data.upload.isTelegramPostPageUrl
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -165,12 +166,21 @@ data class MediaItem(
         for (key in order) {
             val link = links[key] ?: continue
             val direct = link.directUrl
-            if (direct.isNotEmpty()) return link.copy(url = direct, sourceKey = key)
+            // a t.me post page is not playable media (the extension's
+            // video link picker skips it for directUrl) — a private
+            // Telegram channel stores its post page as the direct link,
+            // so skip it here and fall to a host with real bytes instead
+            // of mounting an HTML page in the player.
+            if (direct.isNotEmpty() && !isTelegramPostPageUrl(direct)) {
+                return link.copy(url = direct, sourceKey = key)
+            }
         }
         for (key in order) {
             val link = links[key] ?: continue
             val url = link.url.ifEmpty { link.displayUrl }
-            if (url.isNotEmpty()) return link.copy(url = url, sourceKey = key)
+            // same post-page skip as the direct loop above — a watch
+            // page is not playable media in either position.
+            if (url.isNotEmpty() && !isTelegramPostPageUrl(url)) return link.copy(url = url, sourceKey = key)
         }
         return null
     }
