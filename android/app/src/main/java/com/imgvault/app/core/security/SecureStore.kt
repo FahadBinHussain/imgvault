@@ -56,6 +56,12 @@ class SecureStore(context: Context) {
         const val KEY_TELEGRAM_CHANNEL = "telegramChannel"
         const val KEY_IMGBB_API_KEY = "imgbbApiKey"
         const val KEY_PIXVID_API_KEY = "pixvidApiKey"
+        /** filemoon api key — same settings key as the extension (`filemoonApiKey`) */
+        const val KEY_FILEMOON_API_KEY = "filemoonApiKey"
+        /** udrop key 1 — same settings key as the extension (`udropKey1`) */
+        const val KEY_UDROP_KEY1 = "udropKey1"
+        /** udrop key 2 — same settings key as the extension (`udropKey2`) */
+        const val KEY_UDROP_KEY2 = "udropKey2"
         const val KEY_TERABOX_COOKIE = "teraboxCookie"
         /** the jsToken captured from the TeraBox WebView login (1.0.15) */
         const val KEY_TERABOX_JS_TOKEN = "teraboxJsToken"

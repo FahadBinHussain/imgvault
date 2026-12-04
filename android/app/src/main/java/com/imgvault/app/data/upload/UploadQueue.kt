@@ -27,8 +27,8 @@ private val Context.uploadQueueDataStore by preferencesDataStore(name = "upload_
 
 /** where a queued file goes: TeraBox (the main store) or Telegram (Bot API). */
 @Serializable
-/** Where a queued file goes. IMGBB (1.0.46) is images only — the extension's image host, a simple base64 POST. */
-enum class UploadDestination { TERABOX, TELEGRAM, IMGBB }
+/** Where a queued file goes. IMGBB (1.0.46) is images only — the extension's image host, a simple base64 POST. PIXVID (images), FILEMOON + UDROP (videos) are the extension's other hosts, ported the same way. */
+enum class UploadDestination { TERABOX, TELEGRAM, IMGBB, PIXVID, FILEMOON, UDROP }
 
 /**
  * A queued share: QUEUED until the user picks a destination and starts

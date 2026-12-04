@@ -869,3 +869,75 @@ throws in JVM unit tests, and the probe is pinned there; callers log.
 (`ignoreUnknownKeys` + default). The gallery insert's `creation_date`
 is now its own `$20` param, not a reuse of the `internal_added_timestamp`
 `$8` — the column/param order is pinned by `GalleryRepositoryTest`.
+
+## Host uploaders: Pixvid, Filemoon, uDrop (feature/host-uploaders, unreleased — no version bump yet)
+
+**Ports, not re-derivations:** `data/upload/PixvidUploader.kt`,
+`FilemoonUploader.kt`, `UdropUploader.kt` mirror
+`nextgen-extension/src/utils/uploaders.js` (`PixvidUploader.upload`,
+`FilemoonUploader.upload`, `UDropUploader.upload`) and the ImgBB
+Android pattern (`ImgbbUploader.kt`): constructor takes the OkHttp
+client + the key(s), a blank key fails loudly naming the Settings
+field, progress is coarse 0 → 100 (one multipart call).
+
+- Pixvid (images): POST `https://pixvid.org/api/1/upload`, form
+  `source` (file) + `key`; answer `status_code` 200 +
+  `image.url` / `delete_url` / `display_url`.
+- Filemoon (videos): GET `https://api.byse.sx/upload/server?key=…`
+  for the server, then POST `file` + `key` to it; `files[0].filecode`
+  builds `https://filemoon.sx/d/<code>` (watch) and
+  `https://filemoon.sx/e/<code>` (direct). The duration rejection
+  arrives AS the status (`'0:0:0:video is too long'`) and is kept
+  verbatim in the error, like the extension.
+- uDrop (videos, API v2): POST `/api/v2/authorize` (`key1` + `key2`)
+  → POST `/api/v2/file/upload` (`upload_file` + `access_token` +
+  `account_id`) → POST `/api/v2/file/download` for the signed direct
+  URL, best-effort (a failed download step keeps the built
+  `https://www.udrop.com/file/<code>/<filename>`, code from the
+  short URL, else the watch URL, else the file id — ported from
+  `buildDirectUrl`).
+
+**No size cap on these three — deliberate, not an omission:** neither
+the extension nor the shared catalog (`packages/shared/
+providerCatalog.js`, `hostUploadLimits.js`) documents a cap for
+Pixvid / Filemoon / uDrop — only ImgBB's 32 MB and Telegram's caps
+are documented. Inventing a number would break real uploads, so none
+is enforced; the server's rejection is surfaced loudly. If a cap is
+ever published, add it before the post like `IMGBB_MAX_BYTES`.
+
+**Settings:** Filemoon API key + uDrop key 1 / key 2 join the Hosts
+section, same pattern as ImgBB/Pixvid (SecureStore keys
+`filemoonApiKey`, `udropKey1`, `udropKey2` — the extension's exact
+settings key names, pinned by `SettingsKeysTest`).
+
+**Worker + gallery nesting:** `UploadDestination` gains PIXVID /
+FILEMOON / UDROP; `UploadWorker` routes them and
+`insertUploadedItem` writes the links under
+`extra_metadata.imageHosts.pixvid` (images) and
+`extra_metadata.videoHosts.filemoon` / `.udrop` (videos) — the same
+nesting ImgBB/TeraBox use. A top-level-only URL is invisible to the
+grid, and `MediaItem.fromRow` has NO extra fallback for filemoon /
+udrop, so the nested entry is the only path the grid sees for them.
+
+**Modal:** the host list is the pure `destinationsForKind` in
+`ui/upload/UploadDestinations.kt` (images ImgBB / Pixvid / TeraBox /
+Telegram; videos Filemoon / uDrop / TeraBox / Telegram — the
+extension's catalog order; TeraBox for images is pre-existing Android
+behaviour, kept). A blank key shows the row disabled with
+"No <host> key in Settings", never hidden. The vault toggle and the
+existing TeraBox / Telegram / ImgBB behaviour are unchanged.
+
+**Tests (no MockWebServer in the test deps):** `FakeHttp.kt` is an
+OkHttp interceptor that records requests and answers from canned
+JSON, so request shapes (URL, method, form fields) are pinned
+without a live key — `PixvidUploaderTest` (8), `FilemoonUploaderTest`
+(9), `UdropUploaderTest` (13), `UploadDestinationsTest` (10),
+`SettingsKeysTest` (5). No live Filemoon upload is ever attempted:
+the account is DISABLED (restore appeal pending) — the code is the
+port, the account is not exercised. No JDK/kotlinc on the VM, so CI
+(`./gradlew :app:testDebugUnitTest`) is the verifier.
+
+**Not verified yet:** CI green, and live on the phone (Pixvid image
+upload → gallery tile; uDrop video upload → plays from the direct
+URL; modal rows enable/disable with the keys set/blank). The
+Filemoon live check waits on the account restore.

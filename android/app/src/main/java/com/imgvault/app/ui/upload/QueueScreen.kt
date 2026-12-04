@@ -68,6 +68,11 @@ class QueueViewModel : ViewModel() {
     val items = queue.items.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val hasTelegramToken: Boolean get() = !ServiceLocator.settings.telegramBotToken.isNullOrBlank()
     val hasImgbbKey: Boolean get() = !ServiceLocator.settings.imgbbApiKey.isNullOrBlank()
+    val hasPixvidKey: Boolean get() = !ServiceLocator.settings.pixvidApiKey.isNullOrBlank()
+    val hasFilemoonKey: Boolean get() = !ServiceLocator.settings.filemoonApiKey.isNullOrBlank()
+    val hasUdropKeys: Boolean get() =
+        !ServiceLocator.settings.udropKey1.isNullOrBlank() &&
+            !ServiceLocator.settings.udropKey2.isNullOrBlank()
 
     /** the vault toggle is only offered while the vault is unlocked (the key lives in memory) */
     val isVaultUnlocked: Boolean get() = ServiceLocator.vaultRepository.masterKey() != null
@@ -198,6 +203,9 @@ fun QueueScreen(
             item = item,
             telegramAvailable = viewModel.hasTelegramToken,
             imgbbAvailable = viewModel.hasImgbbKey,
+            pixvidAvailable = viewModel.hasPixvidKey,
+            filemoonAvailable = viewModel.hasFilemoonKey,
+            udropAvailable = viewModel.hasUdropKeys,
             vaultUnlocked = viewModel.isVaultUnlocked,
             onDismiss = { selected = null },
             refreshingSession = refreshingSession,
@@ -333,6 +341,9 @@ private fun UploadModal(
     item: QueuedUpload,
     telegramAvailable: Boolean,
     imgbbAvailable: Boolean,
+    pixvidAvailable: Boolean,
+    filemoonAvailable: Boolean,
+    udropAvailable: Boolean,
     vaultUnlocked: Boolean,
     onDismiss: () -> Unit,
     onUpload: (UploadDestination, String, Boolean) -> Unit,
@@ -417,31 +428,29 @@ private fun UploadModal(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("Upload to", style = MaterialTheme.typography.labelLarge)
-                    // Images get ImgBB first (the extension's image host);
-                    // videos only ever had TeraBox / Telegram on Android.
-                    if (item.mimeType.startsWith("image/")) {
+                    // The host list is kind-aware (the extension's
+                    // catalog: images pixvid/imgbb/telegram, videos
+                    // filemoon/udrop/terabox/telegram — plus TeraBox for
+                    // images, pre-existing on Android). A host with a
+                    // blank key shows disabled with its reason.
+                    val options = destinationsForKind(
+                        isVideo = item.mimeType.startsWith("video/"),
+                        isImage = item.mimeType.startsWith("image/"),
+                        hasPixvidKey = pixvidAvailable,
+                        hasImgbbKey = imgbbAvailable,
+                        hasFilemoonKey = filemoonAvailable,
+                        hasUdropKeys = udropAvailable,
+                        hasTelegramToken = telegramAvailable,
+                    )
+                    for (option in options) {
                         DestinationRow(
-                            label = "ImgBB",
-                            note = if (imgbbAvailable) null else "No ImgBB API key in Settings",
-                            selected = destination == UploadDestination.IMGBB,
-                            enabled = imgbbAvailable && !uploadToVault,
-                            onSelect = { if (!uploadToVault && imgbbAvailable) destination = UploadDestination.IMGBB },
+                            label = option.label,
+                            note = option.disabledReason,
+                            selected = destination == option.destination,
+                            enabled = option.enabled && !uploadToVault,
+                            onSelect = { if (!uploadToVault && option.enabled) destination = option.destination },
                         )
                     }
-                    DestinationRow(
-                        label = "TeraBox",
-                        note = null,
-                        selected = destination == UploadDestination.TERABOX,
-                        enabled = !uploadToVault,
-                        onSelect = { if (!uploadToVault) destination = UploadDestination.TERABOX },
-                    )
-                    DestinationRow(
-                        label = "Telegram",
-                        note = if (telegramAvailable) null else "No bot token in Settings",
-                        selected = destination == UploadDestination.TELEGRAM,
-                        enabled = telegramAvailable && !uploadToVault,
-                        onSelect = { if (!uploadToVault && telegramAvailable) destination = UploadDestination.TELEGRAM },
-                    )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "The upload runs in the background and keeps going even " +

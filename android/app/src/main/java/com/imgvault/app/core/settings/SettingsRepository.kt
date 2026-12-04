@@ -94,6 +94,18 @@ class SettingsRepository(
         get() = secureStore.get(SecureStore.KEY_PIXVID_API_KEY)
         set(value) = store(SecureStore.KEY_PIXVID_API_KEY, value)
 
+    var filemoonApiKey: String?
+        get() = secureStore.get(SecureStore.KEY_FILEMOON_API_KEY)
+        set(value) = store(SecureStore.KEY_FILEMOON_API_KEY, value)
+
+    var udropKey1: String?
+        get() = secureStore.get(SecureStore.KEY_UDROP_KEY1)
+        set(value) = store(SecureStore.KEY_UDROP_KEY1, value)
+
+    var udropKey2: String?
+        get() = secureStore.get(SecureStore.KEY_UDROP_KEY2)
+        set(value) = store(SecureStore.KEY_UDROP_KEY2, value)
+
     var teraboxCookie: String?
         get() = secureStore.get(SecureStore.KEY_TERABOX_COOKIE)
         set(value) = store(SecureStore.KEY_TERABOX_COOKIE, value)

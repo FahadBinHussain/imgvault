@@ -171,6 +171,24 @@ fun SettingsScreen(
                 stored = secrets.hasPixvidApiKey,
             )
             SecretField(
+                label = "Filemoon API key",
+                value = secrets.filemoonApiKeyDraft,
+                onValueChange = viewModel::setFilemoonApiKeyDraft,
+                stored = secrets.hasFilemoonApiKey,
+            )
+            SecretField(
+                label = "uDrop key 1",
+                value = secrets.udropKey1Draft,
+                onValueChange = viewModel::setUdropKey1Draft,
+                stored = secrets.hasUdropKey1,
+            )
+            SecretField(
+                label = "uDrop key 2",
+                value = secrets.udropKey2Draft,
+                onValueChange = viewModel::setUdropKey2Draft,
+                stored = secrets.hasUdropKey2,
+            )
+            SecretField(
                 label = "Telegram bot token",
                 value = secrets.telegramBotTokenDraft,
                 onValueChange = viewModel::setTelegramBotTokenDraft,

@@ -29,6 +29,9 @@ data class SecretState(
     val hasTelegramChannel: Boolean = false,
     val hasImgbbApiKey: Boolean = false,
     val hasPixvidApiKey: Boolean = false,
+    val hasFilemoonApiKey: Boolean = false,
+    val hasUdropKey1: Boolean = false,
+    val hasUdropKey2: Boolean = false,
     val hasTeraboxCookie: Boolean = false,
     val hasTeraboxJsToken: Boolean = false,
     val hasCookieSyncKey: Boolean = false,
@@ -37,7 +40,9 @@ data class SecretState(
     val telegramChannelDraft: String = "",
     val imgbbApiKeyDraft: String = "",
     val pixvidApiKeyDraft: String = "",
-    val teraboxCookieDraft: String = "",
+    val filemoonApiKeyDraft: String = "",
+    val udropKey1Draft: String = "",
+    val udropKey2Draft: String = "",
     val teraboxJsTokenDraft: String = "",
     val cookieSyncKeyDraft: String = "",
 )
@@ -92,6 +97,12 @@ class SettingsViewModel : ViewModel() {
 
     fun setPixvidApiKeyDraft(value: String) = setDraft { it.copy(pixvidApiKeyDraft = value) }
 
+    fun setFilemoonApiKeyDraft(value: String) = setDraft { it.copy(filemoonApiKeyDraft = value) }
+
+    fun setUdropKey1Draft(value: String) = setDraft { it.copy(udropKey1Draft = value) }
+
+    fun setUdropKey2Draft(value: String) = setDraft { it.copy(udropKey2Draft = value) }
+
     fun setTeraboxCookieDraft(value: String) = setDraft { it.copy(teraboxCookieDraft = value) }
     fun setTeraboxJsTokenDraft(value: String) = setDraft { it.copy(teraboxJsTokenDraft = value) }
     fun setCookieSyncKeyDraft(value: String) = setDraft { it.copy(cookieSyncKeyDraft = value) }
@@ -140,6 +151,15 @@ class SettingsViewModel : ViewModel() {
                     }
                     if (drafts.pixvidApiKeyDraft.isNotBlank()) {
                         repository.pixvidApiKey = drafts.pixvidApiKeyDraft.trim()
+                    }
+                    if (drafts.filemoonApiKeyDraft.isNotBlank()) {
+                        repository.filemoonApiKey = drafts.filemoonApiKeyDraft.trim()
+                    }
+                    if (drafts.udropKey1Draft.isNotBlank()) {
+                        repository.udropKey1 = drafts.udropKey1Draft.trim()
+                    }
+                    if (drafts.udropKey2Draft.isNotBlank()) {
+                        repository.udropKey2 = drafts.udropKey2Draft.trim()
                     }
                     if (drafts.teraboxCookieDraft.isNotBlank()) {
                         repository.teraboxCookie = drafts.teraboxCookieDraft.trim()
@@ -257,6 +277,9 @@ class SettingsViewModel : ViewModel() {
                     hasTelegramChannel = !repository.telegramChannel.isNullOrBlank(),
                     hasImgbbApiKey = !repository.imgbbApiKey.isNullOrBlank(),
                     hasPixvidApiKey = !repository.pixvidApiKey.isNullOrBlank(),
+                    hasFilemoonApiKey = !repository.filemoonApiKey.isNullOrBlank(),
+                    hasUdropKey1 = !repository.udropKey1.isNullOrBlank(),
+                    hasUdropKey2 = !repository.udropKey2.isNullOrBlank(),
                     hasTeraboxCookie = !repository.teraboxCookie.isNullOrBlank(),
                     hasTeraboxJsToken = !repository.teraboxJsToken.isNullOrBlank(),
                     hasCookieSyncKey = !repository.cookieSyncKey.isNullOrBlank(),
@@ -268,6 +291,9 @@ class SettingsViewModel : ViewModel() {
                 hasTelegramChannel = flags.hasTelegramChannel,
                 hasImgbbApiKey = flags.hasImgbbApiKey,
                 hasPixvidApiKey = flags.hasPixvidApiKey,
+                hasFilemoonApiKey = flags.hasFilemoonApiKey,
+                hasUdropKey1 = flags.hasUdropKey1,
+                hasUdropKey2 = flags.hasUdropKey2,
                 hasTeraboxCookie = flags.hasTeraboxCookie,
                 hasTeraboxJsToken = flags.hasTeraboxJsToken,
                 hasCookieSyncKey = flags.hasCookieSyncKey,

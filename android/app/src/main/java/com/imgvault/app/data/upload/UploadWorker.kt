@@ -94,6 +94,9 @@ class UploadWorker(
                     UploadDestination.TERABOX -> uploadToTeraBox(queue, item, file, title, metadata)
                     UploadDestination.TELEGRAM -> uploadToTelegram(queue, item, file, title, metadata)
                     UploadDestination.IMGBB -> uploadToImgbb(queue, item, file, title, metadata)
+                    UploadDestination.PIXVID -> uploadToPixvid(queue, item, file, title, metadata)
+                    UploadDestination.FILEMOON -> uploadToFilemoon(queue, item, file, title, metadata)
+                    UploadDestination.UDROP -> uploadToUdrop(queue, item, file, title, metadata)
                 }
             }
             queue.update(item.copy(status = UploadStatus.DONE, progress = 100, error = ""))
@@ -308,6 +311,130 @@ class UploadWorker(
             fileTypeSource = metadata.fileTypeSource,
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
+        )
+    }
+
+    /**
+     * Pixvid: the extension's other image host (the modal offers it for
+     * images only). The key lives in Settings (SecureStore) — the app
+     * ships with zero secrets, so a missing key fails loudly naming
+     * the field instead of posting without one. Links nest under
+     * `extra_metadata.imageHosts.pixvid`, like ImgBB — a top-level
+     * pixvidUrl alone is invisible to the grid.
+     */
+    private suspend fun uploadToPixvid(
+        queue: UploadQueue,
+        item: QueuedUpload,
+        file: java.io.File,
+        title: String,
+        metadata: NewFileMetadata,
+    ) {
+        val apiKey = ServiceLocator.settings.pixvidApiKey
+            ?: throw ImgVaultException("No Pixvid API key is configured — add it in Settings.")
+        val result = PixvidUploader(ServiceLocator.http, apiKey).uploadImage(file, item.fileName) { uploaded, total ->
+            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+            runCatching { queue.update(item.copy(progress = pct)) }
+        }
+        ServiceLocator.galleryRepository.insertUploadedItem(
+            id = "android-share-${item.id}",
+            title = title,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+            sizeBytes = item.sizeBytes,
+            isVideo = false,
+            pixvidUrl = result.url,
+            pixvidDeleteUrl = result.deleteUrl,
+            pixvidDisplayUrl = result.displayUrl,
+            sha256 = metadata.sha256,
+            pHash = metadata.pHash,
+            aHash = metadata.aHash,
+            dHash = metadata.dHash,
+            width = metadata.width,
+            height = metadata.height,
+            sourcePageUrl = metadata.sourcePageUrl,
+        )
+    }
+
+    /**
+     * Filemoon: the extension's default video host (GET the upload
+     * server, then POST the file; watch + direct URLs from the
+     * filecode). The key lives in Settings (SecureStore) — a missing
+     * key fails loudly naming the field. Links nest under
+     * `extra_metadata.videoHosts.filemoon`, like TeraBox — a top-level
+     * filemoonWatchUrl alone is invisible to the grid.
+     *
+     * The Filemoon account is DISABLED (restore appeal pending) — this
+     * is the port, never exercised live while the account stays down.
+     */
+    private suspend fun uploadToFilemoon(
+        queue: UploadQueue,
+        item: QueuedUpload,
+        file: java.io.File,
+        title: String,
+        metadata: NewFileMetadata,
+    ) {
+        val apiKey = ServiceLocator.settings.filemoonApiKey
+            ?: throw ImgVaultException("No Filemoon API key is configured — add it in Settings.")
+        val result = FilemoonUploader(ServiceLocator.http, apiKey).uploadVideo(file, item.fileName) { uploaded, total ->
+            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+            runCatching { queue.update(item.copy(progress = pct)) }
+        }
+        ServiceLocator.galleryRepository.insertUploadedItem(
+            id = "android-share-${item.id}",
+            title = title,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+            sizeBytes = item.sizeBytes,
+            isVideo = true,
+            filemoonWatchUrl = result.watchUrl,
+            filemoonDirectUrl = result.directUrl,
+            sha256 = metadata.sha256,
+            pHash = metadata.pHash,
+            aHash = metadata.aHash,
+            dHash = metadata.dHash,
+            width = metadata.width,
+            height = metadata.height,
+            sourcePageUrl = metadata.sourcePageUrl,
+        )
+    }
+
+    /**
+     * uDrop: the extension's video host (API v2 — authorize with key1 +
+     * key2, upload, then the direct URL). Both keys live in Settings
+     * (SecureStore) — a missing one fails loudly naming the field.
+     * Links nest under `extra_metadata.videoHosts.udrop`, like TeraBox.
+     */
+    private suspend fun uploadToUdrop(
+        queue: UploadQueue,
+        item: QueuedUpload,
+        file: java.io.File,
+        title: String,
+        metadata: NewFileMetadata,
+    ) {
+        val key1 = ServiceLocator.settings.udropKey1
+            ?: throw ImgVaultException("No uDrop key 1 is configured — add it in Settings.")
+        val key2 = ServiceLocator.settings.udropKey2
+            ?: throw ImgVaultException("No uDrop key 2 is configured — add it in Settings.")
+        val result = UDropUploader(ServiceLocator.http, key1, key2).uploadVideo(file, item.fileName) { uploaded, total ->
+            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+            runCatching { queue.update(item.copy(progress = pct)) }
+        }
+        ServiceLocator.galleryRepository.insertUploadedItem(
+            id = "android-share-${item.id}",
+            title = title,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+            sizeBytes = item.sizeBytes,
+            isVideo = true,
+            udropWatchUrl = result.watchUrl,
+            udropDirectUrl = result.directUrl,
+            sha256 = metadata.sha256,
+            pHash = metadata.pHash,
+            aHash = metadata.aHash,
+            dHash = metadata.dHash,
+            width = metadata.width,
+            height = metadata.height,
+            sourcePageUrl = metadata.sourcePageUrl,
         )
     }
 

@@ -293,6 +293,13 @@ class GalleryRepository(
         imgbbDeleteUrl: String = "",
         imgbbThumbUrl: String = "",
         imgbbDisplayUrl: String = "",
+        pixvidUrl: String = "",
+        pixvidDeleteUrl: String = "",
+        pixvidDisplayUrl: String = "",
+        filemoonWatchUrl: String = "",
+        filemoonDirectUrl: String = "",
+        udropWatchUrl: String = "",
+        udropDirectUrl: String = "",
         sha256: String = "",
         pHash: String = "",
         aHash: String = "",
@@ -334,6 +341,35 @@ class GalleryRepository(
                     "\"deleteUrl\":\"${imgbbDeleteUrl.replace("\"", "")}\"," +
                     "\"thumbnailUrl\":\"${imgbbThumbUrl.replace("\"", "")}\"}"
                 append(",\"imageHosts\":{\"imgbb\":$hostJson}")
+            }
+            // Pixvid: the same nesting as ImgBB — top-level aliases for
+            // the MediaItem fallback read, imageHosts.pixvid for the grid.
+            if (pixvidUrl.isNotEmpty()) {
+                append(",\"pixvidUrl\":\"${pixvidUrl.replace("\"", "")}\"")
+                if (pixvidDeleteUrl.isNotEmpty()) append(",\"pixvidDeleteUrl\":\"${pixvidDeleteUrl.replace("\"", "")}\"")
+                val hostJson = "{\"url\":\"${pixvidUrl.replace("\"", "")}\"," +
+                    "\"directUrl\":\"${pixvidDisplayUrl.replace("\"", "")}\"," +
+                    "\"deleteUrl\":\"${pixvidDeleteUrl.replace("\"", "")}\"}"
+                append(",\"imageHosts\":{\"pixvid\":$hostJson}")
+            }
+            // Filemoon / uDrop: videos go under videoHosts, never
+            // top-level-only — the grid reads videoHosts for the player,
+            // and a bare filemoonWatchUrl would be invisible to it.
+            // (MediaItem.fromRow has no extra fallback for these two, so
+            // the nested entry is the ONLY path the grid sees.)
+            if (filemoonWatchUrl.isNotEmpty()) {
+                append(",\"filemoonWatchUrl\":\"${filemoonWatchUrl.replace("\"", "")}\"")
+                append(",\"filemoonDirectUrl\":\"${filemoonDirectUrl.replace("\"", "")}\"")
+                val hostJson = "{\"url\":\"${filemoonWatchUrl.replace("\"", "")}\"," +
+                    "\"directUrl\":\"${filemoonDirectUrl.replace("\"", "")}\"}"
+                append(",\"videoHosts\":{\"filemoon\":$hostJson}")
+            }
+            if (udropWatchUrl.isNotEmpty()) {
+                append(",\"udropWatchUrl\":\"${udropWatchUrl.replace("\"", "")}\"")
+                append(",\"udropDirectUrl\":\"${udropDirectUrl.replace("\"", "")}\"")
+                val hostJson = "{\"url\":\"${udropWatchUrl.replace("\"", "")}\"," +
+                    "\"directUrl\":\"${udropDirectUrl.replace("\"", "")}\"}"
+                append(",\"videoHosts\":{\"udrop\":$hostJson}")
             }
             // The grid only reads imageHosts / videoHosts for the picture
             // (MediaItem.displayImage / thumbnail). A top-level
