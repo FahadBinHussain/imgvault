@@ -1457,11 +1457,11 @@ writes nothing and sets no gate. Writes go through
 statement — removing the gate from only one side would resurrect it) and
 `setLinkPreviewRetryGate` (JSONB `||` merge, same as `mergeExtra`).
 
-**Tests:** `MediaItemSourcesTest` (12 — playable-source ordering,
+**Tests:** `MediaItemSourcesTest` (10 — playable-source ordering,
 direct-beats-watch, t.me post-page skip, chain order + favicon exclusion,
 link target, host labels), `ItemDownloadTest` (17 — HTML/empty rejection,
 URL resolution incl. post-page skip, filename port cases),
-`LinkPreviewTest` (16 — 7-day gate incl. boundary, refresh plan cases,
+`LinkPreviewTest` (18 — 7-day gate incl. boundary, refresh plan cases,
 extractor pattern order + relative URLs + img fallback),
 `LinkPreviewRefresherTest` (7 — fresh URL stored, no-image gate, dead-URL
 gate, fetch failure writes nothing, session claim, gated item never
