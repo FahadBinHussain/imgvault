@@ -19,6 +19,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +42,13 @@ fun UpdateScreen(
     viewModel: UpdateViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    // Opening the screen checks — the launch check navigates here
+    // exactly so the user sees the result without tapping anything,
+    // and a manual open checks too instead of showing a stale Idle.
+    LaunchedEffect(Unit) {
+        viewModel.check()
+    }
 
     Scaffold(
         topBar = {

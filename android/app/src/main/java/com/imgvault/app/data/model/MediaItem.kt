@@ -5,6 +5,7 @@ import com.imgvault.app.core.neon.asJsonListOrEmpty
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asLongOrNull
 import com.imgvault.app.core.neon.asTextOrEmpty
+import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.isTelegramPostPageUrl
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -69,14 +70,23 @@ data class MediaItem(
         get() {
             val fromExtra = extra["imageHosts"].asJsonObjectOrEmpty()
             val map = linkedMapOf<String, HostLink>()
-            map["pixvid"] = HostLink(
-                url = pixvidUrl,
-                thumbnailUrl = extra["pixvidThumbUrl"].asTextOrEmpty(),
-            )
-            map["imgbb"] = HostLink(
-                url = imgbbUrl,
-                thumbnailUrl = imgbbThumbUrl,
-            )
+            // the host SET comes from the catalog ([ProviderCatalog]);
+            // only the column mapping below is DB shape. A catalog
+            // host with no column mapping here is skipped — it has no
+            // top-level columns to read, and its nested entry (below)
+            // is still picked up.
+            for (service in ProviderCatalog.IMAGE_UPLOAD_SERVICES) {
+                when (service.key) {
+                    "pixvid" -> map["pixvid"] = HostLink(
+                        url = pixvidUrl,
+                        thumbnailUrl = extra["pixvidThumbUrl"].asTextOrEmpty(),
+                    )
+                    "imgbb" -> map["imgbb"] = HostLink(
+                        url = imgbbUrl,
+                        thumbnailUrl = imgbbThumbUrl,
+                    )
+                }
+            }
             fromExtra.forEach { (key, value) ->
                 val link = value.asJsonObjectOrEmpty()
                 val existing = map[key]
@@ -99,20 +109,26 @@ data class MediaItem(
         get() {
             val fromExtra = extra["videoHosts"].asJsonObjectOrEmpty()
             val map = linkedMapOf<String, HostLink>()
-            map["filemoon"] = HostLink(
-                url = filemoonWatchUrl,
-                directUrl = filemoonDirectUrl,
-            )
-            map["udrop"] = HostLink(
-                url = udropWatchUrl,
-                directUrl = udropDirectUrl,
-            )
-            // terabox keeps its links on the item itself, not on a host column
-            map["terabox"] = HostLink(
-                url = extra["teraboxUrl"].asTextOrEmpty(),
-                displayUrl = extra["teraboxWatchUrl"].asTextOrEmpty(),
-                directUrl = extra["teraboxDirectUrl"].asTextOrEmpty(),
-            )
+            // same catalog rule as [imageHosts]: the host set is the
+            // catalog's video list, the column mapping is DB shape.
+            for (service in ProviderCatalog.VIDEO_UPLOAD_SERVICES) {
+                when (service.key) {
+                    "filemoon" -> map["filemoon"] = HostLink(
+                        url = filemoonWatchUrl,
+                        directUrl = filemoonDirectUrl,
+                    )
+                    "udrop" -> map["udrop"] = HostLink(
+                        url = udropWatchUrl,
+                        directUrl = udropDirectUrl,
+                    )
+                    // terabox keeps its links on the item itself, not on a host column
+                    "terabox" -> map["terabox"] = HostLink(
+                        url = extra["teraboxUrl"].asTextOrEmpty(),
+                        displayUrl = extra["teraboxWatchUrl"].asTextOrEmpty(),
+                        directUrl = extra["teraboxDirectUrl"].asTextOrEmpty(),
+                    )
+                }
+            }
             fromExtra.forEach { (key, value) ->
                 val link = value.asJsonObjectOrEmpty()
                 val existing = map[key]

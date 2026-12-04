@@ -51,6 +51,9 @@ class MainActivity : ComponentActivity() {
     /** a share just arrived — the NavHost opens the queue once it lands */
     private var pendingShare by mutableStateOf(false)
 
+    /** the launch update check found a newer (or below-floor) build — the NavHost opens the Update screen once it lands */
+    private var pendingUpdate by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -60,13 +63,19 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    AppRoot(pendingShare = pendingShare, onShareConsumed = { pendingShare = false })
+                    AppRoot(
+                        pendingShare = pendingShare,
+                        onShareConsumed = { pendingShare = false },
+                        pendingUpdate = pendingUpdate,
+                        onUpdateConsumed = { pendingUpdate = false },
+                    )
                 }
             }
         }
         // After setContent: the decor view exists, so the reel
         // extractor's invisible WebView can attach to it.
         handleShareIntent(intent)
+        checkForUpdateOnLaunch()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -75,6 +84,55 @@ class MainActivity : ComponentActivity() {
         // not in a new activity — take it into the queue the same way
         setIntent(intent)
         handleShareIntent(intent)
+    }
+
+    /**
+     * The update check on launch: the stored toggle gates it — when
+     * it is off, no manifest is fetched at all. A newer build, or a
+     * build below the server's floor, opens the Update screen once;
+     * anything else (up to date, or the manifest unreachable) carries
+     * on to the gallery. A failed fetch is loud in the log and
+     * silent on screen — the app must never fail to start because
+     * the manifest was unreachable.
+     */
+    private fun checkForUpdateOnLaunch() {
+        lifecycleScope.launch {
+            try {
+                val enabled = ServiceLocator.settings.current().updateCheckEnabled
+                if (!enabled) return@launch
+                val manifest = com.imgvault.app.ui.update.UpdateService(ServiceLocator.http).fetch()
+                val installed = installedVersionCode()
+                when (com.imgvault.app.ui.update.decideUpdateOnLaunch(enabled, manifest, installed)) {
+                    is com.imgvault.app.ui.update.LaunchUpdateDecision.Available,
+                    is com.imgvault.app.ui.update.LaunchUpdateDecision.Blocked -> {
+                        Log.i(
+                            "ImgVault",
+                            "launch update check: build $installed is behind ${manifest.versionName} " +
+                                "(code ${manifest.versionCode}, floor ${manifest.minSupportedVersionCode}) — opening the Update screen",
+                        )
+                        pendingUpdate = true
+                    }
+                    else -> Unit
+                }
+            } catch (e: Exception) {
+                Log.w("ImgVault", "launch update check failed, carrying on to the gallery: ${e.message}")
+            }
+        }
+    }
+
+    private fun installedVersionCode(): Long {
+        return try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+            Log.w("ImgVault", "launch update check: installed package could not be read: ${e.message}")
+            0L
+        }
     }
 
     /**
@@ -188,6 +246,8 @@ object Routes {
 fun AppRoot(
     pendingShare: Boolean = false,
     onShareConsumed: () -> Unit = {},
+    pendingUpdate: Boolean = false,
+    onUpdateConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
 
@@ -195,6 +255,13 @@ fun AppRoot(
         if (pendingShare) {
             navController.navigate(Routes.QUEUE)
             onShareConsumed()
+        }
+    }
+
+    LaunchedEffect(pendingUpdate) {
+        if (pendingUpdate) {
+            navController.navigate(Routes.UPDATE)
+            onUpdateConsumed()
         }
     }
 

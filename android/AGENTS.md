@@ -1283,3 +1283,100 @@ and this branch only builds the paths. Not phone-tested: an mp4 share
 share → FAILED with the getFile reason before uploading; the modal
 disabling live.
 
+## unreleased — settings keys + cloud sync + update check on launch + shared provider catalog
+
+**Settings keys — VERIFIED, not duplicated (audit line 101, stale):** worker B
+(1.0.51) already added the Filemoon API key + uDrop key 1 / key 2 fields
+with SecureStore names `filemoonApiKey`, `udropKey1`, `udropKey2`, wired to
+the uploaders — confirmed in `SecureStore.kt` + `SettingsRepository.kt` +
+`SettingsViewModel.kt` + the 1.0.51 uploader tests, and pinned by
+`SettingsKeysTest`. Nothing was re-added. Against the 13-field
+`packages/shared/settingsSchema.js`, the one genuinely missing field was
+`default3DSource` — now stored (`AppSettings.default3DSource`, DataStore,
+default `udrop`, the catalog default) + shown in Settings + synced. It has
+no consumer yet (no 3D viewer on Android) — it is stored and synced so an
+extension-set value is never clobbered by an Android push. `downloadFolder`
+is desktop-only (N/A); Firebase config is N/A by design. The Neon URL and
+the TeraBox cookie are `table: null` in the schema and stay local-only.
+
+**Cloud sync — the `public.settings` row, not a new store
+(`core/settings/SettingsSync.kt`):** the shape is the one the extension
+already uses (`saveUserSettingsNeon` / `getUserSettingsNeon`:
+`public.settings` id `'config'`, the 10 table-backed fields +
+`updated_at`) and the web's (`web/src/app/api/config/route.js` +
+`web/src/db/schema.js`). The web's `/api/config` route was NOT used — it
+needs a NextAuth session, which the app has no route to — and neither was
+`user_configs.app_settings` (per-user NextAuth id). Direct Neon SQL over
+the user's own connection string is the only shape the app can reach.
+Sync is explicit: "Sync now" in Settings, with the last-synced time on
+the status line. It never silently overwrites: only-cloud-changed pulls,
+only-phone-changed pushes, both-changed is a CONFLICT that names the
+fields and waits for "Keep mine" / "Use cloud" (wholesale pick). First
+sync (no baseline) is a fill-empty merge, the extension's own rule — a
+blank field takes the other side, both-set-different conflicts, and a
+value equal to the schema default counts as UNSET (the code default is
+not a choice, so a real choice on the other side wins instead of
+false-conflicting). Change detection is per-field SHA-256 hashes stored
+in DataStore — the baseline holds hashes only, never a secret (pinned:
+the encoded baseline must not contain the secret value). A pull never
+blanks a stored key (a blank cloud secret means "the cloud never had
+it", not "delete yours"). A Neon failure throws loudly to the status
+line; "Neon not configured" is the one quiet case.
+
+**Update check on launch (audit line 103 — the false Settings text is
+fixed):** `MainActivity.checkForUpdateOnLaunch` reads the stored
+`updateCheckEnabled` and fetches the manifest ONLY when it is on; the
+pure `decideUpdateOnLaunch` (`ui/update/LaunchUpdateCheck.kt`) opens the
+Update screen for a newer build or a below-floor build, and does nothing
+when up to date. A failed fetch logs loudly and carries on to the
+gallery — the app never fails to start because the manifest was
+unreachable. `UpdateScreen` now checks on entry (it used to wait for a
+tap), so the launch navigation shows the result instead of an idle
+screen. The Settings text now says what it does: on = check on launch
+and open the Update screen for a newer or below-floor build; off =
+Update screen only.
+
+**Shared provider catalog (`data/upload/ProviderCatalog.kt`):** a port of
+`packages/shared/providerCatalog.js` + `hostUploadLimits.js` (+ the
+Telegram numbers from `telegramLimits.js`), the SINGLE source of truth
+for hosts and caps on Android. The Settings host dropdowns, the upload
+modal's host list + order + labels, the cap pre-flight
+(`describeCatalogHostUploadLimit`), and the gallery model's host seeding
+(`MediaItem.imageHosts` / `videoHosts`) all read from it. The cap
+constants moved here from `TelegramLimits.kt` / `ImgbbUploader.kt` /
+`VaultUpload.kt` (one definition each: ImgBB 32 MB, Telegram 20 MB
+docs / 50 MB mp4, vault 20 MB, native 2 GB — the D-work numbers and the
+B-work host list are the same numbers, one source). `TelegramLimits.kt`
+keeps only the field/method selection and the destination-facing cap API,
+which delegates to the catalog. Deliberate deviations, kept loud:
+TeraBox is offered for images in the modal (catalog lists it video-only;
+pre-existing Android behaviour); the catalog's `assertVaultBlobHostSizes`
+is not ported (Android's vault legs select hosts instead of asserting a
+set); `serviceForKey("telegram")` returns the video entry (Telegram is
+in both lists — the video entry carries the caps). A host/cap change
+needs exactly one edit, here, mirroring the JS catalog.
+
+**Tests:** `ProviderCatalogTest` (22 cases — host lists, audio/3D/vault
+derivations, defaults + options order, unknown-host nulls, configured
+checks, all caps incl. the native-host lift, vault options +
+normalize), `SettingsSyncTest` (18 — every plan branch: no-row push,
+first-sync merge incl. the default-is-unset rule, both-sides conflicts
+with exactly the both-touched fields, baseline round-trip + garbage
+rejection + no-secret-in-baseline), `LaunchUpdateCheckTest` (7 —
+toggle-off skip, below-floor blocked even with no newer build,
+floor-equal not blocked, newer available, same version, unoffered
+newer, floor wins over available). No JDK/kotlinc on the VM, so CI
+(`:app:testDebugUnitTest`) is the verifier.
+
+**Not verified here:** no JDK/Gradle on this VM, so no local test run —
+CI is the verifier at merge. Not phone-tested: a real sync round-trip
+(extension sets a key → Sync now pulls it; phone sets a key → Sync now
+pushes it; both change the same key → conflict screen → Keep mine /
+Use cloud); the launch check opening the Update screen on a newer
+build and on a below-floor build; the 3D dropdown showing the synced
+value. Cloud sync needs nothing enabled first on the web — the
+extension only needs to have saved settings once (its Settings save
+writes the same row); if the row does not exist yet, the first Android
+sync pushes and creates it. A phone that never synced before and an
+extension with different keys will hit the first-sync conflict screen
+once — that is the design, not a bug.

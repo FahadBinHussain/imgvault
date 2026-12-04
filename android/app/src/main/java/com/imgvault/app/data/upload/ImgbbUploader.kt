@@ -13,9 +13,18 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** ImgBB's per-image cap (documented): anything bigger is rejected server-side. */
-const val IMGBB_MAX_BYTES = 32L * 1024 * 1024
-
+/**
+ * ImgBB image upload (1.0.46) — the extension's image host, a plain
+ * base64 POST to `https://api.imgbb.com/1/upload?key=…`, no chunking,
+ * no session. A port of `nextgen-extension/src/utils/uploaders.js`
+ * `ImgbbUploader.upload`: the same form field (`image` = base64) and
+ * the same answer fields (`url`, `delete_url`, `display_url`,
+ * `thumb.url`). The key comes from Settings (SecureStore); the app
+ * ships with zero secrets.
+ *
+ * The 32 MB cap is [IMGBB_MAX_BYTES] in the catalog
+ * ([ProviderCatalog]) — the single source of truth for caps.
+ */
 data class ImgbbUploadResult(
     val url: String,
     val deleteUrl: String,

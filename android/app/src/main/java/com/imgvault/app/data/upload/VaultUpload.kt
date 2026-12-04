@@ -27,12 +27,10 @@ import kotlinx.serialization.json.putJsonArray
  * uDrop/Filemoon uploaders (P1 gap, never built), so the legs are fixed:
  * TeraBox always, Telegram only when a bot token + channel are set AND
  * the encrypted blob fits the Bot API `getFile` read-back cap (20 MB —
- * a bigger Telegram copy could be uploaded but never read back, so it
- * is skipped, never silently half-stored).
+ * [TELEGRAM_VAULT_MAX_BYTES] in the catalog — a bigger Telegram copy
+ * could be uploaded but never read back, so it is skipped, never
+ * silently half-stored).
  */
-
-/** Bot API `getFile` read-back cap — the vault's Telegram ceiling. */
-const val TELEGRAM_VAULT_READBACK_MAX_BYTES: Long = 20L * 1024 * 1024
 
 /** One finished vault-blob host leg — the extension's `buildVaultBlobCopy` shape. */
 data class VaultBlobCopy(
@@ -51,7 +49,7 @@ data class VaultBlobCopy(
  */
 fun vaultUploadLegs(hasTelegramToken: Boolean, encryptedBlobSizeBytes: Long): List<String> {
     val legs = mutableListOf("terabox")
-    if (hasTelegramToken && encryptedBlobSizeBytes <= TELEGRAM_VAULT_READBACK_MAX_BYTES) {
+    if (hasTelegramToken && encryptedBlobSizeBytes <= TELEGRAM_VAULT_MAX_BYTES) {
         legs += "telegram"
     }
     return legs

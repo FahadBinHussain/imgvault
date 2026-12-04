@@ -17,16 +17,12 @@ import com.imgvault.app.data.ImgVaultException
  *
  * Everything here is pure, so the unit tests pin the numbers without a
  * bot token, a channel, or a network.
+ *
+ * The cap NUMBERS live in [ProviderCatalog] now — this file only keeps
+ * the Telegram field/method selection and the destination-facing cap
+ * API, which reads the numbers from the catalog. A cap change is one
+ * edit in the catalog.
  */
-
-/** Bot API sendVideo cap — an mp4 over this is refused, not truncated. */
-const val TELEGRAM_UPLOAD_MAX_BYTES: Long = 50L * 1024 * 1024
-
-/** Bot API getFile read-back cap — a document over this uploads fine but can never be read back. */
-const val TELEGRAM_GETFILE_MAX_BYTES: Long = 20L * 1024 * 1024
-
-/** Native MTProto cap — Android has no native host, so this never applies here. */
-const val TELEGRAM_NATIVE_MAX_BYTES: Long = 2000L * 1024 * 1024
 
 private val IMAGE_EXTENSIONS = setOf(
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "avif", "heic",
@@ -93,12 +89,10 @@ fun assertTelegramUploadSize(sizeBytes: Long, fileName: String = "", mimeType: S
 /**
  * One host's size ceiling for this file, or null when the host publishes
  * none — a host with no published cap is UNCAPPED, and the server's own
- * rejection surfaces loudly instead of an invented number. The caps
- * come from the shared catalog (`packages/shared/providerCatalog.js`):
- * Telegram is the only video host with one (20 MB documents /
- * 50 MB mp4); ImgBB's 32 MB cap is the one its own uploader already
- * enforces (`IMGBB_MAX_BYTES`). TeraBox, Pixvid, Filemoon and uDrop
- * publish no cap.
+ * rejection surfaces loudly instead of an invented number. The numbers
+ * come from the catalog ([describeCatalogHostUploadLimit]); this is
+ * only the destination-facing wrapper, so the worker and the modal
+ * keep calling one function.
  */
 data class HostUploadLimit(
     val hostKey: String,
@@ -111,26 +105,7 @@ fun describeHostUploadLimit(
     destination: UploadDestination,
     fileName: String = "",
     mimeType: String = "",
-): HostUploadLimit? = when (destination) {
-    UploadDestination.TELEGRAM -> {
-        val asVideo = telegramUploadField(fileName, mimeType) == "video"
-        HostUploadLimit(
-            hostKey = "telegram",
-            label = "Telegram",
-            maxBytes = if (asVideo) TELEGRAM_UPLOAD_MAX_BYTES else TELEGRAM_GETFILE_MAX_BYTES,
-            note = "the Bot API reads files back through getFile, which stops at 20 MB; " +
-                "mp4 videos are capped at 50 MB by sendVideo",
-        )
-    }
-    UploadDestination.IMGBB -> HostUploadLimit(
-        hostKey = "imgbb",
-        label = "ImgBB",
-        maxBytes = IMGBB_MAX_BYTES,
-        note = "ImgBB rejects images over 32 MB",
-    )
-    UploadDestination.TERABOX, UploadDestination.PIXVID,
-    UploadDestination.FILEMOON, UploadDestination.UDROP -> null
-}
+): HostUploadLimit? = describeCatalogHostUploadLimit(destination.hostKey, fileName, mimeType)
 
 /**
  * A host that cannot take this file for a reason other than size: the
@@ -145,7 +120,12 @@ fun describeHostKindRejection(
 ): String? {
     // No mime known yet (the modal before the file is read) — nothing
     // to reject on; the worker re-checks with the real mime.
-    if (destination == UploadDestination.FILEMOON && mimeType.isNotEmpty() && !mimeType.startsWith("video/")) {
+    // The rule itself lives in the catalog (`videoOnly` on the
+    // Filemoon entry) — this only reads it.
+    val service = ProviderCatalog.serviceForKey(destination.hostKey)
+    if (destination == UploadDestination.FILEMOON && service?.videoOnly == true &&
+        mimeType.isNotEmpty() && !mimeType.startsWith("video/")
+    ) {
         return "Filemoon only takes video files — this one is $mimeType."
     }
     return null

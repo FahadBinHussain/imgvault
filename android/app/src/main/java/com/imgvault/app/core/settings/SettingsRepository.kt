@@ -19,12 +19,15 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 data class AppSettings(
     val defaultGallerySource: String = DEFAULT_GALLERY_SOURCE,
     val defaultVideoSource: String = DEFAULT_VIDEO_SOURCE,
+    val default3DSource: String = DEFAULT_3D_SOURCE,
     val sortOrder: String = SORT_NEWEST,
     val updateCheckEnabled: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_GALLERY_SOURCE = "imgbb"
         const val DEFAULT_VIDEO_SOURCE = "filemoon"
+        /** the 3D default from the shared schema — the app has no 3D viewer yet, so nothing reads it; it is stored + synced so a value set in the extension is never clobbered by an Android push. */
+        const val DEFAULT_3D_SOURCE = "udrop"
         const val SORT_NEWEST = "newest"
         const val SORT_OLDEST = "oldest"
         const val SORT_TITLE_ASC = "title-asc"
@@ -93,6 +96,7 @@ class SettingsRepository(
         AppSettings(
             defaultGallerySource = prefs[KEY_GALLERY_SOURCE] ?: AppSettings.DEFAULT_GALLERY_SOURCE,
             defaultVideoSource = prefs[KEY_VIDEO_SOURCE] ?: AppSettings.DEFAULT_VIDEO_SOURCE,
+            default3DSource = prefs[KEY_3D_SOURCE] ?: AppSettings.DEFAULT_3D_SOURCE,
             sortOrder = AppSettings.normalizeSortOrder(prefs[KEY_SORT_ORDER] ?: AppSettings.SORT_NEWEST),
             updateCheckEnabled = (prefs[KEY_UPDATE_CHECK] ?: "true").toBoolean(),
         )
@@ -104,6 +108,10 @@ class SettingsRepository(
 
     suspend fun setDefaultVideoSource(value: String) {
         context.settingsDataStore.edit { it[KEY_VIDEO_SOURCE] = value }
+    }
+
+    suspend fun setDefault3DSource(value: String) {
+        context.settingsDataStore.edit { it[KEY_3D_SOURCE] = value }
     }
 
     suspend fun setSortOrder(value: String) {
@@ -226,10 +234,70 @@ class SettingsRepository(
         }
     }
 
+    // --- cloud sync ----------------------------------------------------------
+    //
+    // The sync baseline is HASHES only (see SettingsSync.kt) — no secret
+    // ever lands in the plain DataStore file.
+
+    /** the 10 table-backed settings as one snapshot, for sync. Secrets are read here, never logged. */
+    suspend fun cloudSnapshot(): CloudSettings {
+        val plain = current()
+        return CloudSettings(
+            pixvidApiKey = pixvidApiKey.orEmpty(),
+            imgbbApiKey = imgbbApiKey.orEmpty(),
+            filemoonApiKey = filemoonApiKey.orEmpty(),
+            udropKey1 = udropKey1.orEmpty(),
+            udropKey2 = udropKey2.orEmpty(),
+            telegramBotToken = telegramBotToken.orEmpty(),
+            telegramChannel = telegramChannel.orEmpty(),
+            defaultGallerySource = plain.defaultGallerySource,
+            defaultVideoSource = plain.defaultVideoSource,
+            default3DSource = plain.default3DSource,
+        )
+    }
+
+    /**
+     * Apply a cloud snapshot to the phone. A BLANK cloud secret never
+     * clears a stored key — the extension's save merges and never
+     * blanks a value on purpose, so a blank here means "the cloud
+     * never had it", not "delete yours". The defaults always carry a
+     * value, so they apply unconditionally.
+     */
+    suspend fun applyCloudSettings(cloud: CloudSettings) {
+        if (cloud.pixvidApiKey.isNotBlank()) pixvidApiKey = cloud.pixvidApiKey
+        if (cloud.imgbbApiKey.isNotBlank()) imgbbApiKey = cloud.imgbbApiKey
+        if (cloud.filemoonApiKey.isNotBlank()) filemoonApiKey = cloud.filemoonApiKey
+        if (cloud.udropKey1.isNotBlank()) udropKey1 = cloud.udropKey1
+        if (cloud.udropKey2.isNotBlank()) udropKey2 = cloud.udropKey2
+        if (cloud.telegramBotToken.isNotBlank()) telegramBotToken = cloud.telegramBotToken
+        if (cloud.telegramChannel.isNotBlank()) telegramChannel = cloud.telegramChannel
+        setDefaultGallerySource(cloud.defaultGallerySource)
+        setDefaultVideoSource(cloud.defaultVideoSource)
+        setDefault3DSource(cloud.default3DSource)
+    }
+
+    suspend fun syncBaseline(): SyncBaseline? =
+        SyncBaseline.decode(context.settingsDataStore.data.first()[KEY_SYNC_BASELINE])
+
+    suspend fun setSyncBaseline(baseline: SyncBaseline) {
+        context.settingsDataStore.edit { it[KEY_SYNC_BASELINE] = SyncBaseline.encode(baseline) }
+    }
+
+    /** millis of the last sync run (any outcome except NoNeon) — shown in Settings, never a secret. */
+    suspend fun syncLastAtMs(): Long =
+        context.settingsDataStore.data.first()[KEY_SYNC_LAST_AT]?.toLongOrNull() ?: 0L
+
+    suspend fun setSyncLastAtMs(value: Long) {
+        context.settingsDataStore.edit { it[KEY_SYNC_LAST_AT] = value.toString() }
+    }
+
     private companion object {
         val KEY_GALLERY_SOURCE = stringPreferencesKey("defaultGallerySource")
         val KEY_VIDEO_SOURCE = stringPreferencesKey("defaultVideoSource")
+        val KEY_3D_SOURCE = stringPreferencesKey("default3DSource")
         val KEY_SORT_ORDER = stringPreferencesKey("sortOrder")
         val KEY_UPDATE_CHECK = stringPreferencesKey("updateCheckEnabled")
+        val KEY_SYNC_BASELINE = stringPreferencesKey("settingsSyncBaseline")
+        val KEY_SYNC_LAST_AT = stringPreferencesKey("settingsSyncLastAtMs")
     }
 }

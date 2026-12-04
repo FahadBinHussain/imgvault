@@ -5,8 +5,13 @@ import androidx.lifecycle.viewModelScope
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.neon.NeonClient
 import com.imgvault.app.core.settings.AppSettings
+import com.imgvault.app.core.settings.SettingsSyncResult
 import com.imgvault.app.data.upload.CookieSync
 import com.imgvault.app.data.upload.parseSyncKey
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -83,9 +88,22 @@ class SettingsViewModel : ViewModel() {
     private val _cookieSyncStatus = MutableStateFlow<String?>(null)
     val cookieSyncStatus: StateFlow<String?> = _cookieSyncStatus.asStateFlow()
 
+    /**
+     * The settings-sync status line: last sync time, or the conflict
+     * the last sync stopped at. Never a secret — only times and field
+     * names.
+     */
+    private val _settingsSyncStatus = MutableStateFlow<String?>(null)
+    val settingsSyncStatus: StateFlow<String?> = _settingsSyncStatus.asStateFlow()
+
+    /** the fields both sides changed, while a conflict is pending — null when there is none. */
+    private val _settingsSyncConflict = MutableStateFlow<List<String>?>(null)
+    val settingsSyncConflict: StateFlow<List<String>?> = _settingsSyncConflict.asStateFlow()
+
     init {
         refreshSecretFlags()
         refreshCookieSyncStatus()
+        refreshSettingsSyncStatus()
     }
 
     fun setNeonUrlDraft(value: String) = setDraft { it.copy(neonUrlDraft = value) }
@@ -114,6 +132,10 @@ class SettingsViewModel : ViewModel() {
 
     fun setDefaultVideoSource(value: String) {
         viewModelScope.launch { repository.setDefaultVideoSource(value) }
+    }
+
+    fun setDefault3DSource(value: String) {
+        viewModelScope.launch { repository.setDefault3DSource(value) }
     }
 
     fun setSortOrder(value: String) {
@@ -181,6 +203,7 @@ class SettingsViewModel : ViewModel() {
                 val current = settings.value
                 repository.setDefaultGallerySource(current.defaultGallerySource)
                 repository.setDefaultVideoSource(current.defaultVideoSource)
+                repository.setDefault3DSource(current.default3DSource)
                 repository.setSortOrder(current.sortOrder)
                 repository.setUpdateCheckEnabled(current.updateCheckEnabled)
                 refreshSecretFlags()
@@ -262,6 +285,108 @@ class SettingsViewModel : ViewModel() {
 
     fun clearError() {
         _error.value = null
+    }
+
+    /**
+     * One explicit settings-sync run ("Sync now" in Settings). The
+     * result lands on the status line — up to date, pulled, pushed,
+     * merged, or the conflict, which names the fields both sides
+     * changed and waits for the user's pick. A Neon failure is a
+     * status line too, never a crash — but it stays loud: the
+     * message names the failure.
+     */
+    fun syncSettingsNow() {
+        viewModelScope.launch {
+            _settingsSyncStatus.value = "Syncing settings with the cloud…"
+            try {
+                val result = withContext(Dispatchers.IO) { ServiceLocator.settingsSync.sync() }
+                when (result) {
+                    is SettingsSyncResult.UpToDate -> {
+                        _settingsSyncConflict.value = null
+                        _settingsSyncStatus.value = "Settings are up to date — ${lastSyncText()}."
+                    }
+                    is SettingsSyncResult.Pushed -> {
+                        _settingsSyncConflict.value = null
+                        _settingsSyncStatus.value = "Pushed this phone's settings to the cloud — ${lastSyncText()}."
+                    }
+                    is SettingsSyncResult.Pulled -> {
+                        _settingsSyncConflict.value = null
+                        refreshSecretFlags()
+                        _settingsSyncStatus.value = "Pulled the cloud settings onto this phone — ${lastSyncText()}."
+                    }
+                    is SettingsSyncResult.Merged -> {
+                        _settingsSyncConflict.value = null
+                        refreshSecretFlags()
+                        _settingsSyncStatus.value = "Merged — empty fields were filled from the other side — ${lastSyncText()}."
+                    }
+                    is SettingsSyncResult.Conflict -> {
+                        _settingsSyncConflict.value = result.fields
+                        _settingsSyncStatus.value =
+                            "CONFLICT — both this phone and the cloud changed: " +
+                                "${result.fields.joinToString(", ")}. " +
+                                "Pick which side wins below. Nothing was overwritten."
+                    }
+                    is SettingsSyncResult.NoNeon -> {
+                        _settingsSyncStatus.value =
+                            "Neon is not configured — sync needs the Neon connection string in Settings first."
+                    }
+                }
+            } catch (e: Exception) {
+                _settingsSyncStatus.value =
+                    "Settings sync failed: ${e.message ?: e::class.java.simpleName}. Nothing was overwritten."
+            }
+        }
+    }
+
+    /**
+     * Resolve the pending conflict with the user's pick: keep this
+     * phone's values (the cloud row is overwritten) or take the
+     * cloud's (this phone's values are overwritten). Either way the
+     * choice is explicit — this never runs on its own.
+     */
+    fun resolveSettingsConflict(keepLocal: Boolean) {
+        viewModelScope.launch {
+            _settingsSyncStatus.value = "Applying your pick…"
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    ServiceLocator.settingsSync.resolveLastConflict(keepLocal)
+                }
+                _settingsSyncConflict.value = null
+                refreshSecretFlags()
+                _settingsSyncStatus.value = when (result) {
+                    is SettingsSyncResult.Pushed ->
+                        "Kept this phone's settings — the cloud row now matches this phone — ${lastSyncText()}."
+                    is SettingsSyncResult.Pulled ->
+                        "Took the cloud settings — this phone now matches the cloud — ${lastSyncText()}."
+                    else -> "Sync finished — ${lastSyncText()}."
+                }
+            } catch (e: Exception) {
+                _settingsSyncStatus.value =
+                    "Could not apply your pick: ${e.message ?: e::class.java.simpleName}. Nothing was overwritten."
+            }
+        }
+    }
+
+    fun refreshSettingsSyncStatus() {
+        viewModelScope.launch {
+            val lastAt = withContext(Dispatchers.IO) { repository.syncLastAtMs() }
+            _settingsSyncStatus.value = if (lastAt > 0L) {
+                "Last synced ${formatSyncTime(lastAt)}."
+            } else {
+                "Not synced yet — tap Sync now to sync these settings with the cloud."
+            }
+        }
+    }
+
+    private suspend fun lastSyncText(): String {
+        val lastAt = withContext(Dispatchers.IO) { repository.syncLastAtMs() }
+        return if (lastAt > 0L) "last synced ${formatSyncTime(lastAt)}" else "just now"
+    }
+
+    private fun formatSyncTime(lastAtMs: Long): String {
+        val formatter = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.getDefault())
+            .withZone(ZoneId.systemDefault())
+        return formatter.format(Instant.ofEpochMilli(lastAtMs))
     }
 
     private fun setDraft(update: (SecretState) -> SecretState) {

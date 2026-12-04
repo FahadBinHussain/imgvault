@@ -1,6 +1,9 @@
 package com.imgvault.app.ui.upload
 
+import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.UploadDestination
+import com.imgvault.app.data.upload.destinationForHostKey
+import com.imgvault.app.data.upload.hostKey
 import com.imgvault.app.data.upload.partitionHostsByUploadLimit
 
 /**
@@ -21,15 +24,16 @@ data class DestinationOption(
 }
 
 /**
- * The modal's host list per kind — the extension's catalog lists
- * (`packages/shared/providerCatalog.js`):
- * images = pixvid, imgbb, telegram (`IMAGE_UPLOAD_SERVICES`);
- * videos = filemoon, udrop, terabox, telegram (`VIDEO_UPLOAD_SERVICES`).
- * Android also offers TeraBox for images (pre-existing behaviour —
- * kept, not removed). Anything that is neither image nor video
- * (a document, an audio file) keeps the old TeraBox / Telegram list.
- *
- * Order matches the extension's catalog order within each kind.
+ * The modal's host list per kind — the order and the labels come from
+ * the catalog ([ProviderCatalog], a port of
+ * `packages/shared/providerCatalog.js`):
+ * images = the catalog's image options, default first, with TeraBox
+ * inserted before Telegram (the Android extra — the catalog lists
+ * TeraBox as a video host only, and offering it for images is
+ * pre-existing Android behaviour, kept, not removed);
+ * videos = the catalog's video services in catalog order;
+ * anything that is neither image nor video (a document, an audio
+ * file) keeps the old TeraBox / Telegram list.
  *
  * `fileSizeBytes` / `fileName` / `mimeType` (0 / "" when the caller
  * does not know the file yet) feed the cap partition: a host that
@@ -47,78 +51,49 @@ fun destinationsForKind(
     fileName: String = "",
     mimeType: String = "",
 ): List<DestinationOption> {
+    // every host the catalog knows, for the cap partition — a host
+    // that cannot take this file is disabled with the cap named.
+    val allDestinations = (ProviderCatalog.IMAGE_UPLOAD_SERVICES + ProviderCatalog.VIDEO_UPLOAD_SERVICES)
+        .mapNotNull { destinationForHostKey(it.key) }
+        .distinct()
     val rejected = partitionHostsByUploadLimit(
-        listOf(
-            UploadDestination.IMGBB,
-            UploadDestination.PIXVID,
-            UploadDestination.FILEMOON,
-            UploadDestination.UDROP,
-            UploadDestination.TERABOX,
-            UploadDestination.TELEGRAM,
-        ),
+        allDestinations,
         fileSizeBytes,
         fileName,
         mimeType,
     ).rejected.associate { it.destination to it.reason }
     fun capReason(destination: UploadDestination): String? = rejected[destination]
-    fun disabledReason(
-        destination: UploadDestination,
-        missingKeyReason: String?,
-    ): String? = missingKeyReason ?: capReason(destination)
-    val telegram = DestinationOption(
-        destination = UploadDestination.TELEGRAM,
-        label = "Telegram",
-        disabledReason = disabledReason(
-            UploadDestination.TELEGRAM,
-            if (hasTelegramToken) null else "No bot token in Settings",
-        ),
-    )
-    val terabox = DestinationOption(
-        destination = UploadDestination.TERABOX,
-        label = "TeraBox",
-        disabledReason = capReason(UploadDestination.TERABOX),
-    )
-    return when {
-        isImage -> listOf(
-            DestinationOption(
-                destination = UploadDestination.IMGBB,
-                label = "ImgBB",
-                disabledReason = disabledReason(
-                    UploadDestination.IMGBB,
-                    if (hasImgbbKey) null else "No ImgBB API key in Settings",
-                ),
-            ),
-            DestinationOption(
-                destination = UploadDestination.PIXVID,
-                label = "Pixvid",
-                disabledReason = disabledReason(
-                    UploadDestination.PIXVID,
-                    if (hasPixvidKey) null else "No Pixvid API key in Settings",
-                ),
-            ),
-            terabox,
-            telegram,
-        )
-        isVideo -> listOf(
-            DestinationOption(
-                destination = UploadDestination.FILEMOON,
-                label = "Filemoon",
-                disabledReason = disabledReason(
-                    UploadDestination.FILEMOON,
-                    if (hasFilemoonKey) null else "No Filemoon API key in Settings",
-                ),
-            ),
-            DestinationOption(
-                destination = UploadDestination.UDROP,
-                label = "uDrop",
-                disabledReason = disabledReason(
-                    UploadDestination.UDROP,
-                    if (hasUdropKeys) null else "No uDrop keys in Settings",
-                ),
-            ),
-            terabox,
-            telegram,
-        )
-        else -> listOf(terabox, telegram)
+
+    fun missingKeyReason(destination: UploadDestination): String? = when (destination) {
+        UploadDestination.IMGBB -> if (hasImgbbKey) null else "No ImgBB API key in Settings"
+        UploadDestination.PIXVID -> if (hasPixvidKey) null else "No Pixvid API key in Settings"
+        UploadDestination.FILEMOON -> if (hasFilemoonKey) null else "No Filemoon API key in Settings"
+        UploadDestination.UDROP -> if (hasUdropKeys) null else "No uDrop keys in Settings"
+        UploadDestination.TELEGRAM -> if (hasTelegramToken) null else "No bot token in Settings"
+        UploadDestination.TERABOX -> null
     }
+
+    fun optionFor(destination: UploadDestination): DestinationOption {
+        val label = ProviderCatalog.serviceForKey(destination.hostKey)?.label ?: destination.name
+        return DestinationOption(
+            destination = destination,
+            label = label,
+            disabledReason = missingKeyReason(destination) ?: capReason(destination),
+        )
+    }
+
+    // Images: the catalog's image options (default first) with the
+    // Android TeraBox extra slotted in before Telegram.
+    val imageOrder = ProviderCatalog.IMAGE_SOURCE_OPTIONS.map { it.first }.toMutableList()
+    val telegramIndex = imageOrder.indexOf("telegram")
+    if ("terabox" !in imageOrder) {
+        if (telegramIndex >= 0) imageOrder.add(telegramIndex, "terabox") else imageOrder.add("terabox")
+    }
+    val videoOrder = ProviderCatalog.VIDEO_UPLOAD_SERVICES.map { it.key }
+    val keys = when {
+        isImage -> imageOrder
+        isVideo -> videoOrder
+        else -> listOf("terabox", "telegram")
+    }
+    return keys.mapNotNull { destinationForHostKey(it) }.map { optionFor(it) }
 }

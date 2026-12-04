@@ -54,6 +54,11 @@ object ServiceLocator {
 
     val settings: SettingsRepository by lazy { SettingsRepository(appContext, secureStore) }
 
+    /** settings cloud sync — the `public.settings` row in the user's own Neon database */
+    val settingsSync: com.imgvault.app.core.settings.SettingsSync by lazy {
+        com.imgvault.app.core.settings.SettingsSync.fromSettings(settings, http)
+    }
+
     val galleryRepository: GalleryRepository by lazy { GalleryRepository(settings, http) }
 
     /** the collections table — list / create / rename / delete / assign */

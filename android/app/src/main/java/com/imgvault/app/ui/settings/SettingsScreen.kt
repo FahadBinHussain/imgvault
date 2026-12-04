@@ -49,6 +49,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.imgvault.app.core.settings.AppSettings
+import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.parseSyncKey
 
 /**
@@ -72,6 +73,8 @@ fun SettingsScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
     val neonEndpoint by viewModel.neonEndpoint.collectAsStateWithLifecycle()
     val cookieSyncStatus by viewModel.cookieSyncStatus.collectAsStateWithLifecycle()
+    val settingsSyncStatus by viewModel.settingsSyncStatus.collectAsStateWithLifecycle()
+    val settingsSyncConflict by viewModel.settingsSyncConflict.collectAsStateWithLifecycle()
 
     var neonVisible by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
@@ -279,6 +282,47 @@ fun SettingsScreen(
 
             HorizontalDivider()
 
+            SectionTitle("Cloud sync")
+            Text(
+                text = "Sync these settings with the cloud — the same " +
+                    "public.settings row the extension reads and writes — " +
+                    "so keys are pasted once, not twice. Only the keys and " +
+                    "default hosts sync; the Neon connection string and the " +
+                    "TeraBox cookie stay on this phone only. Sync runs only " +
+                    "when you tap it, and if both sides changed it stops " +
+                    "and asks you instead of overwriting anything.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = viewModel::syncSettingsNow) { Text("Sync now") }
+            }
+            settingsSyncStatus?.let { status ->
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            settingsSyncConflict?.let { fields ->
+                Text(
+                    text = "Both sides changed: ${fields.joinToString(", ")}. " +
+                        "Pick which side wins — the other side is overwritten.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { viewModel.resolveSettingsConflict(true) }) {
+                        Text("Keep mine")
+                    }
+                    OutlinedButton(onClick = { viewModel.resolveSettingsConflict(false) }) {
+                        Text("Use cloud")
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
             SectionTitle("Defaults")
             SettingDropdown(
                 label = "Default image host",
@@ -291,6 +335,12 @@ fun SettingsScreen(
                 options = VIDEO_HOSTS,
                 selected = settings.defaultVideoSource,
                 onSelect = viewModel::setDefaultVideoSource,
+            )
+            SettingDropdown(
+                label = "Default 3D host",
+                options = THREE_D_HOSTS,
+                selected = settings.default3DSource,
+                onSelect = viewModel::setDefault3DSource,
             )
             SettingDropdown(
                 label = "Sort order",
@@ -313,8 +363,11 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Text(
-                        text = "The app asks the release manifest on launch and shows you the " +
-                            "new build before you install it.",
+                        text = "When on, the app checks the release manifest on " +
+                            "launch and opens the Update screen when a newer " +
+                            "build — or a build below the server's minimum — " +
+                            "is available. When off, updates are only checked " +
+                            "from the Update screen.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -475,5 +528,7 @@ private fun SettingDropdown(
     }
 }
 
-private val IMAGE_HOSTS = listOf("imgbb", "pixvid", "telegram")
-private val VIDEO_HOSTS = listOf("filemoon", "udrop", "telegram", "terabox")
+/** the host dropdown values — from the catalog ([ProviderCatalog]), never a literal list. */
+private val IMAGE_HOSTS = ProviderCatalog.IMAGE_SOURCE_OPTIONS.map { it.first }
+private val VIDEO_HOSTS = ProviderCatalog.VIDEO_UPLOAD_SERVICES.map { it.key }
+private val THREE_D_HOSTS = ProviderCatalog.THREE_D_SOURCE_OPTIONS.map { it.first }
