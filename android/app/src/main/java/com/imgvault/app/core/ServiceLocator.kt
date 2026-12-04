@@ -5,6 +5,7 @@ import com.imgvault.app.core.security.SecureStore
 import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.core.terabox.TeraBoxSessionRefresher
+import com.imgvault.app.core.terabox.TeraBoxUploader
 import com.imgvault.app.data.GalleryRepository
 import com.imgvault.app.data.VaultRepository
 import com.imgvault.app.data.cache.GalleryCache
@@ -12,7 +13,12 @@ import com.imgvault.app.data.cache.VideoThumbStore
 import com.imgvault.app.data.collections.CollectionsRepository
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.upload.CookieSync
+import com.imgvault.app.data.upload.ImgbbUploader
+import com.imgvault.app.data.upload.TelegramUploader
 import com.imgvault.app.data.upload.UploadQueue
+import com.imgvault.app.data.upload.VaultUploadRunner
+import com.imgvault.app.data.vault.VaultMoveRunner
+import com.imgvault.app.data.vault.VaultPreviewDeriver
 import java.io.File
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
@@ -57,6 +63,40 @@ object ServiceLocator {
     val hostDeleter: HostDeleter by lazy { HostDeleter(settings, http, teraBoxClient) }
 
     val vaultRepository: VaultRepository by lazy { VaultRepository(settings, http) }
+
+    /** uploads a plaintext file to the TeraBox account (the PCS chunked protocol) */
+    val teraBoxUploader: TeraBoxUploader by lazy { TeraBoxUploader(teraBoxClient, http) }
+
+    /** uploads a file as a Telegram channel document (Bot API) */
+    val telegramUploader: TelegramUploader by lazy { TelegramUploader(http) }
+
+    /** uploads an image to ImgBB (base64 POST) */
+    val imgbbUploader: ImgbbUploader by lazy { ImgbbUploader(http) }
+
+    /** the vault half of a queue upload — encrypt + upload + save a vault row */
+    val vaultUploadRunner: VaultUploadRunner by lazy {
+        VaultUploadRunner(appContext, galleryRepository, teraBoxUploader, telegramUploader, settings)
+    }
+
+    /** derives a vault video's preview on demand (moov mid-frame) */
+    val vaultPreviewDeriver: VaultPreviewDeriver by lazy {
+        VaultPreviewDeriver.fromRepositories(vaultRepository, galleryRepository, http, appContext.cacheDir)
+    }
+
+    /** moves gallery items into the vault and vault items back out */
+    val vaultMoveRunner: VaultMoveRunner by lazy {
+        VaultMoveRunner(
+            appContext,
+            galleryRepository,
+            vaultRepository,
+            vaultUploadRunner,
+            teraBoxUploader,
+            teraBoxClient,
+            imgbbUploader,
+            settings,
+            http,
+        )
+    }
 
     /** the share-intent queue: shared files wait here until the user uploads them */
     val uploadQueue: UploadQueue by lazy {

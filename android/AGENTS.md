@@ -1092,6 +1092,104 @@ CI (`:app:testDebugUnitTest`) is the verifier at merge. Not
 phone-tested: the gallery dropdown, chips, and collection open/banner
 against the live feed.
 
+## 1.0.53 — vault preview derivation (moov mid-frame) + move in/out of the vault
+
+**Problem:** a vault video the extension never derived a preview for
+showed no thumbnail at all — `VaultPreview.Missing` was the end of the
+story. And the Android vault was read-only: the only vault writes were
+the upload path and trash, no way to move a gallery item in or a vault
+item out.
+
+**Fix 1 — derivation on demand (`data/vault/`):** a port of the
+extension's `vaultPreview.js` `runExtraction` + `mp4MinFrame.js`,
+without the browser parts. `Mp4FrameLocator.kt` parses moov
+(mvhd/mdhd/hdlr/stts/stsc/stco/stsz/stss) and locates the sync frame
+nearest the middle (ratios 0.5, 0.25, 0.75 — never frame 0), and
+rebuilds a tiny single-frame MP4 around it (original stsd copied
+verbatim, stco patched by box scan). `VaultPlaintextReader.kt` reads
+plaintext ranges out of an IVG1 blob through HTTP Range + the existing
+`VaultCrypto` chunk primitives — the same span math as
+`VaultBlobDataSource`, one chunk cached. `VaultPreviewDeriver.kt`
+drives it: head window first (growing to 32 MiB), then tail; fragmented
+MP4 (mvex) decodes the head window directly; Matroska decodes the
+truncated head prefix; every candidate frame is scored for black/fade
+(mean luma ≥ 18, sd ≥ 8) and the most detailed one wins. The JPEG is
+stored the same way stored previews are stored
+(`public.media_item_previews`, `preview_encrypted` — single-shot
+AES-GCM via `VaultCrypto.encryptRaw`, the counterpart of
+`decryptPreviewBytes`). Derive ON DEMAND only: `VaultViewModel`
+derives a tile's missing video preview after the batch load (one at a
+time, behind a Mutex — TeraBox throttles the whole account), and
+`VaultDetailViewModel` derives on load. A failure is LOUD in the log
+and the tile keeps `Missing` — never a blank tile that looks like a
+bug, never a blocked vault list. Legacy single-shot video blobs are
+refused loudly (a full video decrypt is what the extension
+deliberately skips). Images are NOT derived here — they need the whole
+plaintext, and vault images already get their snapshot at upload time.
+
+**Fix 2 — move in/out (`data/vault/VaultMove.kt` pure +
+`VaultMoveRunner.kt`):** a port of the extension's `moveItemToVault` /
+`restoreFromVault` (`background.js`) + `storage.js` `moveToVault` /
+`restoreFromVault`. Move-in (media): download the plaintext from its
+host (fresh TeraBox dlink minted from the fs_id when the stored one is
+stale), encrypt + upload the IVG1 blob through
+`VaultUploadRunner.encryptAndUploadBlob` — extracted from `run()` so
+there is ONE encrypt path, two callers, never a second chunk loop —
+then update the row (blank plaintext host columns, vaulted) and
+snapshot a preview best-effort. Move-in (link): encrypt the link
+metadata only, blank the plaintext link fields, upload nothing. The
+vault must be UNLOCKED for either direction — a locked vault fails
+loudly naming the lock, never a silent no-op. Move-out (media):
+stream-decrypt the blob to a temp file (one chunk at a time, never
+whole in memory), re-upload the plaintext to TeraBox (+ ImgBB for
+images when a key is configured), restore the plaintext columns from
+the decrypted metadata, clear every vault key, drop the stored
+preview. Move-out (link): decrypt the metadata envelope and write the
+plaintext link fields back. At least one host must take the plaintext
+or the row stays vaulted — an un-vaulted row with no playable URL is
+the "item vanished" bug (2.12.77). Moving a vault item to trash
+un-vaults it first — that path already existed
+(`GalleryRepository.deleteVaultItem`, wired in
+`VaultDetailViewModel.deleteItem`) and is unchanged here. UI:
+DetailScreen gains a lock action ("Move to vault"), VaultDetailScreen
+gains a lock-open action ("Restore from vault"), both behind confirm
+dialogs that show the failure reason.
+
+**Deviations, deliberate and loud:** move-out re-uploads to TeraBox
+only (+ ImgBB for images) — Filemoon / uDrop have no Android
+uploaders, and a Telegram restore would need a channel post, so those
+copies are NOT recreated. The encrypted blob copies are NOT deleted on
+move-out, exactly like the extension's restore (it only invalidates
+its caches) — the .bin files stay on their hosts, unreferenced, and
+the move logs that. Move-in writes the OPAQUE file name into
+`file_name`, like Android's own vault inserts do — the extension's
+move leaves the plaintext file name in the column; the vault UI reads
+the name from the decrypted metadata either way.
+
+**Tests:** `Mp4FrameLocatorTest` (12 cases — sync selection at 0.5 /
+0.25 / 0.75, no-stss, no moov, fragmented, oversized sample, tail-window
+scan, container detect, rebuild stco + stsd), `VaultPlaintextReaderTest`
+(7 — exact slices, chunk-boundary span, out-of-range, legacy, 200
+instead of 206 fails loudly, streaming copy incl. legacy),
+`VaultPreviewDerivationTest` (9 — stored shape round-trips through
+`decryptPreviewBytes`, no moov / legacy / locked / unsupported
+container fail loudly with nothing stored, black candidates keep the
+most detailed, usable frame stops the walk, `derive()` returns null,
+fragmented head decode), `VaultMoveTest` (12 — locked-vault message,
+source pick, move-in media/link column shapes, move-out restore +
+vault-key strips, restored host nesting for video + image). The
+deriver takes functional deps (key / resolve / save / decoder /
+reader factory) so the tests run with an in-memory range source and a
+stub decoder — no vault key, no host, no Neon.
+
+**Not verified here:** no JDK/Gradle on this VM, so no local test run —
+CI (`:app:testDebugUnitTest`) is the verifier at merge. Not
+phone-tested: no live vault moves were attempted (the Telegram bot
+token is not set in the app and the vault is usually locked) — a
+move-in / move-out round-trip against the live Neon rows, a derived
+preview appearing on a vault video tile, and the TeraBox re-upload
+after a move-out are all still owed on the phone.
+
 ## Telegram sendVideo (mp4 hotlink) + the 20 MB getFile gate + per-host caps
 
 **Problem:** Android sent EVERYTHING to Telegram as `sendDocument` under

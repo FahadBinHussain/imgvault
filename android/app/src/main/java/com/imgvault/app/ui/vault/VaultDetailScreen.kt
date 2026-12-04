@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -77,10 +78,14 @@ fun VaultDetailScreen(
     val video by viewModel.video.collectAsStateWithLifecycle()
     val deleted by viewModel.deleted.collectAsStateWithLifecycle()
     val deleteError by viewModel.deleteError.collectAsStateWithLifecycle()
+    val restored by viewModel.restored.collectAsStateWithLifecycle()
+    val restoreError by viewModel.restoreError.collectAsStateWithLifecycle()
     var showDelete by remember { mutableStateOf(false) }
+    var showRestore by remember { mutableStateOf(false) }
 
     LaunchedEffect(itemId) { viewModel.load(itemId) }
     LaunchedEffect(deleted) { if (deleted) onBack() }
+    LaunchedEffect(restored) { if (restored) onBack() }
 
     Scaffold(
         modifier = modifier,
@@ -96,9 +101,12 @@ fun VaultDetailScreen(
                     }
                 },
                 actions = {
-                    // Un-vault + move to trash — the item stays recoverable
-                    // until it is deleted forever from Trash.
                     if (state is VaultDetailState.Ready) {
+                        IconButton(onClick = { showRestore = true }) {
+                            Icon(Icons.Filled.LockOpen, contentDescription = "Restore from vault")
+                        }
+                        // Un-vault + move to trash — the item stays recoverable
+                        // until it is deleted forever from Trash.
                         IconButton(onClick = { showDelete = true }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Move to trash")
                         }
@@ -133,6 +141,36 @@ fun VaultDetailScreen(
                 is VaultDetailState.Ready -> VaultDetailContent(current.item, current.preview, video)
             }
         }
+    }
+
+    if (showRestore) {
+        AlertDialog(
+            onDismissRequest = { showRestore = false },
+            title = { Text("Restore from vault?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(text = "The blob is decrypted and re-uploaded to TeraBox, the plaintext columns come back, and the item returns to the gallery. The vault must be unlocked — a locked vault fails loudly instead of doing nothing.")
+                    restoreError?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRestore = false
+                        viewModel.restoreFromVault()
+                    },
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestore = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showDelete) {

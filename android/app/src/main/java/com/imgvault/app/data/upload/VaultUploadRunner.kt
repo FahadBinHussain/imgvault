@@ -61,10 +61,86 @@ class VaultUploadRunner(
     ) {
         val isVideo = item.mimeType.startsWith("video/")
         val kind = if (isVideo) "video" else "image"
+        val uploaded = encryptAndUploadBlob(
+            file = file,
+            tempName = "vault-upload-${item.id}",
+            masterKey = masterKey,
+            caption = title,
+            onProgress = onProgress,
+        )
+        val opaqueName = uploaded.opaqueFileName
+        val copies = uploaded.copies
+        val probe = if (isVideo) probeVideoMetadata(file) else null
+        if (isVideo && probe == null) {
+            Log.w(tag, "vault upload: video probe found no width/height/duration for ${file.name}")
+        }
+        val width = if (isVideo) probe?.width else metadata.width.takeIf { it > 0 }
+        val height = if (isVideo) probe?.height else metadata.height.takeIf { it > 0 }
+        val durationSec = probe?.durationSec
+        val creationDate = Instant.ofEpochMilli(file.lastModified()).toString()
+        val metadataJson = buildVaultMetadataJson(
+            kind = kind,
+            isVideo = isVideo,
+            fileName = item.fileName,
+            fileType = item.mimeType,
+            sourcePageUrl = metadata.sourcePageUrl,
+            creationDate = creationDate,
+            width = width,
+            height = height,
+            durationSec = durationSec,
+        )
+        val encryptedMetadata = VaultCrypto.encryptMetadata(masterKey, metadataJson)
+        val payload = buildVaultEncryptedPayload(
+            copies = copies,
+            encryptedMetadata = encryptedMetadata,
+            encryptedMimeType = "application/octet-stream",
+            encryptedFileName = opaqueName,
+        )
+        val vaultedAt = Instant.now().toString()
+        val extraJson = buildVaultedExtraJson(payload, vaultedAt)
+        val id = "android-vault-${item.id}"
+        galleryRepository.insertVaultedItem(
+            id = id,
+            kind = kind,
+            isVideo = isVideo,
+            opaqueFileName = opaqueName,
+            plainSizeBytes = file.length(),
+            creationDate = creationDate,
+            durationSec = durationSec,
+            extraJson = extraJson,
+            sourcePageUrl = metadata.sourcePageUrl,
+        )
+        // Preview snapshot — best effort, never fails the upload.
+        runCatching {
+            captureVaultSnapshot(file, isVideo, masterKey)?.let { previewB64 ->
+                galleryRepository.saveVaultPreview(id, previewB64)
+            }
+        }.onFailure { e ->
+            Log.w(tag, "vault upload: preview snapshot skipped: ${e.message}")
+        }
+        onProgress(100)
+        Log.d(tag, "vault upload done: $id (${copies.map { it.host }})")
+    }
+
+    /**
+     * The shared encrypt + upload half: a plaintext file becomes an IVG1
+     * blob on the vault hosts, and the caller decides what row that blob
+     * belongs to. The queue upload ([run]) saves a NEW vault row for it;
+     * the move-to-vault path re-encrypts an EXISTING gallery item's file
+     * and updates that row instead — one encrypt path, two callers, never
+     * a second copy of the chunk loop or the legs.
+     */
+    suspend fun encryptAndUploadBlob(
+        file: File,
+        tempName: String,
+        masterKey: SecretKey,
+        caption: String = "",
+        onProgress: suspend (percent: Int) -> Unit,
+    ): EncryptedBlobUpload {
         val token = settings.telegramBotToken?.trim().orEmpty()
         val channel = settings.telegramChannel?.trim().orEmpty()
         val opaqueName = randomHex(16) + ".bin"
-        val tempFile = File(context.cacheDir, "vault-upload-${item.id}.bin")
+        val tempFile = File(context.cacheDir, "$tempName.bin")
         try {
             onProgress(2)
             encryptFileToTemp(file, tempFile, masterKey) { done, total ->
@@ -94,7 +170,7 @@ class VaultUploadRunner(
                     channelId = channel,
                     file = tempFile,
                     fileName = opaqueName,
-                    caption = title,
+                    caption = caption.ifBlank { file.name },
                 ) { uploaded, total ->
                     val pct = if (total > 0) ((uploaded * 20) / total).toInt() else 0
                     onProgress(70 + pct)
@@ -114,56 +190,11 @@ class VaultUploadRunner(
                 // fail loudly instead of saving it.
                 throw ImgVaultException("Vault upload finished with no host copy — nothing was saved.")
             }
-            val probe = if (isVideo) probeVideoMetadata(file) else null
-            if (isVideo && probe == null) {
-                Log.w(tag, "vault upload: video probe found no width/height/duration for ${file.name}")
-            }
-            val width = if (isVideo) probe?.width else metadata.width.takeIf { it > 0 }
-            val height = if (isVideo) probe?.height else metadata.height.takeIf { it > 0 }
-            val durationSec = probe?.durationSec
-            val creationDate = Instant.ofEpochMilli(file.lastModified()).toString()
-            val metadataJson = buildVaultMetadataJson(
-                kind = kind,
-                isVideo = isVideo,
-                fileName = item.fileName,
-                fileType = item.mimeType,
-                sourcePageUrl = metadata.sourcePageUrl,
-                creationDate = creationDate,
-                width = width,
-                height = height,
-                durationSec = durationSec,
-            )
-            val encryptedMetadata = VaultCrypto.encryptMetadata(masterKey, metadataJson)
-            val payload = buildVaultEncryptedPayload(
+            return EncryptedBlobUpload(
                 copies = copies,
-                encryptedMetadata = encryptedMetadata,
-                encryptedMimeType = "application/octet-stream",
-                encryptedFileName = opaqueName,
-            )
-            val vaultedAt = Instant.now().toString()
-            val extraJson = buildVaultedExtraJson(payload, vaultedAt)
-            val id = "android-vault-${item.id}"
-            galleryRepository.insertVaultedItem(
-                id = id,
-                kind = kind,
-                isVideo = isVideo,
                 opaqueFileName = opaqueName,
-                plainSizeBytes = file.length(),
-                creationDate = creationDate,
-                durationSec = durationSec,
-                extraJson = extraJson,
-                sourcePageUrl = metadata.sourcePageUrl,
+                encryptedSize = encryptedSize,
             )
-            // Preview snapshot — best effort, never fails the upload.
-            runCatching {
-                captureVaultSnapshot(file, isVideo, masterKey)?.let { previewB64 ->
-                    galleryRepository.saveVaultPreview(id, previewB64)
-                }
-            }.onFailure { e ->
-                Log.w(tag, "vault upload: preview snapshot skipped: ${e.message}")
-            }
-            onProgress(100)
-            Log.d(tag, "vault upload done: $id (${copies.map { it.host }})")
         } finally {
             tempFile.delete()
         }
@@ -218,8 +249,12 @@ class VaultUploadRunner(
      * Video takes the frame at 1s; images downscale the file itself.
      * Null when no frame can be captured — the caller treats that as
      * "no snapshot", never as a failure.
+     *
+     * Internal, not private: the move-to-vault path snapshots the
+     * plaintext file it is about to encrypt with the same function —
+     * one snapshot implementation, two callers.
      */
-    private fun captureVaultSnapshot(file: File, isVideo: Boolean, key: SecretKey): String? {
+    internal fun captureVaultSnapshot(file: File, isVideo: Boolean, key: SecretKey): String? {
         val jpeg = try {
             if (isVideo) videoFrameJpeg(file) else imageDownscaleJpeg(file)
         } catch (e: Exception) {
@@ -284,3 +319,10 @@ class VaultUploadRunner(
         private const val SNAPSHOT_QUALITY = 75
     }
 }
+
+/** what [VaultUploadRunner.encryptAndUploadBlob] leaves on the hosts */
+data class EncryptedBlobUpload(
+    val copies: List<VaultBlobCopy>,
+    val opaqueFileName: String,
+    val encryptedSize: Long,
+)

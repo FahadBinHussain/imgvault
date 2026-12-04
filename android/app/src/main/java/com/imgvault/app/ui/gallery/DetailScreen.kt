@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -105,6 +106,9 @@ fun DetailScreen(
     var showDelete by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
+    var showMoveToVault by remember { mutableStateOf(false) }
+    var moveError by remember { mutableStateOf<String?>(null) }
+    var moving by remember { mutableStateOf(false) }
     var showAssign by remember { mutableStateOf(false) }
     var assignError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -163,6 +167,9 @@ fun DetailScreen(
                     if (state is DetailLoadState.Ready) {
                         IconButton(onClick = { showAssign = true }) {
                             Icon(Icons.Filled.Folder, contentDescription = "Assign to collection")
+                        }
+                        IconButton(onClick = { showMoveToVault = true }) {
+                            Icon(Icons.Filled.Lock, contentDescription = "Move to vault")
                         }
                         IconButton(onClick = { showDelete = true }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Move to trash")
@@ -242,6 +249,48 @@ fun DetailScreen(
             },
             error = assignError,
             onErrorDismissed = { assignError = null },
+        )
+    }
+
+    if (showMoveToVault) {
+        AlertDialog(
+            onDismissRequest = { if (!moving) showMoveToVault = false },
+            title = { Text("Move to vault?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(text = "The file is encrypted and uploaded as a vault blob, the plaintext columns are blanked, and the item leaves the gallery. The vault must be unlocked — a locked vault fails loudly instead of doing nothing.")
+                    moveError?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !moving,
+                    onClick = {
+                        scope.launch {
+                            moving = true
+                            moveError = null
+                            try {
+                                ServiceLocator.vaultMoveRunner.moveToVault(itemId)
+                                showMoveToVault = false
+                                onBack()
+                            } catch (e: Exception) {
+                                moveError = e.message ?: "Move to vault failed."
+                            } finally {
+                                moving = false
+                            }
+                        }
+                    },
+                ) { Text("Move to vault") }
+            },
+            dismissButton = {
+                TextButton(enabled = !moving, onClick = { showMoveToVault = false }) { Text("Cancel") }
+            },
         )
     }
 

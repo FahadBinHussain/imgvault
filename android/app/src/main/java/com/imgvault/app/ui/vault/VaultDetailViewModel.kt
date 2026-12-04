@@ -65,6 +65,32 @@ class VaultDetailViewModel : ViewModel() {
     private val _deleteError = MutableStateFlow<String?>(null)
     val deleteError: StateFlow<String?> = _deleteError.asStateFlow()
 
+    /** the item was moved back to the gallery — the detail screen pops back when this turns true */
+    private val _restored = MutableStateFlow(false)
+    val restored: StateFlow<Boolean> = _restored.asStateFlow()
+
+    private val _restoreError = MutableStateFlow<String?>(null)
+    val restoreError: StateFlow<String?> = _restoreError.asStateFlow()
+
+    /**
+     * Move the loaded vault item back to the gallery (decrypt + restore
+     * plaintext columns + re-upload the plaintext). The vault must be
+     * unlocked — a locked vault fails loudly naming the lock.
+     */
+    fun restoreFromVault() {
+        val id = loadedItemId ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { ServiceLocator.vaultMoveRunner.restoreFromVault(id) }
+                _restored.value = true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _restoreError.value = error.message ?: "Restore failed."
+            }
+        }
+    }
+
     /**
      * Move the loaded vault item to trash (un-vault first, so restore can
      * put it back). The detail screen pops back when [_deleted] turns true.
@@ -103,7 +129,19 @@ class VaultDetailViewModel : ViewModel() {
                 val preview = withContext(Dispatchers.IO) {
                     repository.loadPreviews(listOf(itemId))[itemId]
                 }
-                _state.value = VaultDetailState.Ready(item, preview)
+                // A vault video with no stored preview shows no thumbnail
+                // until something derives one — derive it now, on demand.
+                // A failed derivation keeps `Missing` (the deriver logs
+                // loudly); images are not derived here.
+                val shownPreview = if (preview is VaultPreview.Missing && item.isVideo) {
+                    val jpeg = withContext(Dispatchers.IO) {
+                        ServiceLocator.vaultPreviewDeriver.derive(item)
+                    }
+                    jpeg?.let { VaultPreview.Image(it) } ?: preview
+                } else {
+                    preview
+                }
+                _state.value = VaultDetailState.Ready(item, shownPreview)
                 if (item.isVideo) loadVideo(item)
             } catch (error: CancellationException) {
                 throw error

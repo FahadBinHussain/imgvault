@@ -14,6 +14,10 @@ import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.trash.TrashLogic
 import com.imgvault.app.data.upload.SavedLinkRow
 import com.imgvault.app.data.upload.isSavedLink
+import com.imgvault.app.data.vault.RestoredPlaintext
+import com.imgvault.app.data.vault.buildMoveInLinkUpdate
+import com.imgvault.app.data.vault.buildMoveInMediaUpdate
+import com.imgvault.app.data.vault.buildMoveOutUpdate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -206,6 +210,83 @@ class GalleryRepository(
         loadRowAny(id) ?: return@withContext false
         mergeExtra(id, "{\"isVaulted\":false,\"wasVaulted\":true}")
         moveToTrash(id, skipCollectionCount = true)
+    }
+
+    /**
+     * Apply a MEDIA move into the vault: the row keeps its id, takes the
+     * opaque file name + the encrypted container type, blanks the
+     * plaintext host columns, and merges the vaulted extra over the
+     * stripped old extra (see `VaultMove.buildMoveInMediaUpdate`). The
+     * collection count drops by one — vaulted items are excluded from
+     * their collection count.
+     */
+    suspend fun applyVaultMoveInMedia(
+        id: String,
+        opaqueFileName: String,
+        vaultedExtraJson: String,
+    ): Unit = withContext(Dispatchers.IO) {
+        val current = loadRowAny(id)
+            ?: throw ImgVaultException("Item not found.")
+        val (sql, params) = buildMoveInMediaUpdate(id, opaqueFileName, vaultedExtraJson)
+        client().query(sql, params)
+        if (current.collectionId != null) adjustCollectionCount(current.collectionId, -1)
+    }
+
+    /**
+     * Apply a LINK move into the vault: no blob, no opaque name — the
+     * encrypted link metadata is merged over the stripped extra and the
+     * plaintext link fields are blanked (see
+     * `VaultMove.buildMoveInLinkUpdate`). The collection count drops by
+     * one, same as a media move-in.
+     */
+    suspend fun applyVaultMoveInLink(
+        id: String,
+        encryptedMetadata: String,
+        vaultedAtIso: String,
+    ): Unit = withContext(Dispatchers.IO) {
+        val current = loadRowAny(id)
+            ?: throw ImgVaultException("Item not found.")
+        val (sql, params) = buildMoveInLinkUpdate(id, encryptedMetadata, vaultedAtIso)
+        client().query(sql, params)
+        if (current.collectionId != null) adjustCollectionCount(current.collectionId, -1)
+    }
+
+    /**
+     * Apply a move OUT of the vault: restore the plaintext columns from
+     * the decrypted metadata, clear every vault key from
+     * `extra_metadata`, and merge the restored host links over it (see
+     * `VaultMove.buildMoveOutUpdate`). The collection count goes back up
+     * by one. The stored preview is dropped separately
+     * ([deleteVaultPreview]) — the item leaves the vault for good.
+     */
+    suspend fun applyVaultMoveOut(
+        id: String,
+        restored: RestoredPlaintext,
+        restoredHostExtraJson: String,
+    ): Unit = withContext(Dispatchers.IO) {
+        val current = loadRowAny(id)
+            ?: throw ImgVaultException("Item not found.")
+        val (sql, params) = buildMoveOutUpdate(id, restored, restoredHostExtraJson)
+        client().query(sql, params)
+        if (current.collectionId != null) adjustCollectionCount(current.collectionId, 1)
+    }
+
+    /**
+     * Drop the stored encrypted preview. Called when an item leaves the
+     * vault permanently (restore to gallery) — soft-delete to trash
+     * KEEPS it, hard delete is covered by the FK cascade. A failed
+     * delete is logged loudly and does not fail the move: the gallery
+     * never reads `media_item_previews`, so a stale row is harmless.
+     */
+    suspend fun deleteVaultPreview(id: String): Unit = withContext(Dispatchers.IO) {
+        runCatching {
+            client().query(
+                "delete from public.media_item_previews where item_id = ${'$'}1",
+                listOf(JsonPrimitive(id)),
+            )
+        }.onFailure {
+            Log.w("ImgVault", "vault move-out: preview cleanup failed for $id: ${it.message}")
+        }
     }
 
     /**

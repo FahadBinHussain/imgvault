@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -45,6 +47,9 @@ class VaultViewModel : ViewModel() {
 
     private val pendingPreviews = mutableSetOf<String>()
     private var previewJob: Job? = null
+
+    /** derivations run one at a time — TeraBox throttles the whole account, so parallel derives queue behind each other anyway */
+    private val derivationMutex = Mutex()
 
     init {
         load()
@@ -152,6 +157,31 @@ class VaultViewModel : ViewModel() {
                     }
                 }
                 _previews.value = _previews.value + loaded
+                // A vault video with no stored preview shows no thumbnail
+                // until something derives one — derive it NOW, for the tiles
+                // on screen, one at a time. A failed derivation keeps
+                // `Missing` (the deriver logs loudly) and never blocks the
+                // list; images are not derived here (upload-time snapshot
+                // only — see VaultPreviewDeriver).
+                val missingVideos = batch.mapNotNull { id ->
+                    if (loaded[id] !is VaultPreview.Missing) null
+                    else _items.value.firstOrNull { it.id == id }?.takeIf { it.isVideo }
+                }
+                if (missingVideos.isNotEmpty()) {
+                    viewModelScope.launch {
+                        derivationMutex.withLock {
+                            for (item in missingVideos) {
+                                if (_previews.value[item.id] !is VaultPreview.Missing) continue
+                                val jpeg = withContext(Dispatchers.IO) {
+                                    ServiceLocator.vaultPreviewDeriver.derive(item)
+                                }
+                                if (jpeg != null) {
+                                    _previews.value = _previews.value + (item.id to VaultPreview.Image(jpeg))
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
