@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.CloudUpload
@@ -90,6 +91,7 @@ fun GalleryScreen(
     onOpenUpdate: () -> Unit = {},
     onOpenQueue: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
+    onOpenCollections: () -> Unit = {},
     onOpenItem: (MediaItem) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: GalleryViewModel = viewModel(),
@@ -155,6 +157,9 @@ fun GalleryScreen(
                     }
                     IconButton(onClick = onOpenTrash) {
                         Icon(Icons.Filled.Delete, contentDescription = "Trash")
+                    }
+                    IconButton(onClick = onOpenCollections) {
+                        Icon(Icons.Filled.Folder, contentDescription = "Collections")
                     }
                     IconButton(onClick = onOpenVault) {
                         Icon(Icons.Filled.Lock, contentDescription = "Vault")

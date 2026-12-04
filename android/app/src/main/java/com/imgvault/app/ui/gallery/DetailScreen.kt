@@ -18,16 +18,21 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +65,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.settings.AppSettings
+import com.imgvault.app.data.collections.Collection
 import com.imgvault.app.data.model.MediaItem
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -99,6 +105,8 @@ fun DetailScreen(
     var showDelete by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
+    var showAssign by remember { mutableStateOf(false) }
+    var assignError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val state by produceState<DetailLoadState>(DetailLoadState.Loading, itemId, reloadKey) {
@@ -125,6 +133,15 @@ fun DetailScreen(
         )
     }
 
+    // The collections for the assign dialog — a failed load is an empty
+    // list, not a broken detail screen: the dialog then offers only
+    // "No collection" and the save fails loudly with the real reason.
+    val collections by produceState<List<Collection>>(emptyList(), reloadKey) {
+        value = runCatching {
+            ServiceLocator.collectionsRepository.listCollections()
+        }.getOrDefault(emptyList())
+    }
+
     val title = when (val current = state) {
         is DetailLoadState.Ready -> current.item.title.ifBlank { "Item" }
         else -> "Item"
@@ -144,6 +161,9 @@ fun DetailScreen(
                     // Move to trash, not a hard delete — the item stays
                     // recoverable until it is deleted forever from Trash.
                     if (state is DetailLoadState.Ready) {
+                        IconButton(onClick = { showAssign = true }) {
+                            Icon(Icons.Filled.Folder, contentDescription = "Assign to collection")
+                        }
                         IconButton(onClick = { showDelete = true }) {
                             Icon(Icons.Filled.Delete, contentDescription = "Move to trash")
                         }
@@ -190,10 +210,39 @@ fun DetailScreen(
                             ZoomableImage(item = item, provider = hosts.image)
                         }
                     }
-                    ItemInfo(item = item, hosts = hosts)
+                    ItemInfo(
+                        item = item,
+                        hosts = hosts,
+                        collectionName = collections.find { it.id == item.collectionId }?.name,
+                        onAssign = { showAssign = true },
+                    )
                 }
             }
         }
+    }
+
+    if (showAssign && state is DetailLoadState.Ready) {
+        val item = (state as DetailLoadState.Ready).item
+        AssignToCollectionDialog(
+            item = item,
+            collections = collections,
+            onDismiss = { showAssign = false },
+            onAssign = { collectionId ->
+                scope.launch {
+                    try {
+                        ServiceLocator.collectionsRepository.assignToCollection(itemId, collectionId)
+                        showAssign = false
+                        reloadKey++
+                    } catch (e: Exception) {
+                        // the dialog stays open with the reason — the
+                        // item is untouched, so the user can retry
+                        assignError = e.message ?: "Assign failed."
+                    }
+                }
+            },
+            error = assignError,
+            onErrorDismissed = { assignError = null },
+        )
     }
 
     if (showDelete) {
@@ -240,6 +289,90 @@ fun DetailScreen(
                 TextButton(enabled = !deleting, onClick = { showDelete = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+@Composable
+private fun AssignToCollectionDialog(
+    item: MediaItem,
+    collections: List<Collection>,
+    onDismiss: () -> Unit,
+    onAssign: (String?) -> Unit,
+    error: String?,
+    onErrorDismissed: () -> Unit,
+) {
+    // null = "No collection" — removing the item from its collection.
+    // The extension's detail editor offers the same first option
+    // (GalleryPage.jsx:5148).
+    var selected by remember(item.id, item.collectionId) {
+        mutableStateOf<String?>(item.collectionId)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Assign to collection") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (collections.isEmpty()) {
+                    Text(
+                        text = "No collections yet — create one from the Collections screen first.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                    item {
+                        CollectionOption(
+                            label = "No collection",
+                            selected = selected == null,
+                            onClick = { selected = null },
+                        )
+                    }
+                    items(collections, key = { it.id }) { collection ->
+                        CollectionOption(
+                            label = "${collection.name} (${collection.imageCount})",
+                            selected = selected == collection.id,
+                            onClick = { selected = collection.id },
+                        )
+                    }
+                }
+                error?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onErrorDismissed()
+                onAssign(selected)
+            }) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun CollectionOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(text = label, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -473,6 +606,8 @@ private val MEDIA_FILE_ENDINGS = listOf(
 private fun ItemInfo(
     item: MediaItem,
     hosts: HostDefaults,
+    collectionName: String?,
+    onAssign: () -> Unit,
 ) {
     val servingHost = if (item.isVideo) {
         item.displayVideo(hosts.video)?.sourceKey
@@ -498,6 +633,18 @@ private fun ItemInfo(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Collection: ${collectionName ?: "none"}",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            TextButton(onClick = onAssign) {
+                Text(if (item.collectionId != null) "Change collection" else "Add to collection")
+            }
         }
         Text(
             text = "Served by: ${servingHost ?: "no host"}",

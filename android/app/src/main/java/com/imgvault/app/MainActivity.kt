@@ -32,6 +32,7 @@ import com.imgvault.app.data.upload.completeLinkExtraction
 import com.imgvault.app.data.upload.imageMimeForFile
 import com.imgvault.app.data.upload.isImageFileName
 import com.imgvault.app.data.upload.videoMimeForFile
+import com.imgvault.app.ui.collections.CollectionsScreen
 import com.imgvault.app.ui.facebook.FacebookLoginScreen
 import com.imgvault.app.ui.gallery.DetailScreen
 import com.imgvault.app.ui.gallery.GalleryScreen
@@ -167,6 +168,7 @@ object Routes {
     const val FACEBOOK_LOGIN = "facebook-login"
     const val QUEUE = "upload-queue"
     const val TRASH = "trash"
+    const val COLLECTIONS = "collections"
 
     fun detail(itemId: String) = "detail/$itemId"
     fun vaultDetail(itemId: String) = "vault-detail/$itemId"
@@ -194,8 +196,12 @@ fun AppRoot(
                 onOpenUpdate = { navController.navigate(Routes.UPDATE) },
                 onOpenQueue = { navController.navigate(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
+                onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
                 onOpenItem = { item -> navController.navigate(Routes.detail(item.id)) },
             )
+        }
+        composable(Routes.COLLECTIONS) {
+            CollectionsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.TRASH) {
             TrashScreen(onBack = { navController.popBackStack() })

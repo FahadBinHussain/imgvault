@@ -775,6 +775,73 @@ placeholder: the app cannot mint a fresh TeraBox dlink (that needs the
 extension's hidden-tab jsToken scrape, which cannot run here — see
 `web/src/lib/vaultBlobSource.js`). That is a data limit, not a code bug.
 
+## Collections — CRUD + assign + counts (feature/collections, unreleased)
+
+**Scope:** the collections table only — list, create, rename, delete, and
+assigning an item to a collection from its detail screen, with the stored
+`image_count` kept by deltas. The collection FILTER (viewing one
+collection in the gallery) is deliberately NOT built here — that belongs
+to a later search/sort/filter batch.
+
+**Port:** `packages/shared/collectionsLogic.js` (id shape, name validation,
+count deltas) + the extension's `createCollectionNeon` /
+`getCollectionsNeon` / `updateCollectionNeon` / `deleteCollectionNeon` /
+`incrementCollectionCountNeon` (`nextgen-extension/src/utils/storage.js:3079-3175`)
++ the detail assign editor (`GalleryPage.jsx:4099-4164`, `5148-5186`).
+
+**New code:**
+- `data/collections/CollectionsLogic.kt` — pure rules: `createCollectionId`
+  (`collection_<ms>`, the extension's `createCollectionId`), name
+  validation (blank throws `Collection name is required`),
+  `mergeCollectionUpdates` (the extension's `??` merge — a rename never
+  blanks the description/colour), `collectionCountDeltas` (old −1, new
+  +1, same collection = no change), `trashCountDelta` /
+  `restoreCountDelta` (−1 / +1, vault items excluded on both sides),
+  `toCollection` row mapping (Neon hands `image_count` over as text).
+- `data/collections/CollectionsRepository.kt` — Neon reads/writes over the
+  existing `NeonClient`. Create starts at 0 items; rename reads the row
+  first and throws `Collection not found` when the id is gone; delete
+  nulls `collection_id` on the members FIRST, then drops the row — the
+  images stay in the gallery (the web `/api/collections` route's order:
+  if the delete failed after the nulling, the members are merely
+  unassigned, never orphaned behind a deleted id). `assignToCollection`
+  is a no-op (returns false) when the item is already in that collection,
+  throws when the item does not exist or is in trash — a trashed item's
+  count already dropped on the soft delete, so assigning it there would
+  double-count on restore. Counts move only through
+  `greatest(0, image_count + …)` — never a direct `image_count` write
+  from the UI.
+- `ui/collections/CollectionsScreen.kt` + `CollectionsViewModel.kt` —
+  the list (name + stored count, A–Z), create / rename dialogs, delete
+  confirm that says how many items stay unassigned. A failed action keeps
+  the list and puts the reason in the notice; only a failed load blanks
+  the screen. Tapping a row does nothing on purpose — no filter yet.
+- Gallery top bar gains a folder icon → `Routes.COLLECTIONS`
+  (`MainActivity`); the detail screen gains a folder action + a
+  "Collection: <name>" row with Add/Change, opening a radio dialog
+  ("No collection" first, like the extension) that reloads the item on
+  save.
+
+**Restore +1 was already wired (1.0.44):** `GalleryRepository.restoreFromTrash`
+already increments the collection count for non-vault items with a
+`collection_id`, matching the extension's `restoreFromTrashNeon`
+(storage.js:2641) line for line — this batch only pinned the rule in
+`CollectionsLogicTest` (`restoreCountDelta`), it did not re-add it. The
+trash side (−1, `moveToTrash`) is the same story. Do not "fix" either
+one as if it were missing.
+
+**Tests:** `CollectionsLogicTest` (26 cases) — id shape, name validation
+(blank/empty/missing throw, trimming), rename merge, move deltas
+(assign / remove / move / same / none / empty-as-null), trash/restore
+deltas incl. the vault exclusion, the `greatest(0, …)` clamp in the
+count SQL, delete-nulls-members (the SQL sets `collection_id = null`
+and contains no `delete from public.media_items`), row mapping.
+
+**Not verified here:** no JDK/Gradle on this VM, so no local test run —
+CI (`:app:testDebugUnitTest`) is the verifier at merge. Not
+phone-tested: create/rename/delete/assign against the live Neon rows,
+and the counts after a trash/restore round-trip.
+
 ## No secrets in this repo
 
 Not in the code, not in the resources, not in the CI logs. The app asks the
