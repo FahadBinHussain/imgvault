@@ -396,10 +396,7 @@ fetch nulls (no key, blank key, no row) vs throws (wrong key), the
 + first-per-name, and the restricted-failure classifier. yt-dlp execution
 itself cannot run in JVM tests — the phone covers it.
 
-**Verified live 2026-12-04:** _pending — install + checks: paste key →
-status shows the push time; share a restricted reel with no phone login
-→ downloads; push a fresh sync from the extension → restricted retry
-recovers; stale sync → the 48h note in the failure message._
+**Verified live 2026-12-04:** _partial — CI run 47267486660 GREEN on head `05f504c` (the 1.0.49 build fix), release `android-v50` published, APK 71,975,554 bytes, installed on his phone 10:40 Dhaka (`adb install -r` Success, dumpsys versionCode=50 / versionName=1.0.49). The 1.0.48 gallery-cache + thumbnail fixes ride along in this build (1.0.48 was never installed separately). Still his to check: generate the sync key in extension Settings → push once → paste/scan the key in app Settings → status shows the push time; share a restricted reel with no phone login → downloads; push a fresh sync from the extension → restricted retry recovers; stale sync → the 48h note in the failure message._
 
 ## 1.0.48 — the gallery lives on the phone now: Room cache + delta sync, video thumbnails on disk (2026-12-03)
 
@@ -413,7 +410,7 @@ recovers; stale sync → the 48h note in the failure message._
 
 **Tests:** `GallerySyncTest` (5 diff cases + a full-row mapper round-trip — the diff is pure, so it is pinned without a database) and `VideoThumbStoreTest` (file round-trip, non-image refusal, id sanitising, magic check). No ViewModel unit test — the ViewModel reads from `ServiceLocator` (not injectable in JVM tests); the behaviour is verified live on the phone.
 
-**Verified live 2026-12-03:** _pending — install + checks: app switch / Settings return with items staying put, a new item appearing in place, video thumbnails instant on scroll._
+**Verified live 2026-12-03:** _partial — its code shipped inside 1.0.49 (release `android-v50`), installed on his phone 2026-12-04 10:40 Dhaka (versionCode=50). Live checks still owed: app switch / Settings return with items staying put, a new item appearing in place, video thumbnails instant on scroll._
 
 ## 1.0.47 — yt-dlp is the extractor: one generic path for every site (2026-12-02)
 
