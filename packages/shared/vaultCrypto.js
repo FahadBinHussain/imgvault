@@ -323,6 +323,125 @@ export async function encryptMetadata(masterKey, payload) {
   return gcmEncryptRaw(masterKey, enc.encode(JSON.stringify(payload)));
 }
 
+// ---------------------------------------------------------------------------
+// Cookie sync (extension -> phone app, 2.19.57)
+//
+// The phone app downloads shared links with yt-dlp but holds no logged-in
+// sessions, so restricted reels hit a login wall. The extension holds the
+// real browser sessions (chrome.cookies); this sync encrypts the allowlisted
+// session cookies into one opaque blob and writes it to a single mailbox row
+// (`imgvault_cookie_sync`, id 'default') in the user's own Neon DB, which the
+// phone app reads and decrypts. The crypto below is the SAME AES-256-GCM
+// primitive as the vault (gcmEncryptRaw / gcmDecryptRaw), only the envelope
+// differs: a random 12-byte nonce + WebCrypto ciphertext (tag appended) are
+// carried as separate base64 fields so the Android side can rebuild the
+// exact nonce/ciphertext pair. The sync key is 32 random bytes, shown once
+// as base64url (no padding), and NEVER logged.
+// ---------------------------------------------------------------------------
+
+const toB64Url = (bytes) =>
+  toB64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+
+const fromB64Url = (str) => {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  return fromB64(padded);
+};
+
+async function importSyncKey(keyBytes) {
+  const bytes = keyBytes instanceof Uint8Array ? keyBytes : new Uint8Array(keyBytes);
+  if (bytes.length !== 32) {
+    throw new Error('Sync key must be 32 bytes.');
+  }
+  return crypto.subtle.importKey(
+    'raw',
+    bytes,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/**
+ * Generate a fresh 32-byte sync key. The caller stores it (chrome.storage
+ * .local, never sync) and shows it to the user exactly once.
+ */
+export function generateSyncKeyBytes() {
+  return crypto.getRandomValues(new Uint8Array(32));
+}
+
+/**
+ * Encode sync key bytes as base64url without padding (43 chars for 32 bytes).
+ */
+export function encodeSyncKeyBase64Url(keyBytes) {
+  const bytes = keyBytes instanceof Uint8Array ? keyBytes : new Uint8Array(keyBytes);
+  if (bytes.length !== 32) {
+    throw new Error('Sync key must be 32 bytes.');
+  }
+  return toB64Url(bytes);
+}
+
+/**
+ * Parse a base64url sync key with strict validation: exactly 43 base64url
+ * chars (no padding), decoding to exactly 32 bytes. Anything else throws —
+ * a mistyped or truncated key must never silently become a different key.
+ */
+export function parseSyncKey(b64url) {
+  if (typeof b64url !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(b64url)) {
+    throw new Error('Sync key must be 43 base64url characters (32 bytes, no padding).');
+  }
+  const bytes = fromB64Url(b64url);
+  if (bytes.length !== 32) {
+    throw new Error('Sync key must decode to 32 bytes.');
+  }
+  return bytes;
+}
+
+/**
+ * Encrypt plaintext bytes under the sync key with AES-256-GCM.
+ * Random-nonce path reuses gcmEncryptRaw (same primitive as the vault);
+ * a caller-supplied nonce is only for the pinned test vector — production
+ * callers never pass one.
+ * @param {Uint8Array} keyBytes - 32-byte sync key
+ * @param {Uint8Array} plaintextBytes
+ * @param {Uint8Array} [nonceBytes] - optional fixed 12-byte nonce (tests only)
+ * @returns {Promise<{nonceB64: string, ciphertextB64: string}>} ciphertext is
+ *   WebCrypto output (ciphertext || 16-byte tag), base64.
+ */
+export async function encryptCookieBlob(keyBytes, plaintextBytes, nonceBytes) {
+  const plain = plaintextBytes instanceof Uint8Array ? plaintextBytes : new Uint8Array(plaintextBytes);
+  const key = await importSyncKey(keyBytes);
+  if (nonceBytes) {
+    const nonce = nonceBytes instanceof Uint8Array ? nonceBytes : new Uint8Array(nonceBytes);
+    if (nonce.length !== 12) {
+      throw new Error('Cookie blob nonce must be 12 bytes.');
+    }
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, plain);
+    return { nonceB64: toB64(nonce), ciphertextB64: toB64(new Uint8Array(ciphertext)) };
+  }
+  const combined = await gcmEncryptRaw(key, plain);
+  const data = fromB64(combined);
+  return { nonceB64: toB64(data.slice(0, 12)), ciphertextB64: toB64(data.slice(12)) };
+}
+
+/**
+ * Decrypt a cookie blob's nonce/ciphertext pair under the sync key.
+ * Rebuilds the `iv || ciphertext || tag` shape gcmDecryptRaw expects.
+ * @returns {Promise<Uint8Array>} plaintext bytes
+ */
+export async function decryptCookieBlob(keyBytes, nonceB64, ciphertextB64) {
+  const key = await importSyncKey(keyBytes);
+  const nonce = fromB64(nonceB64);
+  const ciphertext = fromB64(ciphertextB64);
+  if (nonce.length !== 12) {
+    throw new Error('Cookie blob nonce must be 12 bytes.');
+  }
+  const combined = new Uint8Array(nonce.length + ciphertext.length);
+  combined.set(nonce, 0);
+  combined.set(ciphertext, nonce.length);
+  return gcmDecryptRaw(key, toB64(combined));
+}
+
 /**
  * Decrypt a base64 metadata payload with the master key.
  * @returns {Promise<Object>}
@@ -422,4 +541,9 @@ export const vaultCrypto = {
   decryptMetadata,
   hashVaultPasscode,
   generateOpaqueName,
+  generateSyncKeyBytes,
+  encodeSyncKeyBase64Url,
+  parseSyncKey,
+  encryptCookieBlob,
+  decryptCookieBlob,
 };

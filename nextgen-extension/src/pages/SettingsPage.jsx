@@ -5,8 +5,10 @@ import {
   Save, Check, Download, Key, Image, Film, HardDrive, Box,
   Cloud, Database, FolderOpen, Settings2, Sparkles,
   ExternalLink, Loader2, Shield, Zap, CheckCircle2, AlertCircle,
-  Eye, EyeOff, Clipboard, ClipboardPaste, Trash2, Send
+  Eye, EyeOff, Clipboard, ClipboardPaste, Trash2, Send, QrCode
 } from 'lucide-react';
+import QRCode from 'qrcode';
+import { encodeSyncKeyBase64Url, generateSyncKeyBytes } from '../utils/vaultCrypto.js';
 import { useChromeStorage } from '../hooks/useChromeExtension';
 import GalleryNavbar from '../components/GalleryNavbar';
 import {
@@ -18,6 +20,7 @@ import {
 const NAV = [
   { id: 'keys', label: 'API Keys', icon: Key },
   { id: 'cloud', label: 'Cloud & Database', icon: Cloud },
+  { id: 'cookies', label: 'Cookie Sync', icon: Shield },
   { id: 'prefs', label: 'Preferences', icon: Sparkles },
   { id: 'links', label: 'Resources', icon: ExternalLink },
 ];
@@ -269,6 +272,62 @@ export default function SettingsPage() {
   const [exportStatus, setExportStatus] = useState('');
   const [navH, setNavH] = useState(0);
   const [showFirebaseConfig, setShowFirebaseConfig] = useState(false);
+
+  // Cookie sync (extension -> phone app, 2.19.57). The key lives in
+  // chrome.storage.local only — never sync — and is shown exactly once.
+  const [cookieSyncKey, setCookieSyncKey] = useChromeStorage('cookieSyncKey', '', 'local');
+  const [cookieSyncLastPushAt] = useChromeStorage('cookieSyncLastPushAt', '', 'local');
+  const [cookieSyncLastPushCount] = useChromeStorage('cookieSyncLastPushCount', null, 'local');
+  const [cookieSyncLastPushStatus] = useChromeStorage('cookieSyncLastPushStatus', '', 'local');
+  const [newSyncKey, setNewSyncKey] = useState('');
+  const [showNewSyncKey, setShowNewSyncKey] = useState(false);
+  const [syncKeyQr, setSyncKeyQr] = useState('');
+  const [syncKeyCopied, setSyncKeyCopied] = useState(false);
+  const [pushingSync, setPushingSync] = useState(false);
+  const [pushSyncStatus, setPushSyncStatus] = useState('');
+
+  const handleGenerateSyncKey = useCallback(async () => {
+    const key = encodeSyncKeyBase64Url(generateSyncKeyBytes());
+    setCookieSyncKey(key);
+    setNewSyncKey(key);
+    setShowNewSyncKey(true);
+    setSyncKeyCopied(false);
+    setPushSyncStatus('');
+    try {
+      setSyncKeyQr(await QRCode.toDataURL(key, { width: 200, margin: 1 }));
+    } catch {
+      setSyncKeyQr('');
+    }
+  }, [setCookieSyncKey]);
+
+  const handleCopySyncKey = useCallback(async () => {
+    if (!newSyncKey) return;
+    try {
+      await navigator.clipboard.writeText(newSyncKey);
+      setSyncKeyCopied(true);
+    } catch {}
+  }, [newSyncKey]);
+
+  const handlePushCookieSync = useCallback(async () => {
+    setPushingSync(true);
+    setPushSyncStatus('');
+    try {
+      const r = await chrome.runtime.sendMessage({ action: 'pushCookieSync' });
+      if (r?.success) {
+        setPushSyncStatus(
+          r.data?.status === 'pushed'
+            ? `Pushed ${r.data.cookieCount} session cookies.`
+            : `Skipped: ${r.data?.reason || 'not ready'}.`,
+        );
+      } else {
+        setPushSyncStatus(`Push failed: ${r?.error || 'unknown error'}`);
+      }
+    } catch (e) {
+      setPushSyncStatus(`Push failed: ${e.message}`);
+    } finally {
+      setPushingSync(false);
+    }
+  }, []);
 
   const set = (k, v) => setF(prev => ({ ...prev, [k]: v }));
 
@@ -553,6 +612,71 @@ export default function SettingsPage() {
               </button>
             </motion.div>
             {exportStatus && <motion.p variants={fadeUp} className="text-[11px] font-medium" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.35)' }}>{exportStatus}</motion.p>}
+          </motion.div>
+        )}
+
+        {section === 'cookies' && (
+          <motion.div variants={stagger} initial="hidden" animate="show" className="space-y-5">
+            <motion.div variants={fadeUp} className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <h2 className="text-[17px] font-semibold tracking-tight" style={{ color: 'var(--color-base-content)' }}>Cookie sync</h2>
+                <p className="text-[13px] mt-1" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.35)' }}>Send your logged-in Instagram / Facebook / YouTube sessions to the phone app, so it can download restricted reels</p>
+              </div>
+            </motion.div>
+            <div className="s-divider" />
+            <Field label="Sync key" icon={Key} hint="One key for this browser and your phone. Only the allowlisted session cookies are ever pushed (Instagram sessionid, ds_user_id, csrftoken; Facebook c_user, xs, sb; YouTube/Google SID, HSID, SSID, APISID, SAPISID) — never a full cookie dump. Neon only ever sees an opaque encrypted blob.">
+              <div className="flex flex-wrap gap-2 mb-2">
+                <button type="button" className="s-mini-btn" onClick={handleGenerateSyncKey}>
+                  <Key className="w-3.5 h-3.5" />
+                  {cookieSyncKey ? 'Generate a new key' : 'Generate sync key'}
+                </button>
+                <button type="button" className="s-mini-btn" onClick={handlePushCookieSync} disabled={pushingSync || !cookieSyncKey}>
+                  {pushingSync ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  {pushingSync ? 'Pushing...' : 'Push now'}
+                </button>
+              </div>
+              <p className="text-[12px] mt-1" style={{ color: cookieSyncKey ? 'var(--color-success)' : 'oklch(from var(--color-base-content) l c h / 0.45)' }}>
+                {cookieSyncKey ? 'Sync key is set. Sessions push automatically when you log in, and once a day.' : 'No sync key yet — generate one to start syncing.'}
+              </p>
+              {newSyncKey && (
+                <div className="mt-3 p-4 rounded-xl" style={{ background: 'oklch(from var(--color-error) l c h / 0.06)', border: '1px solid oklch(from var(--color-error) l c h / 0.15)' }}>
+                  <p className="text-[13px] font-semibold" style={{ color: 'var(--color-error)' }}>Save this key NOW — it is shown only once.</p>
+                  <p className="text-[12px] mt-1 leading-relaxed" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.55)' }}>Scan the QR code in the phone app, or copy the key and paste it there. Anyone holding this key can decrypt your sessions — it is as powerful as your logins. Never send it anywhere except to your own phone.</p>
+                  <div className="flex flex-wrap gap-2 mt-3">
+                    <button type="button" className="s-mini-btn" onClick={() => setShowNewSyncKey(value => !value)}>
+                      {showNewSyncKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      {showNewSyncKey ? 'Hide' : 'Show'}
+                    </button>
+                    <button type="button" className="s-mini-btn" onClick={handleCopySyncKey} disabled={!showNewSyncKey}>
+                      <Clipboard className="w-3.5 h-3.5" />
+                      {syncKeyCopied ? 'Copied' : 'Copy'}
+                    </button>
+                    <button type="button" className="s-mini-btn" onClick={() => { setNewSyncKey(''); setSyncKeyQr(''); }}>
+                      I&apos;ve saved it
+                    </button>
+                  </div>
+                  {showNewSyncKey && (
+                    <pre className="s-secret-preview mt-3" style={{ userSelect: 'text' }}>{newSyncKey}</pre>
+                  )}
+                  {syncKeyQr && (
+                    <div className="mt-3 flex items-center gap-3">
+                      <img src={syncKeyQr} alt="Sync key QR code" width={200} height={200} style={{ background: '#fff', borderRadius: 8, padding: 4 }} />
+                      <p className="text-[12px] leading-relaxed" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.55)' }}><QrCode className="w-3.5 h-3.5 inline-block mr-1" />Scan this in the phone app to enter the key without typing it.</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Field>
+            <div className="s-divider" />
+            <motion.div variants={fadeUp}>
+              <p className="text-[13px] font-medium" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.65)' }}>Last push</p>
+              <p className="text-[12px] mt-1" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.45)' }}>
+                {cookieSyncLastPushAt
+                  ? `${new Date(cookieSyncLastPushAt).toLocaleString()} — ${cookieSyncLastPushCount ?? '?'} session cookies (${cookieSyncLastPushStatus || 'pushed'})`
+                  : 'Never pushed yet.'}
+              </p>
+              {pushSyncStatus && <p className="text-[12px] font-medium mt-2" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.55)' }}>{pushSyncStatus}</p>}
+            </motion.div>
           </motion.div>
         )}
 

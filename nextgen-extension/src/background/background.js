@@ -58,7 +58,18 @@ import {
   hashVaultPasscode,
   unwrapMasterKey,
   createVaultConfig,
+  parseSyncKey,
 } from '../utils/vaultCrypto.js';
+import {
+  COOKIE_SYNC_ALARM_NAME,
+  COOKIE_SYNC_DEBOUNCE_MS,
+  COOKIE_SYNC_KEY_STORAGE_KEY,
+  COOKIE_SYNC_LAST_PUSH_AT_KEY,
+  COOKIE_SYNC_LAST_PUSH_COUNT_KEY,
+  COOKIE_SYNC_LAST_PUSH_STATUS_KEY,
+  isSyncCookieChange,
+  pushCookieSync,
+} from '../utils/cookieSync.js';
 import {
   UPLOAD_OWNER,
   UPLOAD_OWNER_PORT,
@@ -158,6 +169,9 @@ class ImgVaultServiceWorker {
     this.nativeFilePorts = new Map();
     this.cancellingNativeDownloads = new Set();
     this.vaultMasterKey = null;
+    // Cookie sync (extension -> phone app, 2.19.57): debounce timer for the
+    // chrome.cookies.onChanged listener — one login changes many cookies.
+    this.cookieSyncDebounceTimer = null;
     this.vaultStreamUrlCache = new Map();
     // Link-preview refreshes in flight, by item id (2.19.38): at most one
     // re-scrape per item at a time, even when two pages dispatch for the
@@ -351,6 +365,7 @@ class ImgVaultServiceWorker {
     try {
       await this.storage.init();
       await this.setupDeclarativeNetRules();
+      await this.setupCookieSyncAlarm();
       this.initialized = true;
       // console.log('✅ ImgVault Service Worker initialized');
     } catch (error) {
@@ -3247,6 +3262,18 @@ class ImgVaultServiceWorker {
 
       case 'getVaultStatus':
         this.getVaultStatus()
+          .then((status) => sendResponse({ success: true, data: status }))
+          .catch(error => sendResponse({ success: false, error: error.message }));
+        return true;
+
+      case 'pushCookieSync':
+        this.pushCookieSyncNow()
+          .then((result) => sendResponse({ success: true, data: result }))
+          .catch(error => sendResponse({ success: false, error: error.message }));
+        return true;
+
+      case 'getCookieSyncStatus':
+        this.getCookieSyncStatus()
           .then((status) => sendResponse({ success: true, data: status }))
           .catch(error => sendResponse({ success: false, error: error.message }));
         return true;
@@ -7168,6 +7195,63 @@ class ImgVaultServiceWorker {
     );
   }
 
+  // Cookie sync (extension -> phone app, 2.19.57): push the allowlisted
+  // session cookies to the Neon mailbox row, encrypted under the sync key.
+  // No key / no Neon = silent no-op from pushCookieSync; a bad stored key
+  // or a Neon/encrypt failure throws loudly to the caller.
+  async pushCookieSyncNow() {
+    const stored = await chrome.storage.local.get([COOKIE_SYNC_KEY_STORAGE_KEY]);
+    const keyB64Url = stored?.[COOKIE_SYNC_KEY_STORAGE_KEY];
+    if (!keyB64Url) {
+      console.log('[cookie-sync] skipped: no sync key set.');
+      return { status: 'skipped', reason: 'no-sync-key' };
+    }
+    const keyBytes = parseSyncKey(keyB64Url);
+    return pushCookieSync(this.storage, keyBytes, {
+      getCookiesForYtDlp: (url) => this.getCookiesForYtDlp(url),
+    });
+  }
+
+  // One login changes many cookies at once — coalesce them into a single
+  // push ~60s after the last change instead of a storm.
+  scheduleCookieSyncPush() {
+    if (this.cookieSyncDebounceTimer) return;
+    this.cookieSyncDebounceTimer = setTimeout(async () => {
+      this.cookieSyncDebounceTimer = null;
+      try {
+        await this.pushCookieSyncNow();
+      } catch (error) {
+        console.error('[cookie-sync] debounced push failed:', error.message);
+      }
+    }, COOKIE_SYNC_DEBOUNCE_MS);
+  }
+
+  async setupCookieSyncAlarm() {
+    try {
+      if (!chrome.alarms?.create) return;
+      await chrome.alarms.create(COOKIE_SYNC_ALARM_NAME, { periodInMinutes: 24 * 60 });
+    } catch (error) {
+      console.error('[cookie-sync] failed to create daily alarm:', error.message);
+    }
+  }
+
+  async getCookieSyncStatus() {
+    const stored = await chrome.storage.local.get([
+      COOKIE_SYNC_KEY_STORAGE_KEY,
+      COOKIE_SYNC_LAST_PUSH_AT_KEY,
+      COOKIE_SYNC_LAST_PUSH_COUNT_KEY,
+      COOKIE_SYNC_LAST_PUSH_STATUS_KEY,
+    ]);
+    return {
+      hasKey: Boolean(stored?.[COOKIE_SYNC_KEY_STORAGE_KEY]),
+      lastPushAt: stored?.[COOKIE_SYNC_LAST_PUSH_AT_KEY] || null,
+      lastPushCount: typeof stored?.[COOKIE_SYNC_LAST_PUSH_COUNT_KEY] === 'number'
+        ? stored[COOKIE_SYNC_LAST_PUSH_COUNT_KEY]
+        : null,
+      lastPushStatus: stored?.[COOKIE_SYNC_LAST_PUSH_STATUS_KEY] || null,
+    };
+  }
+
   async fetchImage(imageUrl, signal, pageUrl = '') {
     if (imageUrl instanceof Blob) {
       return imageUrl;
@@ -8020,6 +8104,32 @@ chrome.runtime.onStartup.addListener(async () => {
   serviceWorker.createContextMenu();
   serviceWorker.refreshActionIconForActiveTab();
 });
+
+// Cookie sync (extension -> phone app, 2.19.57): a login changes many
+// cookies at once, so an allowlisted change only schedules one debounced
+// push; the daily alarm pushes if a key exists.
+if (chrome.cookies?.onChanged) {
+  chrome.cookies.onChanged.addListener((changeInfo) => {
+    try {
+      if (changeInfo?.cookie && isSyncCookieChange(changeInfo.cookie)) {
+        serviceWorker.scheduleCookieSyncPush();
+      }
+    } catch (error) {
+      console.error('[cookie-sync] onChanged handler failed:', error.message);
+    }
+  });
+}
+
+if (chrome.alarms?.onAlarm) {
+  chrome.alarms.onAlarm.addListener(async (alarm) => {
+    if (alarm?.name !== COOKIE_SYNC_ALARM_NAME) return;
+    try {
+      await serviceWorker.pushCookieSyncNow();
+    } catch (error) {
+      console.error('[cookie-sync] daily push failed:', error.message);
+    }
+  });
+}
 
 // Pages that own a running upload hold a port open for its lifetime, so the
 // worker can tell "the tab was closed mid-upload" from "the upload is fine".

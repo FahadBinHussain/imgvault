@@ -32,6 +32,7 @@
     "imgvault-ui": "workspace:*",
     "lucide-react": "^0.294.0",
     "mpegts.js": "^1.8.2",
+    "qrcode": "^1.5.4",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-router-dom": "^6.21.0",
