@@ -221,6 +221,81 @@ class DuplicateCheckerTest {
     }
 
     @Test
+    fun `link-extracted video blocked when its page url duplicates a gallery video`() {
+        // 1.0.50 (verify 3a): a reel shared as a link extracts to a file
+        // yt-dlp named — different filename, size and hash from the
+        // gallery row — but the worker's video check still blocks it on
+        // the shared page URL alone, before any upload.
+        val meta = NewFileMetadata(
+            sha256 = "different-hash",
+            fileName = "Watch - user [ABC123].mp4",
+            fileSize = 987654L,
+            sourcePageUrl = "https://www.instagram.com/reel/ABC123/?utm_source=ig#frag",
+            isVideo = true,
+        )
+        val match = findVideoDuplicate(
+            meta,
+            listOf(
+                item(
+                    id = "v1", fileName = "clip.mp4", fileSize = 2048L,
+                    fileType = "video/mp4", isVideo = true,
+                    sourcePageUrl = "https://www.instagram.com/reel/ABC123/",
+                ),
+            ),
+        )
+        assertNotNull(match)
+        assertEquals("Same video source/page URL", match?.matchReason)
+    }
+
+    @Test
+    fun `link-extracted video with a different reel url is not blocked`() {
+        val meta = NewFileMetadata(
+            sha256 = "different-hash",
+            fileName = "Watch - user [ABC123].mp4",
+            fileSize = 987654L,
+            sourcePageUrl = "https://www.instagram.com/reel/ABC123/",
+            isVideo = true,
+        )
+        assertNull(
+            findVideoDuplicate(
+                meta,
+                listOf(
+                    item(
+                        id = "v1", fileName = "clip.mp4", fileSize = 2048L,
+                        fileType = "video/mp4", isVideo = true,
+                        sourcePageUrl = "https://www.instagram.com/reel/XYZ999/",
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `link-extracted video does not match an image row with the same page url`() {
+        // the video check only compares video rows — a photo post saved
+        // from the same page is the image check's business, not this one.
+        val meta = NewFileMetadata(
+            sha256 = "different-hash",
+            fileName = "clip.mp4",
+            fileSize = 987654L,
+            sourcePageUrl = "https://www.facebook.com/share/p/abc",
+            isVideo = true,
+        )
+        assertNull(
+            findVideoDuplicate(
+                meta,
+                listOf(
+                    item(
+                        id = "i1", fileName = "photo.jpg", fileSize = 111L,
+                        fileType = "image/jpeg", isVideo = false,
+                        sourcePageUrl = "https://www.facebook.com/share/p/abc",
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `canonicalize strips tracking params and lowercases host`() {
         assertEquals(
             "https://example.com/post/1",

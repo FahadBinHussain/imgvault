@@ -114,7 +114,10 @@ class VaultUploadRunner(
                 // fail loudly instead of saving it.
                 throw ImgVaultException("Vault upload finished with no host copy — nothing was saved.")
             }
-            val probe = if (isVideo) probeVideo(file) else null
+            val probe = if (isVideo) probeVideoMetadata(file) else null
+            if (isVideo && probe == null) {
+                Log.w(tag, "vault upload: video probe found no width/height/duration for ${file.name}")
+            }
             val width = if (isVideo) probe?.width else metadata.width.takeIf { it > 0 }
             val height = if (isVideo) probe?.height else metadata.height.takeIf { it > 0 }
             val durationSec = probe?.durationSec
@@ -208,24 +211,6 @@ class VaultUploadRunner(
             }
         }
     }
-
-    private data class VideoProbe(val width: Int?, val height: Int?, val durationSec: Double?)
-
-    /** Width / height / duration off a video file's header — nulls when unreadable. */
-    private fun probeVideo(file: File): VideoProbe? = runCatching {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(file.path)
-            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
-            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
-            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-            VideoProbe(w, h, durMs?.let { it / 1000.0 })
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }.onFailure { e ->
-        Log.w(tag, "vault upload: video probe failed: ${e.message}")
-    }.getOrNull()
 
     /**
      * The upload-time preview: a 480 px JPEG (quality 75, the

@@ -116,19 +116,33 @@ class TelegramUploader(private val http: OkHttpClient) {
             .post(body)
             .build()
         val respBody = http.newCall(req).execute().use { it.body?.string().orEmpty() }
-        val root = runCatching { json.parseToJsonElement(respBody).jsonObject }.getOrNull()
-            ?: return@withContext TelegramDeleteOutcome.Failed(
-                "Telegram deleteMessage answered with something that is not JSON.",
-            )
-        if (root["ok"]?.jsonPrimitive?.content == "true") {
-            return@withContext TelegramDeleteOutcome.Deleted
-        }
-        val description = root["description"]?.jsonPrimitive?.content.orEmpty()
-        TrashLogic.classifyTelegramDelete(description)
+        parseDeleteMessageResponse(respBody)
     }
 
     companion object {
         /** Bot API sendDocument cap — a bigger file is refused, not truncated. */
         const val TELEGRAM_UPLOAD_CAP_BYTES = 50L * 1024 * 1024
     }
+}
+
+/**
+ * Pure parse of a Bot API `deleteMessage` answer — the description
+ * decides the outcome ([TrashLogic.classifyTelegramDelete]). Pinned by
+ * `TelegramUploaderTest`: the "message to delete not found" body is the
+ * 48h retry-release path — a post the user deleted by hand in the
+ * channel answers exactly that, maps to AlreadyGone, and
+ * `HostDeleter.deleteTelegramPost` lets the row delete go ahead instead
+ * of throwing and keeping it in trash forever.
+ */
+fun parseDeleteMessageResponse(respBody: String): TelegramDeleteOutcome {
+    val json = Json { ignoreUnknownKeys = true }
+    val root = runCatching { json.parseToJsonElement(respBody).jsonObject }.getOrNull()
+        ?: return TelegramDeleteOutcome.Failed(
+            "Telegram deleteMessage answered with something that is not JSON.",
+        )
+    if (root["ok"]?.jsonPrimitive?.content == "true") {
+        return TelegramDeleteOutcome.Deleted
+    }
+    val description = root["description"]?.jsonPrimitive?.content.orEmpty()
+    return TrashLogic.classifyTelegramDelete(description)
 }

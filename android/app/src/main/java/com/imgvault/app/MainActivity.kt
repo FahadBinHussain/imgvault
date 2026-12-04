@@ -3,6 +3,7 @@ package com.imgvault.app
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,6 +24,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.upload.QueuedUpload
+import com.imgvault.app.data.upload.LinkAlreadySavedException
 import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.data.upload.UploadDestination
 import com.imgvault.app.data.upload.UploadStatus
@@ -88,7 +90,18 @@ class MainActivity : ComponentActivity() {
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return
         lifecycleScope.launch {
-            val queued = ServiceLocator.uploadQueue.enqueueShare(intent)
+            val queued = try {
+                ServiceLocator.uploadQueue.enqueueShare(intent)
+            } catch (e: LinkAlreadySavedException) {
+                // LINK-DUP AT INTAKE (1.0.50): the link is already saved —
+                // fail fast with the loud message, no extraction, no
+                // download, no queue row. An uncaught throw here would
+                // crash the share (lifecycleScope), so catch it at the
+                // one place a share enters.
+                Log.w("ImgVault", "share: ${e.message}")
+                Toast.makeText(this@MainActivity, e.message, Toast.LENGTH_LONG).show()
+                return@launch
+            }
             if (queued.isEmpty()) return@launch
             pendingShare = true
             for (item in queued) {

@@ -71,6 +71,8 @@ data class QueuedUpload(
     val duplicateBlocked: Boolean = false,
     /** user picked "Upload to Secret Vault" in the modal — the worker encrypts + saves a vault item instead of a gallery row */
     val uploadToVault: Boolean = false,
+    /** where the mime type came from — "Share intent MIME type" / "File extension" (1.0.50, stored as file_type_source) */
+    val mimeTypeSource: String = "",
 ) {
     /** a share that carried only a URL / text, no file */
     val isLinkOnly: Boolean get() = localFileName.isEmpty() && sourceText.isNotBlank()
@@ -84,8 +86,16 @@ data class QueuedUpload(
  * storage at intake, so a queued item is fully self-contained. WorkManager
  * reads the same queue, so an upload keeps going (and can be retried) even
  * after Xiaomi kills the app.
+ *
+ * `savedLinkChecker` is the Neon half of the link-dup check at intake
+ * (1.0.50) — `GalleryRepository.hasSavedLinkByUrl`, wired in by
+ * [com.imgvault.app.core.ServiceLocator]. Null in tests / when no
+ * checker is wired: then only the local queue half runs.
  */
-class UploadQueue(private val context: Context) {
+class UploadQueue(
+    private val context: Context,
+    private val savedLinkChecker: (suspend (String) -> Boolean)? = null,
+) {
     private val json = Json { ignoreUnknownKeys = true }
     private val key = stringPreferencesKey("queued_uploads")
     private val tag = "ImgVault"
@@ -158,6 +168,7 @@ class UploadQueue(private val context: Context) {
             sourceText = sourceText,
             destination = destination,
             createdAtMs = System.currentTimeMillis(),
+            mimeTypeSource = "File extension",
         )
         val dest = File(queueDir(item.id).apply { mkdirs() }, file.name)
         if (!file.renameTo(dest)) {
@@ -185,6 +196,34 @@ class UploadQueue(private val context: Context) {
             ?: "another app"
         val queued = mutableListOf<QueuedUpload>()
         suspend fun queueText(text: String) {
+            // LINK-DUP AT INTAKE (1.0.50): a re-shared link must fail
+            // HERE, before any extraction or download — the extension's
+            // hasSavedLinkByUrl, same canonicalization, same active-only
+            // rule. Plain shared text is not a URL and skips the check.
+            val trimmed = text.trim()
+            if (isRealHttpUrl(trimmed)) {
+                val queuedDup = findQueuedLinkDuplicate(trimmed, list())
+                if (queuedDup != null) {
+                    throw LinkAlreadySavedException(
+                        "Already saved — this link is already waiting in your upload queue: ${trimmed.take(120)}",
+                    )
+                }
+                val checker = savedLinkChecker
+                if (checker != null) {
+                    // Neon unreachable / unconfigured is NOT a dup — the
+                    // check cannot run, so say so loudly and let the
+                    // share through; the upload itself still fails loudly
+                    // when Neon is really missing.
+                    val saved = runCatching { checker(trimmed) }
+                        .onFailure { Log.w(tag, "upload queue: link-dup check could not run (${it.message}) — sharing anyway") }
+                        .getOrNull()
+                    if (saved == true) {
+                        throw LinkAlreadySavedException(
+                            "Already saved — this link is already in your gallery: ${trimmed.take(120)}",
+                        )
+                    }
+                }
+            }
             val item = QueuedUpload(
                 id = UUID.randomUUID().toString(),
                 fileName = text.take(80),
@@ -308,6 +347,7 @@ class UploadQueue(private val context: Context) {
             localFileName = name,
             title = name.substringBeforeLast('.'),
             createdAtMs = System.currentTimeMillis(),
+            mimeTypeSource = "Share intent MIME type",
         )
         add(item)
         return item

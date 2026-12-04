@@ -780,3 +780,92 @@ extension's hidden-tab jsToken scrape, which cannot run here — see
 Not in the code, not in the resources, not in the CI logs. The app asks the
 user for their own Neon URL and host keys, the same model as the extension's
 Settings page.
+
+## 1.0.50 — link-dup at intake + gallery metadata (duration / resolution / sources)
+
+**Problem (audit, 2026-12-03):** (1) a re-shared LINK was only caught at
+upload time, after the extractor had already re-downloaded the file — the
+1.0.42 duplicate check runs in the worker, and a link share has no file
+until extraction finishes; (2) gallery rows missed duration + video
+resolution + `file_type_source` / `creation_date_source`, which the
+extension stores and the vault path already had.
+
+**Fix 1 — link-dup at intake:** `data/upload/LinkDuplicateChecker.kt`
+(pure) + `GalleryRepository.hasSavedLinkByUrl` + the check in
+`UploadQueue.enqueueShare` (`queueText`), BEFORE any extraction or
+download. Two halves, same rule as the extension's `hasSavedLinkByUrl` /
+`hasSavedLinkByUrlNeon` (`storage.js:1026` / `:2576`, `background.js:724`):
+(a) queue rows with the same canonical URL that are still in flight
+(QUEUED / EXTRACTING / UPLOADING); (b) Neon link rows (`is_link`) with
+the same `link_url` / `source_page_url` / `link_url_canonical`.
+Canonicalization is the extension's `canonicalizeLinkUrl` verbatim —
+the Kotlin port already lived in `DuplicateChecker.kt` (drop fragment,
+lowercase host, drop tracking params, normalise default ports, strip a
+trailing slash) — no new canonicalization was invented. A dup throws
+`LinkAlreadySavedException` ("Already saved — this link is already in
+your gallery / upload queue"); `MainActivity` catches it at the one
+place a share enters and shows it as a Toast — an uncaught throw there
+would crash the share (`lifecycleScope`). No queue row, no download.
+
+**Active rows only, both sides:** the Neon query filters `deleted_at is
+null`, so a TRASHED link does NOT block a re-share; the queue half only
+counts in-flight rows — a FAILED row is a retry, not a block, and a DONE
+row's gallery row is Neon's job to catch. Vaulted link rows never count
+(the extension skips them in both backends). Neon unreachable or
+unconfigured is NOT a dup: the check logs loudly and lets the share
+through — the upload itself still fails loudly when Neon is really
+missing. Blocking every share without Neon would break the current flow
+(queue now, fail at upload).
+
+**Fix 2 — gallery metadata:** `UploadWorker.buildMetadata` now probes
+videos with the shared `probeVideoMetadata` (`data/upload/VideoProbe.kt`
+— the vault path's probe, moved out of `VaultUploadRunner` unchanged in
+behaviour) and stores duration (seconds) + video width/height, plus
+`file_type_source` and `creation_date` + `creation_date_source`, on
+every gallery insert (`insertUploadedItem` gains `durationSec`,
+`fileTypeSource`, `creationDate`, `creationDateSource`; the SQL + params
+are built by the pure `buildInsertUploadedItemQuery` so the shape is
+unit-pinned). `file_type_source` is "Share intent MIME type" for a
+stream share (content-resolver type) and "File extension" for an
+extracted/downloaded file — tracked on `QueuedUpload.mimeTypeSource`
+(new field, default `""`, backward compatible). `creation_date` is the
+file's `lastModified()` — the share/receive time for a downloaded link
+file — with source "OS lastModified", exactly like the vault path; when
+no file date exists the insert time is stored and the source says so
+("Current timestamp (share/receive time)") — never faked. The vault
+insert is untouched (its `file_type_source` stays "Encrypted vault
+item").
+
+**Verified (3a/3b), no behaviour change:** the video-dup check in
+`UploadWorker` already covered link-extracted videos — `buildMetadata`
+carries the shared URL as `sourcePageUrl`, and `findVideoDuplicate`
+matches it against gallery video rows by canonical URL — pinned by
+"link-extracted video blocked when its page url duplicates a gallery
+video" (yt-dlp filename, different size/hash, still blocked on the URL
+alone). The 48h Telegram retry-release already worked:
+`TrashLogic.classifyTelegramDelete` maps "message to delete not found"
+to AlreadyGone and `HostDeleter.deleteTelegramPost` lets it through, so
+a >48h post the user deleted by hand releases the row on retry — pinned
+by "manually deleted over-48h post releases the row on retry" plus the
+wire-level `parseDeleteMessageResponse` tests in `TelegramUploaderTest`
+(the Bot API JSON parse is the hop that was unpinned). Neither fix
+touched the behaviour; both only pinned it.
+
+**Tests:** `LinkDuplicateCheckerTest` (18: queue dup, canonical
+variants, extracting/uploading rows, FAILED/DONE rows do not block,
+plain text, file shares, Neon link/source/canonical matches, vaulted
+row does not block, trashed rule via the SQL filter,
+canonicalization), `GalleryRepositoryTest` (6: duration + dims,
+sources, null probe, honest fallback labels, on-conflict guard),
+`VideoProbeTest` (3: missing / empty / non-video file probe to null,
+never throw), `DuplicateCheckerTest` +3 (link-extracted video),
+`TrashLogicTest` +1 (48h release), `TelegramUploaderTest` (5: ok,
+not-found, can't-delete, other error, non-JSON). No JDK/kotlinc on the
+VM — CI is the verifier.
+
+**Traps:** `probeVideoMetadata` must not call `android.util.Log` — Log
+throws in JVM unit tests, and the probe is pinned there; callers log.
+`QueuedUpload` gains a serialized field — old rows read fine
+(`ignoreUnknownKeys` + default). The gallery insert's `creation_date`
+is now its own `$20` param, not a reuse of the `internal_added_timestamp`
+`$8` — the column/param order is pinned by `GalleryRepositoryTest`.

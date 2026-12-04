@@ -1218,4 +1218,5 @@ fun completeLinkExtraction(
     title = file.nameWithoutExtension,
     destination = defaultDestination,
     status = UploadStatus.QUEUED,
+    mimeTypeSource = "File extension",
 )

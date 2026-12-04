@@ -55,7 +55,9 @@ object ServiceLocator {
     val vaultRepository: VaultRepository by lazy { VaultRepository(settings, http) }
 
     /** the share-intent queue: shared files wait here until the user uploads them */
-    val uploadQueue: UploadQueue by lazy { UploadQueue(appContext) }
+    val uploadQueue: UploadQueue by lazy {
+        UploadQueue(appContext) { url -> galleryRepository.hasSavedLinkByUrl(url) }
+    }
 
     /**
      * The extension's synced browser cookies (1.0.49) — the mailbox row in
