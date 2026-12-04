@@ -27,9 +27,54 @@ data class AppSettings(
         const val DEFAULT_VIDEO_SOURCE = "filemoon"
         const val SORT_NEWEST = "newest"
         const val SORT_OLDEST = "oldest"
+        const val SORT_TITLE_ASC = "title-asc"
+        const val SORT_TITLE_DESC = "title-desc"
+        const val SORT_SIZE_DESC = "size-desc"
+        const val SORT_SIZE_ASC = "size-asc"
+        const val SORT_KIND = "kind"
+
+        /**
+         * The single stored value from 1.0.52 and earlier — one title
+         * order, no direction. It reads as title A–Z now; nothing ever
+         * writes it again.
+         */
         const val SORT_TITLE = "title"
 
-        val SORT_ORDERS = listOf(SORT_NEWEST, SORT_OLDEST, SORT_TITLE)
+        val SORT_ORDERS = listOf(
+            SORT_NEWEST,
+            SORT_OLDEST,
+            SORT_TITLE_ASC,
+            SORT_TITLE_DESC,
+            SORT_SIZE_DESC,
+            SORT_SIZE_ASC,
+            SORT_KIND,
+        )
+
+        /** the extension's SORT_OPTIONS labels, same values, same words */
+        val SORT_LABELS = mapOf(
+            SORT_NEWEST to "Newest added",
+            SORT_OLDEST to "Oldest added",
+            SORT_TITLE_ASC to "Title A-Z",
+            SORT_TITLE_DESC to "Title Z-A",
+            SORT_SIZE_DESC to "Largest file",
+            SORT_SIZE_ASC to "Smallest file",
+            SORT_KIND to "Media type",
+        )
+
+        fun sortLabel(order: String): String = SORT_LABELS[order] ?: SORT_LABELS[SORT_NEWEST].orEmpty()
+
+        /**
+         * A stored sort value, read back as a valid one: the legacy
+         * `"title"` becomes title A–Z, anything the app never wrote
+         * becomes newest (the extension's default branch). Only the
+         * read path normalizes — [GalleryViewModel.setSortOrder] still
+         * rejects an unknown value loudly instead of writing it.
+         */
+        fun normalizeSortOrder(value: String): String = when (value) {
+            SORT_TITLE -> SORT_TITLE_ASC
+            in SORT_ORDERS -> value
+            else -> SORT_NEWEST
+        }
     }
 }
 
@@ -48,7 +93,7 @@ class SettingsRepository(
         AppSettings(
             defaultGallerySource = prefs[KEY_GALLERY_SOURCE] ?: AppSettings.DEFAULT_GALLERY_SOURCE,
             defaultVideoSource = prefs[KEY_VIDEO_SOURCE] ?: AppSettings.DEFAULT_VIDEO_SOURCE,
-            sortOrder = prefs[KEY_SORT_ORDER] ?: AppSettings.SORT_NEWEST,
+            sortOrder = normalizeSortOrder(prefs[KEY_SORT_ORDER] ?: AppSettings.SORT_NEWEST),
             updateCheckEnabled = (prefs[KEY_UPDATE_CHECK] ?: "true").toBoolean(),
         )
     }

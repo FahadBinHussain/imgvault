@@ -16,18 +16,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +42,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +67,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import coil.decode.VideoFrameDecoder
 import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.core.time.isoDayOf
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.ui.grid.JustifiedGrid
@@ -93,6 +102,8 @@ fun GalleryScreen(
     onOpenTrash: () -> Unit = {},
     onOpenCollections: () -> Unit = {},
     onOpenItem: (MediaItem) -> Unit,
+    collectionId: String? = null,
+    collectionName: String? = null,
     modifier: Modifier = Modifier,
     viewModel: GalleryViewModel = viewModel(),
 ) {
@@ -102,6 +113,23 @@ fun GalleryScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
     val provider by viewModel.provider.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
+    val mediaFilter by viewModel.mediaFilter.collectAsStateWithLifecycle()
+    val kindCounts by viewModel.kindCounts.collectAsStateWithLifecycle()
+    val activeCollectionId by viewModel.collectionId.collectAsStateWithLifecycle()
+    val activeCollectionName by viewModel.collectionName.collectAsStateWithLifecycle()
+
+    // A collection opens the gallery already scoped to it — the route
+    // carries the id and the name, and the ViewModel holds the scope
+    // (not a screen-local remember: Navigation Compose disposes this
+    // screen off the top, and the scope must survive the back stack).
+    // Clearing the filter from the banner does NOT re-run this: the
+    // key is the route's id, which does not change while this screen
+    // is on top.
+    LaunchedEffect(collectionId) {
+        if (collectionId != null) {
+            viewModel.setCollectionFilter(collectionId, collectionName ?: collectionId)
+        }
+    }
 
     // The feed lives in the local cache (1.0.48) — the grid shows the
     // cached rows the moment it composes, and a delete in the detail
@@ -143,12 +171,42 @@ fun GalleryScreen(
         }
     }
 
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
     Scaffold(
         modifier = modifier,
         topBar = {
             TopAppBar(
                 title = { Text("ImgVault") },
                 actions = {
+                    // the sort lives HERE now, not only in Settings: the
+                    // extension's gallery has the same dropdown, and
+                    // picking an order re-sorts the open grid and writes
+                    // the same stored preference Settings reads.
+                    Box {
+                        IconButton(onClick = { sortMenuOpen = true }) {
+                            Icon(Icons.Filled.Sort, contentDescription = "Sort order")
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuOpen,
+                            onDismissRequest = { sortMenuOpen = false },
+                        ) {
+                            AppSettings.SORT_ORDERS.forEach { order ->
+                                DropdownMenuItem(
+                                    text = { Text(AppSettings.sortLabel(order)) },
+                                    leadingIcon = if (order == sortOrder) {
+                                        { Icon(Icons.Filled.Check, contentDescription = null) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        viewModel.setSortOrder(order)
+                                        sortMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = onOpenUpdate) {
                         Icon(Icons.Filled.SystemUpdate, contentDescription = "App update")
                     }
@@ -195,12 +253,58 @@ fun GalleryScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
 
+            // the collection scope, when one is active: the name the
+            // route carried, and the way back to all items. Back also
+            // works — this banner is the in-place way out.
+            if (activeCollectionId != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.Folder, contentDescription = null)
+                    Text(
+                        text = "Viewing collection: ${activeCollectionName ?: activeCollectionId}",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = viewModel::clearCollectionFilter) {
+                        Text("Show all")
+                    }
+                }
+            }
+
             Text(
-                text = "${items.size} items · sorted by $sortOrder",
+                text = "${items.size} items · ${AppSettings.sortLabel(sortOrder)}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
+
+            // the kind filter, with per-kind counts over the searched
+            // set — a chip shows how many items it would show, like
+            // the extension's gallery filter row.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GalleryFilter.MEDIA_FILTERS.forEach { kind ->
+                    FilterChip(
+                        selected = mediaFilter == kind,
+                        onClick = { viewModel.setMediaFilter(kind) },
+                        label = {
+                            Text("${KIND_FILTER_LABELS[kind]} (${kindCounts[kind] ?: 0})")
+                        },
+                    )
+                }
+            }
 
             Box(modifier = Modifier
                 .fillMaxWidth()
@@ -230,6 +334,16 @@ fun GalleryScreen(
         }
     }
 }
+
+/** the kind chip labels — the extension's MEDIA_FILTER_OPTIONS, pluralised */
+private val KIND_FILTER_LABELS = mapOf(
+    GalleryFilter.MEDIA_FILTER_ALL to "All",
+    "image" to "Images",
+    "video" to "Videos",
+    "audio" to "Audio",
+    "link" to "Links",
+    "scene" to "Scenes",
+)
 
 /**
  * The feed itself: date headers with the photo rows under them.

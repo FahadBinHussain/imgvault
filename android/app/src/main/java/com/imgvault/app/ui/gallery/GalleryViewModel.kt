@@ -60,6 +60,28 @@ class GalleryViewModel : ViewModel() {
     private val _sortOrder = MutableStateFlow(AppSettings.SORT_NEWEST)
     val sortOrder: StateFlow<String> = _sortOrder.asStateFlow()
 
+    /** the kind chip the grid is filtered to — "all" means no kind filter */
+    private val _mediaFilter = MutableStateFlow(GalleryFilter.MEDIA_FILTER_ALL)
+    val mediaFilter: StateFlow<String> = _mediaFilter.asStateFlow()
+
+    /**
+     * Per-kind counts over the searched set, BEFORE the kind filter —
+     * every chip shows how many items it would show. Keys are
+     * [GalleryFilter.MEDIA_FILTERS]; "all" is the searched total.
+     */
+    private val _kindCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val kindCounts: StateFlow<Map<String, Int>> = _kindCounts.asStateFlow()
+
+    /**
+     * The collection the grid is scoped to, or null for all items.
+     * The id scopes the feed; the name is only the banner text.
+     */
+    private val _collectionId = MutableStateFlow<String?>(null)
+    val collectionId: StateFlow<String?> = _collectionId.asStateFlow()
+
+    private val _collectionName = MutableStateFlow<String?>(null)
+    val collectionName: StateFlow<String?> = _collectionName.asStateFlow()
+
     init {
         viewModelScope.launch {
             // the stored preference decides the order AND the host the grid asks
@@ -151,6 +173,7 @@ class GalleryViewModel : ViewModel() {
 
     /** change the order and remember it, so the next launch starts the same way */
     fun setSortOrder(order: String) {
+        require(order in AppSettings.SORT_ORDERS) { "unknown sort order: $order" }
         viewModelScope.launch {
             settingsRepository.setSortOrder(order)
             _sortOrder.value = order
@@ -158,38 +181,48 @@ class GalleryViewModel : ViewModel() {
         }
     }
 
+    /** change the kind filter — the counts already on screen are unaffected */
+    fun setMediaFilter(filter: String) {
+        require(filter in GalleryFilter.MEDIA_FILTERS) { "unknown media filter: $filter" }
+        _mediaFilter.value = filter
+        recompute()
+    }
+
+    /** scope the feed to one collection; the banner names it */
+    fun setCollectionFilter(id: String, name: String) {
+        require(id.isNotBlank()) { "a collection filter needs a collection id" }
+        _collectionId.value = id
+        _collectionName.value = name.ifBlank { id }
+        recompute()
+    }
+
+    /** back to all items — the banner goes away with the scope */
+    fun clearCollectionFilter() {
+        _collectionId.value = null
+        _collectionName.value = null
+        recompute()
+    }
+
     private fun applySettings(settings: AppSettings) {
-        _sortOrder.value = settings.sortOrder
+        _sortOrder.value = AppSettings.normalizeSortOrder(settings.sortOrder)
         _provider.value = settings.defaultGallerySource
         recompute()
     }
 
     private fun recompute() {
-        val needle = _query.value.trim().lowercase()
-        val matching = if (needle.isEmpty()) {
+        val scoped = if (_collectionId.value == null) {
             _loaded.value
         } else {
-            _loaded.value.filter { it.matches(needle) }
+            _loaded.value.filter { it.collectionId == _collectionId.value }
         }
-        _items.value = sortItems(matching, _sortOrder.value)
+        val searched = with(GalleryFilter) { scoped.filter { it.matchesQuery(_query.value) } }
+        _kindCounts.value = GalleryFilter.kindCounts(searched)
+        _items.value = GalleryFilter.applyFilters(
+            items = _loaded.value,
+            query = _query.value,
+            sortOrder = _sortOrder.value,
+            mediaFilter = _mediaFilter.value,
+            collectionId = _collectionId.value,
+        )
     }
-
-    private fun sortItems(list: List<MediaItem>, order: String): List<MediaItem> = when (order) {
-        AppSettings.SORT_OLDEST -> list.sortedBy { it.sortKey() }
-        AppSettings.SORT_TITLE -> list.sortedBy { it.title.lowercase() }
-        else -> list.sortedByDescending { it.sortKey() }
-    }
-
-    /**
-     * The timestamps are ISO-8601 text, so a plain string compare is the
-     * chronological order — no date parsing, no timezone surprises.
-     */
-    private fun MediaItem.sortKey(): String =
-        internalAddedTimestamp.ifEmpty { creationDate }
-
-    private fun MediaItem.matches(needle: String): Boolean =
-        title.lowercase().contains(needle) ||
-            description.lowercase().contains(needle) ||
-            fileName.lowercase().contains(needle) ||
-            tags.any { it.lowercase().contains(needle) }
 }

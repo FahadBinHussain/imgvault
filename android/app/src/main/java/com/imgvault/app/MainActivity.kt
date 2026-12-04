@@ -1,6 +1,7 @@
 package com.imgvault.app
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
@@ -169,9 +170,18 @@ object Routes {
     const val QUEUE = "upload-queue"
     const val TRASH = "trash"
     const val COLLECTIONS = "collections"
+    const val GALLERY_COLLECTION = "gallery-collection/{collectionId}/{collectionName}"
 
     fun detail(itemId: String) = "detail/$itemId"
     fun vaultDetail(itemId: String) = "vault-detail/$itemId"
+
+    /**
+     * The gallery scoped to one collection. The name is URI-encoded —
+     * a collection name may hold spaces or a slash, and an unencoded
+     * slash would split the route.
+     */
+    fun galleryForCollection(collectionId: String, collectionName: String) =
+        "gallery-collection/$collectionId/${Uri.encode(collectionName)}"
 }
 
 @Composable
@@ -201,7 +211,33 @@ fun AppRoot(
             )
         }
         composable(Routes.COLLECTIONS) {
-            CollectionsScreen(onBack = { navController.popBackStack() })
+            CollectionsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenCollection = { collection ->
+                    navController.navigate(
+                        Routes.galleryForCollection(collection.id, collection.name),
+                    )
+                },
+            )
+        }
+        composable(
+            route = Routes.GALLERY_COLLECTION,
+            arguments = listOf(
+                navArgument("collectionId") { type = NavType.StringType },
+                navArgument("collectionName") { type = NavType.StringType },
+            ),
+        ) { entry ->
+            GalleryScreen(
+                onOpenVault = { navController.navigate(Routes.VAULT) },
+                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onOpenUpdate = { navController.navigate(Routes.UPDATE) },
+                onOpenQueue = { navController.navigate(Routes.QUEUE) },
+                onOpenTrash = { navController.navigate(Routes.TRASH) },
+                onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
+                onOpenItem = { item -> navController.navigate(Routes.detail(item.id)) },
+                collectionId = entry.arguments?.getString("collectionId"),
+                collectionName = entry.arguments?.getString("collectionName"),
+            )
         }
         composable(Routes.TRASH) {
             TrashScreen(onBack = { navController.popBackStack() })

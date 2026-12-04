@@ -2,6 +2,7 @@
 
 package com.imgvault.app.ui.collections
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,12 +48,13 @@ import com.imgvault.app.data.collections.Collection
  *
  * Each row names the collection and how many items it holds (the stored
  * `image_count`, kept by the item operations — trash, restore, assign).
- * Tapping a row does NOT open the collection in the gallery: the
- * collection filter is a later batch, and this screen is CRUD only.
+ * Tapping a row opens the collection in the gallery, scoped to that
+ * collection's items, with a banner and a way back to all items.
  */
 @Composable
 fun CollectionsScreen(
     onBack: () -> Unit,
+    onOpenCollection: (Collection) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: CollectionsViewModel = viewModel(),
 ) {
@@ -159,6 +161,7 @@ fun CollectionsScreen(
                                             }
                                         }
                                     },
+                                    modifier = Modifier.clickable { onOpenCollection(collection) },
                                 )
                             }
                         }

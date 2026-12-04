@@ -775,7 +775,7 @@ placeholder: the app cannot mint a fresh TeraBox dlink (that needs the
 extension's hidden-tab jsToken scrape, which cannot run here — see
 `web/src/lib/vaultBlobSource.js`). That is a data limit, not a code bug.
 
-## Collections — CRUD + assign + counts (feature/collections, unreleased)
+## 1.0.52 — collections: CRUD + assign + counts (2026-12-04)
 
 **Scope:** the collections table only — list, create, rename, delete, and
 assigning an item to a collection from its detail screen, with the stored
@@ -1008,3 +1008,87 @@ port, the account is not exercised. No JDK/kotlinc on the VM, so CI
 upload → gallery tile; uDrop video upload → plays from the direct
 URL; modal rows enable/disable with the keys set/blank). The
 Filemoon live check waits on the account restore.
+
+## Gallery search / sort / kind / collection filters (feature/search-sort-filter, unreleased — version assigned at merge)
+
+**Problem:** the gallery searched only title/description/fileName/tags,
+sorted only newest/oldest/title (changeable only in Settings, gallery
+showed read-only text), had no kind filter, and parsed `collection_id`
+without ever using it — while the extension has all four
+(`GalleryPage.jsx`).
+
+**Fix — one pure file owns the rules:** `ui/gallery/GalleryFilter.kt`
+(no Android dependencies, so the JVM tests pin it without a database
+or a ViewModel — the ViewModel reads from `ServiceLocator` and cannot
+be built in a JVM test):
+- search (`matchesQuery`): the extension's fields — pageTitle,
+  description, tags, sourceImageUrl, sourcePageUrl, linkUrl
+  (`GalleryPage.jsx:920-932`) — plus the row's own fileName (kept, so
+  a query that matched before still matches) and linkUrlCanonical.
+  Still in-memory over the loaded list; the Room cache stays the
+  source of truth, never a second Neon query.
+- sort (`sortMediaItems`): all 7 extension modes (`SORT_OPTIONS`,
+  `GalleryPage.jsx:130-139`) with the same keys — date from
+  `internalAddedTimestamp` falling back to `creationDate` (ISO text,
+  plain string compare), title from pageTitle || fileName || linkUrl
+  || sourcePageUrl || "Untitled", size from `fileSize` (null = 0),
+  kind from image < video < audio < link < scene. Ties keep input
+  order (the extension's `result || a.index - b.index`); unknown
+  mode sorts as newest, the extension's default branch.
+- kind (`mediaKind`): port of `getMediaItemKind`
+  (`packages/shared/mediaFieldRegistry.js`) — audio BEFORE video (a
+  song carries the video hosts' links), a 3D extension / `model/`
+  mime / spzUrl is a scene, a linkUrl is a link. The Android row has
+  no `isAudio` column and no `_decryptedMeta` (gallery rows are
+  plaintext), so those branches read `fileType` / `encryptedMimeType`.
+- collection: `applyFilters` scopes by `collectionId` first, then
+  search, then kind, then sort. The kind counts (`kindCounts`) are
+  taken over the searched set BEFORE the kind filter, exactly like
+  the extension's `mediaFilterCounts` — every chip shows how many
+  items it would show.
+- `AppSettings` gains the 7 sort values (`title-asc`, `title-desc`,
+  `size-desc`, `size-asc`, `kind`) + `SORT_LABELS` (the extension's
+  labels, same words) + `normalizeSortOrder`. The single stored value
+  from 1.0.52 and earlier, `"title"`, reads as title A–Z; nothing
+  ever writes it again. Settings keeps working — its dropdown reads
+  the same `SORT_ORDERS` list, now 7 long.
+- `GalleryViewModel`: `mediaFilter` / `kindCounts` / `collectionId` /
+  `collectionName` flows; `setSortOrder` / `setMediaFilter` reject an
+  unknown value loudly (`require`, no silent fallback);
+  `setCollectionFilter(id, name)` / `clearCollectionFilter()`.
+- `GalleryScreen`: a sort dropdown in the top bar (same 7 labels,
+  checkmark on the current one — picking one writes the same stored
+  preference Settings reads), a horizontally scrolling kind-chip row
+  with per-kind counts, and a "Viewing collection: X" banner with a
+  "Show all" button when scoped. The status line now shows the sort
+  label, not the raw stored value.
+- `CollectionsScreen`: tapping a row opens the gallery scoped to
+  that collection (`onOpenCollection`); rename/delete buttons
+  unchanged. New route `gallery-collection/{collectionId}/
+  {collectionName}` (`MainActivity`, name URI-encoded — a name may
+  hold a space or a slash); the scope lives in the ViewModel, not a
+  screen-local `remember` (1.0.45 lesson — Navigation Compose
+  disposes the screen off the top). No collections CRUD rebuilt.
+
+**Traps:** `GalleryFilter`'s `matchesQuery` / `mediaKind` are member
+extensions of the object — outside it they need an explicit receiver
+(`with(GalleryFilter) { … }` in the ViewModel, an import in the
+test). `applyFilters` re-runs the collection+search pass the
+ViewModel already ran for the counts — deliberate, the counts need
+the pre-kind list and the pipeline needs one entry point.
+
+**Tests:** `GalleryFilterTest` (38 cases) — search on every field
+(title, description, tag, sourceImageUrl, sourcePageUrl, linkUrl,
+linkUrlCanonical, fileName, case-insensitive, no-match, blank);
+all 7 sorts incl. ties, the title fallback chain, null size = 0,
+unknown mode → newest, legacy `"title"` → title A–Z; kind incl.
+audio-before-video, video-with-image-mime → image, linkUrl-only →
+link, spzUrl / `.glb` → scene; kind counts; collection scoping
+(incl. null-collection items excluded); the composed pipeline;
+unknown media filter throws.
+
+**Not verified here:** no JDK/Gradle on this VM, so no local test run —
+CI (`:app:testDebugUnitTest`) is the verifier at merge. Not
+phone-tested: the gallery dropdown, chips, and collection open/banner
+against the live feed.
+
