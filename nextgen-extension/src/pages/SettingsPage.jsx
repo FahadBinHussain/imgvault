@@ -279,6 +279,8 @@ export default function SettingsPage() {
   const [cookieSyncLastPushAt] = useChromeStorage('cookieSyncLastPushAt', '', 'local');
   const [cookieSyncLastPushCount] = useChromeStorage('cookieSyncLastPushCount', null, 'local');
   const [cookieSyncLastPushStatus] = useChromeStorage('cookieSyncLastPushStatus', '', 'local');
+  const [cookieSyncPushesToday] = useChromeStorage('cookieSyncPushesToday', null, 'local');
+  const [cookieSyncLastSkip] = useChromeStorage('cookieSyncLastSkip', null, 'local');
   const [newSyncKey, setNewSyncKey] = useState('');
   const [showNewSyncKey, setShowNewSyncKey] = useState(false);
   const [syncKeyQr, setSyncKeyQr] = useState('');
@@ -317,7 +319,11 @@ export default function SettingsPage() {
         setPushSyncStatus(
           r.data?.status === 'pushed'
             ? `Pushed ${r.data.cookieCount} session cookies.`
-            : `Skipped: ${r.data?.reason || 'not ready'}.`,
+            : `Skipped: ${{
+                unchanged: 'unchanged — same sessions as the last push.',
+                'too-soon': 'too-soon — pushed less than 15 minutes ago.',
+                'cap-hit': 'cap-hit — daily cap of 100 pushes reached.',
+              }[r.data?.reason] || `${r.data?.reason || 'not ready'}.`}`,
         );
       } else {
         setPushSyncStatus(`Push failed: ${r?.error || 'unknown error'}`);
@@ -636,7 +642,7 @@ export default function SettingsPage() {
                 </button>
               </div>
               <p className="text-[12px] mt-1" style={{ color: cookieSyncKey ? 'var(--color-success)' : 'oklch(from var(--color-base-content) l c h / 0.45)' }}>
-                {cookieSyncKey ? 'Sync key is set. Sessions push automatically when you log in, and once a day.' : 'No sync key yet — generate one to start syncing.'}
+                {cookieSyncKey ? 'Sync key is set. Sessions push automatically when they change (at most every 15 minutes, max 100/day), and once a day.' : 'No sync key yet — generate one to start syncing.'}
               </p>
               {newSyncKey && (
                 <div className="mt-3 p-4 rounded-xl" style={{ background: 'oklch(from var(--color-error) l c h / 0.06)', border: '1px solid oklch(from var(--color-error) l c h / 0.15)' }}>
@@ -675,6 +681,14 @@ export default function SettingsPage() {
                   ? `${new Date(cookieSyncLastPushAt).toLocaleString()} — ${cookieSyncLastPushCount ?? '?'} session cookies (${cookieSyncLastPushStatus || 'pushed'})`
                   : 'Never pushed yet.'}
               </p>
+              <p className="text-[12px] mt-1" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.45)' }}>
+                {`Pushes today: ${cookieSyncPushesToday?.day === new Date().toISOString().slice(0, 10) ? cookieSyncPushesToday.count || 0 : 0} / 100 — unchanged sessions never push.`}
+              </p>
+              {cookieSyncLastSkip?.reason && (
+                <p className="text-[12px] mt-1" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.45)' }}>
+                  {`Last skipped ${cookieSyncLastSkip.at ? new Date(cookieSyncLastSkip.at).toLocaleString() : ''} — ${cookieSyncLastSkip.reason}.`}
+                </p>
+              )}
               {pushSyncStatus && <p className="text-[12px] font-medium mt-2" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.55)' }}>{pushSyncStatus}</p>}
             </motion.div>
           </motion.div>

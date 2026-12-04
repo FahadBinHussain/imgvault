@@ -15,12 +15,25 @@ import {
   parseSyncKey,
 } from '../../packages/shared/vaultCrypto.js';
 import {
+  COOKIE_SYNC_DAILY_CAP,
+  COOKIE_SYNC_LAST_PUSHED_HASH_KEY,
+  COOKIE_SYNC_LAST_PUSHED_IDENTITIES_KEY,
+  COOKIE_SYNC_LAST_PUSHED_KEY_HASH_KEY,
+  COOKIE_SYNC_LAST_PUSH_AT_KEY,
+  COOKIE_SYNC_LAST_SKIP_KEY,
+  COOKIE_SYNC_MIN_INTERVAL_MS,
+  COOKIE_SYNC_PUSHES_TODAY_KEY,
   buildCookieBlobPlaintext,
   decryptCookieBlobString,
   encryptCookieBlobString,
   filterSessionCookies,
+  fingerprintCookieSet,
+  fingerprintKeyBytes,
   isSyncCookieChange,
   pushCookieSync,
+  sessionKeysChanged,
+  shouldPushCookieSync,
+  utcDayString,
 } from '../src/utils/cookieSync.js';
 
 const dir = dirname(fileURLToPath(import.meta.url));
@@ -287,14 +300,14 @@ describe('background + manifest wiring (source pins)', () => {
   const background = readFileSync(join(extDir, 'src/background/background.js'), 'utf8');
   const manifest = JSON.parse(readFileSync(join(extDir, 'public/manifest.json'), 'utf8'));
 
-  test('manifest carries the alarms permission and is at least 2.19.53', () => {
+  test('manifest carries the alarms permission and is at least 2.19.58', () => {
     // Floor, not an exact pin: the vault-modal agent shares this repo and
-    // bumps the version on its own releases — 2.19.53 was this feature's
-    // version, 2.19.54 is already on disk from their bump on top of it.
+    // bumps the version on its own releases — 2.19.57 was the cookie-sync
+    // version, 2.19.58 is this quota-guard release.
     const [maj, min, patch] = manifest.version.split('.').map(Number);
     assert.ok(
-      maj > 2 || (maj === 2 && min > 19) || (maj === 2 && min === 19 && patch >= 53),
-      `expected manifest >= 2.19.53, got ${manifest.version}`,
+      maj > 2 || (maj === 2 && min > 19) || (maj === 2 && min === 19 && patch >= 58),
+      `expected manifest >= 2.19.58, got ${manifest.version}`,
     );
     assert.ok(manifest.permissions.includes('alarms'));
     assert.ok(manifest.permissions.includes('cookies'));
@@ -330,5 +343,268 @@ describe('background + manifest wiring (source pins)', () => {
     assert.match(settings, /shown only once/);
     assert.match(settings, /QRCode\.toDataURL/);
     assert.match(settings, /useChromeStorage\('cookieSyncKey', '', 'local'\)/);
+  });
+
+  test('the quota guards are pinned in source (cap 100/day, 15-min interval)', () => {
+    const cookieSync = readFileSync(join(extDir, 'src/utils/cookieSync.js'), 'utf8');
+    assert.match(cookieSync, /COOKIE_SYNC_DAILY_CAP = 100/);
+    assert.match(cookieSync, /COOKIE_SYNC_MIN_INTERVAL_MS = 15 \* 60 \* 1000/);
+    assert.match(cookieSync, /shouldPushCookieSync/);
+    assert.match(cookieSync, /fingerprintCookieSet/);
+    assert.match(cookieSync, /sessionKeysChanged/);
+  });
+
+  test('the settings page shows pushes today + the last skip reason', () => {
+    const settings = readFileSync(join(extDir, 'src/pages/SettingsPage.jsx'), 'utf8');
+    assert.match(settings, /Pushes today:/);
+    assert.match(settings, /cookieSyncPushesToday/);
+    assert.match(settings, /cookieSyncLastSkip/);
+    assert.match(settings, /Last skipped/);
+  });
+});
+
+// --- quota guards (2.19.58): value-compare, 15-min interval, 100/day cap ---
+describe('shouldPushCookieSync (pure decider)', () => {
+  const base = {
+    prevFingerprint: 'aaa',
+    nextFingerprint: 'bbb',
+    keyChanged: false,
+    sessionChanged: false,
+    lastPushAtMs: Date.parse('2026-12-04T00:00:00.000Z'),
+    nowMs: Date.parse('2026-12-04T00:20:00.000Z'),
+    pushesToday: 1,
+  };
+
+  test('unchanged set skips, even with a fresh clock', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, nextFingerprint: 'aaa' }),
+      { decision: 'skip', reason: 'unchanged' },
+    );
+  });
+
+  test('changed value after the interval pushes', () => {
+    assert.deepEqual(shouldPushCookieSync(base), { decision: 'push' });
+  });
+
+  test('changed value inside 15 minutes skips too-soon', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, nowMs: Date.parse('2026-12-04T00:05:00.000Z') }),
+      { decision: 'skip', reason: 'too-soon' },
+    );
+  });
+
+  test('a session cookie appearing inside 15 minutes pushes through', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, sessionChanged: true, nowMs: Date.parse('2026-12-04T00:05:00.000Z') }),
+      { decision: 'push' },
+    );
+  });
+
+  test('a session cookie disappearing inside 15 minutes pushes through', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, sessionChanged: true, nowMs: Date.parse('2026-12-04T00:01:00.000Z') }),
+      { decision: 'push' },
+    );
+  });
+
+  test('a new key forces a push even with an unchanged set', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, keyChanged: true, nextFingerprint: 'aaa' }),
+      { decision: 'push' },
+    );
+  });
+
+  test('the daily cap binds everything, even a login', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, sessionChanged: true, pushesToday: 100 }),
+      { decision: 'skip', reason: 'cap-hit' },
+    );
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, pushesToday: 101 }),
+      { decision: 'skip', reason: 'cap-hit' },
+    );
+  });
+
+  test('no previous push (first push) always pushes', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, prevFingerprint: null, lastPushAtMs: null, pushesToday: 0 }),
+      { decision: 'push' },
+    );
+  });
+
+  test('exactly at the 15-minute mark the interval no longer binds', () => {
+    assert.deepEqual(
+      shouldPushCookieSync({ ...base, nowMs: Date.parse('2026-12-04T00:15:00.000Z') }),
+      { decision: 'push' },
+    );
+  });
+
+  test('the constants are what the decider defaults to', () => {
+    assert.equal(COOKIE_SYNC_DAILY_CAP, 100);
+    assert.equal(COOKIE_SYNC_MIN_INTERVAL_MS, 15 * 60 * 1000);
+    assert.equal(utcDayString(Date.parse('2026-12-04T23:30:00.000Z')), '2026-12-04');
+  });
+});
+
+describe('sessionKeysChanged + fingerprintCookieSet', () => {
+  test('same identities with different values is not a session change', () => {
+    assert.equal(
+      sessionKeysChanged(
+        ['.instagram.com|csrftoken|/'],
+        [{ domain: '.instagram.com', name: 'csrftoken', path: '/' }],
+      ),
+      false,
+    );
+  });
+
+  test('an added or removed identity is a session change', () => {
+    const ig = { domain: '.instagram.com', name: 'sessionid', path: '/' };
+    const fb = { domain: '.facebook.com', name: 'c_user', path: '/' };
+    assert.equal(sessionKeysChanged(['.instagram.com|sessionid|/'], [ig, fb]), true);
+    assert.equal(
+      sessionKeysChanged(['.instagram.com|sessionid|/', '.facebook.com|c_user|/'], [ig]),
+      true,
+    );
+  });
+
+  test('fingerprint is stable for the same set and differs on a value change', async () => {
+    const a = [{ name: 'sessionid', value: 'x', domain: '.instagram.com', path: '/', secure: true, hostOnly: false, expirationDate: 0 }];
+    const b = [{ name: 'sessionid', value: 'x', domain: '.instagram.com', path: '/', secure: true, hostOnly: false, expirationDate: 0 }];
+    const c = [{ name: 'sessionid', value: 'y', domain: '.instagram.com', path: '/', secure: true, hostOnly: false, expirationDate: 0 }];
+    assert.equal(await fingerprintCookieSet(a), await fingerprintCookieSet(b));
+    assert.notEqual(await fingerprintCookieSet(a), await fingerprintCookieSet(c));
+  });
+});
+
+describe('pushCookieSync quota guards (fake guard store)', () => {
+  function fakeSqlRecorder() {
+    const calls = [];
+    const sql = async (strings, ...values) => {
+      calls.push({ text: strings.join('?'), values });
+      return [];
+    };
+    return { sql, calls };
+  }
+
+  function fakeGuardStore(seed = {}) {
+    const data = { ...seed };
+    return {
+      data,
+      get: async (keys) => {
+        const out = {};
+        for (const k of keys) if (k in data) out[k] = data[k];
+        return out;
+      },
+      set: async (obj) => { Object.assign(data, obj); },
+    };
+  }
+
+  const igSession = (value = 'ig-session') => ({ name: 'sessionid', value, domain: '.instagram.com', path: '/', secure: true, host_only: false, expiration_date: 0 });
+  const igCsrf = (value = 'csrf-A') => ({ name: 'csrftoken', value, domain: '.instagram.com', path: '/', secure: true, host_only: false, expiration_date: 0 });
+  const fbUser = (value = 'fb-user') => ({ name: 'c_user', value, domain: '.facebook.com', path: '/', secure: true, host_only: false, expiration_date: 0 });
+
+  const collectorFor = (byUrl) => (url) => {
+    if (url.includes('instagram')) return Promise.resolve(byUrl.instagram || []);
+    if (url.includes('facebook')) return Promise.resolve(byUrl.facebook || []);
+    return Promise.resolve([]);
+  };
+
+  const T0 = '2026-12-04T00:00:00.000Z';
+  const T0ms = Date.parse(T0);
+  const at = (minutes) => new Date(T0ms + minutes * 60 * 1000).toISOString();
+
+  async function pushWith(store, sql, key, byUrl, minutes) {
+    return pushCookieSync(
+      { ensureNeonReady: () => sql },
+      key,
+      {
+        getCookiesForYtDlp: collectorFor(byUrl),
+        pushedAt: at(minutes),
+        nowMs: T0ms + minutes * 60 * 1000,
+        guardStore: store,
+      },
+    );
+  }
+
+  test('first push writes; an identical second push skips unchanged with no new sql calls', async () => {
+    const { sql, calls } = fakeSqlRecorder();
+    const store = fakeGuardStore();
+    const byUrl = { instagram: [igSession(), igCsrf()], facebook: [fbUser()] };
+    const r1 = await pushWith(store, sql, keyBytes(), byUrl, 0);
+    assert.equal(r1.status, 'pushed');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(store.data[COOKIE_SYNC_PUSHES_TODAY_KEY], { day: '2026-12-04', count: 1 });
+    const r2 = await pushWith(store, sql, keyBytes(), byUrl, 5);
+    assert.deepEqual(r2, { status: 'skipped', reason: 'unchanged', cookieCount: 3 });
+    assert.equal(calls.length, 2);
+    assert.equal(store.data[COOKIE_SYNC_LAST_SKIP_KEY].reason, 'unchanged');
+  });
+
+  test('a csrftoken value rotation inside 15 minutes skips too-soon', async () => {
+    const { sql, calls } = fakeSqlRecorder();
+    const store = fakeGuardStore();
+    await pushWith(store, sql, keyBytes(), { instagram: [igSession(), igCsrf('csrf-A')] }, 0);
+    const r = await pushWith(store, sql, keyBytes(), { instagram: [igSession(), igCsrf('csrf-B')] }, 5);
+    assert.deepEqual(r, { status: 'skipped', reason: 'too-soon', cookieCount: 2 });
+    assert.equal(calls.length, 2);
+    assert.equal(store.data[COOKIE_SYNC_LAST_SKIP_KEY].reason, 'too-soon');
+  });
+
+  test('a session cookie appearing inside 15 minutes pushes through', async () => {
+    const { sql, calls } = fakeSqlRecorder();
+    const store = fakeGuardStore();
+    await pushWith(store, sql, keyBytes(), { instagram: [igSession()] }, 0);
+    const r = await pushWith(store, sql, keyBytes(), { instagram: [igSession()], facebook: [fbUser()] }, 5);
+    assert.equal(r.status, 'pushed');
+    assert.equal(calls.length, 4);
+  });
+
+  test('a session cookie disappearing inside 15 minutes pushes through', async () => {
+    const { sql, calls } = fakeSqlRecorder();
+    const store = fakeGuardStore();
+    await pushWith(store, sql, keyBytes(), { instagram: [igSession()], facebook: [fbUser()] }, 0);
+    const r = await pushWith(store, sql, keyBytes(), { instagram: [igSession()] }, 5);
+    assert.equal(r.status, 'pushed');
+    assert.equal(calls.length, 4);
+  });
+
+  test('the 101st push of the day is refused with cap-hit and no sql calls', async () => {
+    const { sql, calls } = fakeSqlRecorder();
+    const otherKey = generateSyncKeyBytes();
+    const store = fakeGuardStore({
+      [COOKIE_SYNC_PUSHES_TODAY_KEY]: { day: '2026-12-04', count: 100 },
+      [COOKIE_SYNC_LAST_PUSHED_HASH_KEY]: 'old-fingerprint',
+      [COOKIE_SYNC_LAST_PUSHED_KEY_HASH_KEY]: await fingerprintKeyBytes(otherKey),
+      [COOKIE_SYNC_LAST_PUSHED_IDENTITIES_KEY]: [],
+      [COOKIE_SYNC_LAST_PUSH_AT_KEY]: at(-60),
+    });
+    const r = await pushWith(store, sql, keyBytes(), { instagram: [igSession()] }, 0);
+    assert.deepEqual(r, { status: 'skipped', reason: 'cap-hit', cookieCount: 1 });
+    assert.equal(calls.length, 0);
+    assert.equal(store.data[COOKIE_SYNC_LAST_SKIP_KEY].reason, 'cap-hit');
+  });
+
+  test('yesterday at the cap does not block today', async () => {
+    const { sql, calls } = fakeSqlRecorder();
+    const store = fakeGuardStore({
+      [COOKIE_SYNC_PUSHES_TODAY_KEY]: { day: '2026-12-03', count: 100 },
+    });
+    const r = await pushWith(store, sql, keyBytes(), { instagram: [igSession()] }, 0);
+    assert.equal(r.status, 'pushed');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(store.data[COOKIE_SYNC_PUSHES_TODAY_KEY], { day: '2026-12-04', count: 1 });
+  });
+
+  test('a new sync key forces a push even with an unchanged set', async () => {
+    const { sql, calls } = fakeSqlRecorder();
+    const store = fakeGuardStore();
+    const byUrl = { instagram: [igSession(), igCsrf()] };
+    const keyA = generateSyncKeyBytes();
+    const r1 = await pushWith(store, sql, keyA, byUrl, 0);
+    assert.equal(r1.status, 'pushed');
+    const keyB = generateSyncKeyBytes();
+    const r2 = await pushWith(store, sql, keyB, byUrl, 5);
+    assert.equal(r2.status, 'pushed');
+    assert.equal(calls.length, 4);
   });
 });

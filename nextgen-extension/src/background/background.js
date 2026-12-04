@@ -67,6 +67,8 @@ import {
   COOKIE_SYNC_LAST_PUSH_AT_KEY,
   COOKIE_SYNC_LAST_PUSH_COUNT_KEY,
   COOKIE_SYNC_LAST_PUSH_STATUS_KEY,
+  COOKIE_SYNC_LAST_SKIP_KEY,
+  COOKIE_SYNC_PUSHES_TODAY_KEY,
   isSyncCookieChange,
   pushCookieSync,
 } from '../utils/cookieSync.js';
@@ -7241,7 +7243,13 @@ class ImgVaultServiceWorker {
       COOKIE_SYNC_LAST_PUSH_AT_KEY,
       COOKIE_SYNC_LAST_PUSH_COUNT_KEY,
       COOKIE_SYNC_LAST_PUSH_STATUS_KEY,
+      COOKIE_SYNC_PUSHES_TODAY_KEY,
+      COOKIE_SYNC_LAST_SKIP_KEY,
     ]);
+    // The daily counter belongs to its UTC day — a stale day reads as 0.
+    const today = new Date().toISOString().slice(0, 10);
+    const pushesTodayRaw = stored?.[COOKIE_SYNC_PUSHES_TODAY_KEY];
+    const lastSkip = stored?.[COOKIE_SYNC_LAST_SKIP_KEY] || null;
     return {
       hasKey: Boolean(stored?.[COOKIE_SYNC_KEY_STORAGE_KEY]),
       lastPushAt: stored?.[COOKIE_SYNC_LAST_PUSH_AT_KEY] || null,
@@ -7249,6 +7257,9 @@ class ImgVaultServiceWorker {
         ? stored[COOKIE_SYNC_LAST_PUSH_COUNT_KEY]
         : null,
       lastPushStatus: stored?.[COOKIE_SYNC_LAST_PUSH_STATUS_KEY] || null,
+      pushesToday: pushesTodayRaw?.day === today ? pushesTodayRaw.count || 0 : 0,
+      lastSkipAt: lastSkip?.at || null,
+      lastSkipReason: lastSkip?.reason || null,
     };
   }
 
