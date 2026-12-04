@@ -2,6 +2,9 @@ package com.imgvault.app.data
 
 import android.util.Log
 import com.imgvault.app.core.neon.NeonClient
+import com.imgvault.app.core.neon.asBooleanOrFalse
+import com.imgvault.app.core.neon.asJsonObjectOrEmpty
+import com.imgvault.app.core.neon.asTextOrEmpty
 import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.data.cache.GalleryCache
 import com.imgvault.app.data.cache.GallerySyncOutcome
@@ -9,6 +12,8 @@ import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.toMediaItem
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.trash.TrashLogic
+import com.imgvault.app.data.upload.SavedLinkRow
+import com.imgvault.app.data.upload.isSavedLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
@@ -75,6 +80,27 @@ class GalleryRepository(
     suspend fun getAllForDuplicateCheck(): List<MediaItem> = withContext(Dispatchers.IO) {
         val rows = client().query(DUPLICATE_CHECK_SQL)
         rows.map { it.toMediaItem() }
+    }
+
+    /**
+     * The extension's `hasSavedLinkByUrlNeon` (`storage.js:2576`): is this
+     * URL already saved as a link? Active link rows only (`deleted_at is
+     * null`) — a TRASHED link does NOT block a re-share — and vaulted
+     * rows never count. The URL matching itself is the pure [isSavedLink].
+     */
+    suspend fun hasSavedLinkByUrl(url: String): Boolean = withContext(Dispatchers.IO) {
+        val rows = client().query(SAVED_LINK_SQL)
+        isSavedLink(
+            url,
+            rows.map { row ->
+                SavedLinkRow(
+                    linkUrl = row["link_url"].asTextOrEmpty(),
+                    sourcePageUrl = row["source_page_url"].asTextOrEmpty(),
+                    linkUrlCanonical = row["link_url_canonical"].asTextOrEmpty(),
+                    isVaulted = row["extra_metadata"].asJsonObjectOrEmpty()["isVaulted"].asBooleanOrFalse(),
+                )
+            },
+        )
     }
 
     // ------------------------------------------------------------------
@@ -274,12 +300,16 @@ class GalleryRepository(
         height: Int = 0,
         sourceImageUrl: String = "",
         sourcePageUrl: String = "",
+        /** video length in seconds, from the file header (1.0.50) — null when unprobed */
+        durationSec: Double? = null,
+        /** where the file type came from — "Share intent MIME type" / "File extension" (1.0.50) */
+        fileTypeSource: String = "",
+        /** the file's own date (`file.lastModified()`, the share/receive time for a download) */
+        creationDate: String? = null,
+        /** where the creation date came from — "OS lastModified" (1.0.50) */
+        creationDateSource: String = "",
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
-        val kind = if (isVideo) "video" else "image"
-        val fileType = fileName.substringAfterLast('.', "").ifBlank {
-            mimeType.substringAfter('/', "").ifBlank { kind }
-        }
         val extra = buildString {
             append("{")
             append("\"source\":\"android-share\"")
@@ -318,40 +348,40 @@ class GalleryRepository(
             }
             append("}")
         }
-        val sql = """
-            insert into public.media_items
-              (id, kind, is_video, is_link, page_title, file_name, file_size,
-               file_type, internal_added_timestamp, creation_date, extra_metadata,
-               sha256, p_hash, a_hash, d_hash, width, height,
-               source_image_url, source_page_url)
-            values (${'$'}1, ${'$'}2, ${'$'}3, false, ${'$'}4, ${'$'}5, ${'$'}6,
-                    ${'$'}7, ${'$'}8, ${'$'}8, ${'$'}9::jsonb,
-                    ${'$'}10, ${'$'}11, ${'$'}12, ${'$'}13, ${'$'}14, ${'$'}15,
-                    ${'$'}16, ${'$'}17)
-            on conflict (id) do nothing
-        """.trimIndent()
-        client().query(
-            sql,
-            listOf(
-                JsonPrimitive(id),
-                JsonPrimitive(kind),
-                JsonPrimitive(isVideo),
-                JsonPrimitive(title),
-                JsonPrimitive(fileName),
-                JsonPrimitive(sizeBytes),
-                JsonPrimitive(fileType),
-                JsonPrimitive(now),
-                JsonPrimitive(extra),
-                JsonPrimitive(sha256),
-                JsonPrimitive(pHash),
-                JsonPrimitive(aHash),
-                JsonPrimitive(dHash),
-                if (width > 0) JsonPrimitive(width) else JsonNull,
-                if (height > 0) JsonPrimitive(height) else JsonNull,
-                JsonPrimitive(sourceImageUrl),
-                JsonPrimitive(sourcePageUrl),
-            ),
+        val (sql, params) = buildInsertUploadedItemQuery(
+            id = id,
+            title = title,
+            fileName = fileName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            isVideo = isVideo,
+            teraboxPath = teraboxPath,
+            teraboxFsId = teraboxFsId,
+            teraboxDirectUrl = teraboxDirectUrl,
+            teraboxWatchUrl = teraboxWatchUrl,
+            thumbUrl = thumbUrl,
+            telegramFileId = telegramFileId,
+            telegramMessageId = telegramMessageId,
+            imgbbUrl = imgbbUrl,
+            imgbbDeleteUrl = imgbbDeleteUrl,
+            imgbbThumbUrl = imgbbThumbUrl,
+            imgbbDisplayUrl = imgbbDisplayUrl,
+            sha256 = sha256,
+            pHash = pHash,
+            aHash = aHash,
+            dHash = dHash,
+            width = width,
+            height = height,
+            sourceImageUrl = sourceImageUrl,
+            sourcePageUrl = sourcePageUrl,
+            durationSec = durationSec,
+            fileTypeSource = fileTypeSource,
+            creationDate = creationDate,
+            creationDateSource = creationDateSource,
+            extra = extra,
+            now = now,
         )
+        client().query(sql, params)
     }
 
     /**
@@ -422,6 +452,102 @@ class GalleryRepository(
 
     companion object {
         /**
+         * The gallery insert as pure SQL + params (1.0.50) — the Neon call
+         * itself needs a database, but the SHAPE is pinned by unit tests
+         * (`GalleryRepositoryTest`): the duration / file-type-source /
+         * creation-date columns land, in order, with the right values.
+         *
+         * `creation_date` is the file's own date when the caller has one
+         * (`file.lastModified()` — the share/receive time for a
+         * downloaded link file), else the insert time — and the source
+         * column says which one it is, never faked: a date with no named
+         * source reads "OS lastModified" (the only producer), a missing
+         * date reads "Current timestamp (share/receive time)".
+         */
+        @Suppress("LongParameterList")
+        fun buildInsertUploadedItemQuery(
+            id: String,
+            title: String,
+            fileName: String,
+            mimeType: String,
+            sizeBytes: Long,
+            isVideo: Boolean,
+            teraboxPath: String = "",
+            teraboxFsId: String = "",
+            teraboxDirectUrl: String = "",
+            teraboxWatchUrl: String = "",
+            thumbUrl: String = "",
+            telegramFileId: String = "",
+            telegramMessageId: Long = 0L,
+            imgbbUrl: String = "",
+            imgbbDeleteUrl: String = "",
+            imgbbThumbUrl: String = "",
+            imgbbDisplayUrl: String = "",
+            sha256: String = "",
+            pHash: String = "",
+            aHash: String = "",
+            dHash: String = "",
+            width: Int = 0,
+            height: Int = 0,
+            sourceImageUrl: String = "",
+            sourcePageUrl: String = "",
+            durationSec: Double? = null,
+            fileTypeSource: String = "",
+            creationDate: String? = null,
+            creationDateSource: String = "",
+            extra: String,
+            now: String,
+        ): Pair<String, List<JsonElement>> {
+            val kind = if (isVideo) "video" else "image"
+            val fileType = fileName.substringAfterLast('.', "").ifBlank {
+                mimeType.substringAfter('/', "").ifBlank { kind }
+            }
+            val storedCreationDate = creationDate ?: now
+            val storedCreationDateSource = creationDateSource.ifEmpty {
+                if (creationDate.isNullOrBlank()) "Current timestamp (share/receive time)"
+                else "OS lastModified"
+            }
+            val sql = """
+                insert into public.media_items
+                  (id, kind, is_video, is_link, page_title, file_name, file_size,
+                   file_type, internal_added_timestamp, creation_date, extra_metadata,
+                   sha256, p_hash, a_hash, d_hash, width, height,
+                   source_image_url, source_page_url,
+                   duration, file_type_source, creation_date_source)
+                values (${'$'}1, ${'$'}2, ${'$'}3, false, ${'$'}4, ${'$'}5, ${'$'}6,
+                        ${'$'}7, ${'$'}8, ${'$'}20, ${'$'}9::jsonb,
+                        ${'$'}10, ${'$'}11, ${'$'}12, ${'$'}13, ${'$'}14, ${'$'}15,
+                        ${'$'}16, ${'$'}17,
+                        ${'$'}18, ${'$'}19, ${'$'}21)
+                on conflict (id) do nothing
+            """.trimIndent()
+            val params = listOf(
+                JsonPrimitive(id),
+                JsonPrimitive(kind),
+                JsonPrimitive(isVideo),
+                JsonPrimitive(title),
+                JsonPrimitive(fileName),
+                JsonPrimitive(sizeBytes),
+                JsonPrimitive(fileType),
+                JsonPrimitive(now),
+                JsonPrimitive(extra),
+                JsonPrimitive(sha256),
+                JsonPrimitive(pHash),
+                JsonPrimitive(aHash),
+                JsonPrimitive(dHash),
+                if (width > 0) JsonPrimitive(width) else JsonNull,
+                if (height > 0) JsonPrimitive(height) else JsonNull,
+                JsonPrimitive(sourceImageUrl),
+                JsonPrimitive(sourcePageUrl),
+                if (durationSec != null) JsonPrimitive(durationSec) else JsonNull,
+                JsonPrimitive(fileTypeSource),
+                JsonPrimitive(storedCreationDate),
+                JsonPrimitive(storedCreationDateSource),
+            )
+            return sql to params
+        }
+
+        /**
          * The gallery query — the same columns and the same order as the
          * extension's `getImagesNeon`.
          *
@@ -446,6 +572,18 @@ class GalleryRepository(
               and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig'
               and coalesce(lower(extra_metadata->>'isVaulted'), 'false') not in ('true', '1', 'yes')
             order by internal_added_timestamp desc, created_at desc
+        """.trimIndent()
+
+        /**
+         * The link-dup fetch — the same query the extension's
+         * `hasSavedLinkByUrlNeon` runs: active link rows only. A trashed
+         * link (`deleted_at` set) never reaches the matcher, so it does
+         * NOT block a re-share.
+         */
+        val SAVED_LINK_SQL = """
+            select link_url, source_page_url, link_url_canonical, extra_metadata
+            from public.media_items
+            where is_link = true and deleted_at is null
         """.trimIndent()
 
         /**

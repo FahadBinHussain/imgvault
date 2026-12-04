@@ -126,6 +126,10 @@ class UploadWorker(
      * three perceptual hashes + dimensions for images only (the extension
      * never perceptual-hashes a video either). The reel's page URL rides
      * along as the source page, so a re-shared reel matches by URL too.
+     *
+     * Videos also carry the header probe (1.0.50) — duration + dimensions
+     * — which the gallery insert stores, and the file's own date, which
+     * the insert stores as creation_date with its source named.
      */
     private fun buildMetadata(
         file: java.io.File,
@@ -138,7 +142,16 @@ class UploadWorker(
         var dHash = ""
         var width = 0
         var height = 0
-        if (!isVideo && item.mimeType.startsWith("image/")) {
+        var durationSec: Double? = null
+        if (isVideo) {
+            val probe = probeVideoMetadata(file)
+            if (probe == null) {
+                Log.w(tag, "upload: video probe found no width/height/duration for ${file.name} — gallery row will carry nulls")
+            }
+            width = probe?.width ?: 0
+            height = probe?.height ?: 0
+            durationSec = probe?.durationSec
+        } else if (item.mimeType.startsWith("image/")) {
             val hashes = imageHashes(file)
             if (hashes != null) {
                 pHash = hashes.pHash
@@ -161,6 +174,10 @@ class UploadWorker(
             sourceImageUrl = "",
             sourcePageUrl = pageUrl,
             isVideo = isVideo,
+            durationSec = durationSec,
+            fileTypeSource = item.mimeTypeSource,
+            creationDate = java.time.Instant.ofEpochMilli(file.lastModified()).toString(),
+            creationDateSource = "OS lastModified",
         )
     }
 
@@ -198,6 +215,10 @@ class UploadWorker(
             width = metadata.width,
             height = metadata.height,
             sourcePageUrl = metadata.sourcePageUrl,
+            durationSec = metadata.durationSec,
+            fileTypeSource = metadata.fileTypeSource,
+            creationDate = metadata.creationDate,
+            creationDateSource = metadata.creationDateSource,
         )
     }
 
@@ -239,6 +260,10 @@ class UploadWorker(
             width = metadata.width,
             height = metadata.height,
             sourcePageUrl = metadata.sourcePageUrl,
+            durationSec = metadata.durationSec,
+            fileTypeSource = metadata.fileTypeSource,
+            creationDate = metadata.creationDate,
+            creationDateSource = metadata.creationDateSource,
         )
     }
 
@@ -279,6 +304,10 @@ class UploadWorker(
             width = metadata.width,
             height = metadata.height,
             sourcePageUrl = metadata.sourcePageUrl,
+            durationSec = metadata.durationSec,
+            fileTypeSource = metadata.fileTypeSource,
+            creationDate = metadata.creationDate,
+            creationDateSource = metadata.creationDateSource,
         )
     }
 

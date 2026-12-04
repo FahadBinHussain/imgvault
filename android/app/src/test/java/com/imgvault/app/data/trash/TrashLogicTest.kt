@@ -103,6 +103,22 @@ class TrashLogicTest {
     }
 
     @Test
+    fun `manually deleted over-48h post releases the row on retry`() {
+        // 1.0.50 (verify 3b): a >48h Telegram post the user deleted by
+        // hand in the channel — the first permanent delete threw
+        // CantDelete48h and the row stayed in trash; the retry answers
+        // "message to delete not found", which maps to AlreadyGone, and
+        // HostDeleter.deleteTelegramPost lets it through instead of
+        // throwing, so the row delete goes ahead.
+        assertEquals(
+            TelegramDeleteOutcome.AlreadyGone,
+            TrashLogic.classifyTelegramDelete(
+                "Bad Request: message to delete not found",
+            ),
+        )
+    }
+
+    @Test
     fun `telegram not found releases the row`() {
         assertEquals(
             TelegramDeleteOutcome.AlreadyGone,

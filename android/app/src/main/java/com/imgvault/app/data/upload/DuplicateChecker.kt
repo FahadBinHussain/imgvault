@@ -35,6 +35,14 @@ data class NewFileMetadata(
     val sourceImageUrl: String = "",
     val sourcePageUrl: String = "",
     val isVideo: Boolean = false,
+    /** video length in seconds, from the file header (1.0.50) — null when unprobed */
+    val durationSec: Double? = null,
+    /** where the file type came from — "Share intent MIME type" / "File extension" */
+    val fileTypeSource: String = "",
+    /** the file's own date (`file.lastModified()`) as ISO-8601 */
+    val creationDate: String = "",
+    /** where the creation date came from — "OS lastModified" */
+    val creationDateSource: String = "",
 )
 
 data class DuplicateMatch(
