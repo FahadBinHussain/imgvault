@@ -316,3 +316,63 @@ test('2.19.31 (2026-11-22): background.js imports the native telegram download h
   const bg = background();
   assert.ok(bg.includes('downloadTelegramFileNative, fetchTelegramFile, deleteTelegramMessage, isNativeTelegramFileId, isTelegramPostGoneNative, nativeTelegramMessageId'));
 });
+
+// ------------------------------------------------- vaulted links (2.19.55) ---
+
+test('2.19.55 (2026-12-04): moveItemToVault vaults a link as encrypted metadata only — no source host, no blob fetch, no upload', () => {
+  const bg = background();
+  const fn = bg.slice(bg.indexOf('async moveItemToVault('));
+  // The link branch triggers on the flag or the shared kind check, and it
+  // sits at the top of the ENCRYPTED path — before the "No source URL
+  // available" throw that used to make the confirm button unusable.
+  const linkBranch = fn.indexOf("getMediaItemKind(current) === 'link'");
+  assert.ok(linkBranch > 0, 'no link branch in moveItemToVault');
+  assert.ok(fn.indexOf('No source URL available') > linkBranch);
+  assert.ok(fn.indexOf('No source URL available') > fn.indexOf("kind: 'link'"));
+  // It encrypts the link record (URL + title + preview metadata) and blanks
+  // the plaintext — and returns before any media fetch or blob upload.
+  const branch = fn.slice(linkBranch);
+  assert.ok(branch.includes("kind: 'link',"));
+  assert.ok(branch.includes('linkUrl: current.linkUrl'));
+  assert.ok(branch.includes('linkPreviewImageUrl: current.linkPreviewImageUrl'));
+  assert.ok(branch.indexOf('return true;') < branch.indexOf('await this.fetchImage('));
+  assert.ok(branch.indexOf('return true;') < branch.indexOf('encryptAndUploadVaultedBlob('));
+  // The blanked fields go through the same updateImage the media path uses,
+  // and isLink stays on the row (flag, not content).
+  assert.ok(branch.includes('encryptedMetadata,'));
+  assert.ok(branch.includes("linkUrl: '',"));
+  assert.ok(branch.includes("pageTitle: '',"));
+  assert.ok(branch.includes("sourcePageUrl: '',"));
+});
+
+test('2.19.55 (2026-12-04): restoreFromVault restores a metadata-only link by decrypting the envelope — never the legacy flag-only path', () => {
+  const bg = background();
+  const fn = bg.slice(bg.indexOf('async restoreFromVault('));
+  const linkBranch = fn.indexOf('current.encryptedMetadata && (Boolean(current.isLink)');
+  assert.ok(linkBranch > 0, 'no metadata-only link branch in restoreFromVault');
+  // The link branch runs before the blob branch: a link has no blob, so the
+  // blob path (and the legacy flag-only restore after it) would un-vault the
+  // row while leaving the plaintext link fields blanked.
+  assert.ok(linkBranch < fn.indexOf('if (current.encryptedBlobUrl) {'));
+  const branch = fn.slice(linkBranch);
+  assert.ok(branch.includes('await decryptMetadata(this.vaultMasterKey, current.encryptedMetadata);'));
+  assert.ok(branch.includes('linkUrl: meta.linkUrl'));
+  assert.ok(branch.includes('linkPreviewImageUrl: meta.linkPreviewImageUrl'));
+  assert.ok(branch.includes("encryptedMetadata: '',"));
+  // Locked vault fails loudly instead of silently un-vaulting a blank link.
+  assert.ok(branch.includes("throw new Error('Vault is locked. Unlock the vault before restoring this encrypted item.');"));
+});
+
+test('2.19.55 (2026-12-04): VaultMoveModal needs no source host for links — all-link batches confirm, mixed batches intersect media only', () => {
+  const modal = src('../src/components/VaultMoveModal.jsx');
+  // Link items are excluded from the source-host intersection.
+  assert.ok(modal.includes("items.filter((item) => getMediaItemKind(item) !== 'link')"));
+  assert.ok(modal.includes("items.length > 0 && items.every(isLinkItem)"));
+  // All-link batches can confirm with no source and no blob host.
+  assert.ok(modal.includes('const canConfirm = allLinks || (defaultSource && selectedVaultHostKeys.length > 0);'));
+  // ...and the host sections are hidden for them, with copy saying why.
+  assert.ok(modal.includes('{!allLinks && ('));
+  assert.ok(modal.includes('The link itself is encrypted and stored in the Secret Vault'));
+  // All-link confirms pass an empty source host to the background.
+  assert.ok(modal.includes("sourceHost: allLinks ? '' : defaultSource"));
+});

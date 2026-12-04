@@ -66,7 +66,7 @@ function pickSource({ item, kind, preferredImageProvider, preferredVideoProvider
  * @param {string} options.preferredImageProvider
  * @param {string} options.preferredVideoProvider
  * @param {(stage:'download'|'encrypt'|'upload')=>void} [options.onStage]
- * @returns {Promise<{item:Object, host:string, encryptedSize:number}>}
+ * @returns {Promise<{item:Object, host:string|null, encryptedSize?:number}>} — link moves return host:null and no encryptedSize (nothing is uploaded)
  */
 export async function moveItemToVault({
   item,
@@ -84,6 +84,44 @@ export async function moveItemToVault({
   }
 
   const kind = getMediaItemKind(item)
+
+  // Links have no hosted media to fetch — there is no file to download, no
+  // blob to encrypt, and no size cap to hit. Vault the link record itself:
+  // encrypt the URL + title + preview metadata and POST it with no
+  // `encrypted` file part; the server stores it metadata-only.
+  if (kind === 'link') {
+    const masterKey = await importMasterKeyFromB64(session.keyB64)
+    const encryptedMetadata = await encryptMetadata(masterKey, {
+      kind: 'link',
+      isLink: true,
+      linkUrl: item.linkUrl || '',
+      pageTitle: item.pageTitle || '',
+      description: item.description || '',
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      faviconUrl: item.faviconUrl || '',
+      linkPreviewImageUrl: item.linkPreviewImageUrl || '',
+      lastVisitedAt: item.lastVisitedAt || null,
+      sourcePageUrl: item.sourcePageUrl || '',
+    })
+
+    onStage?.('upload')
+    const body = new FormData()
+    body.append('id', item.id)
+    body.append('encryptedMetadata', encryptedMetadata)
+
+    const upload = await fetch('/api/vault/move', { method: 'POST', body })
+    let data = null
+    try {
+      data = await upload.json()
+    } catch {
+      data = null
+    }
+    if (!upload.ok) {
+      throw new Error(data?.error || `Vault move failed (HTTP ${upload.status})`)
+    }
+    return data
+  }
+
   if (!MOVE_KINDS.has(kind)) {
     throw new Error(`"${kind}" items cannot be vaulted from the web — only images, videos and songs.`)
   }

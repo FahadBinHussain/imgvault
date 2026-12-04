@@ -20,6 +20,7 @@ import {
   isVaultedMediaItem,
   toClientMediaItem,
 } from '@/lib/vault-media'
+import { getMediaItemKind } from '@shared/mediaFieldRegistry.js'
 import { VAULT_MOVE_MAX_CIPHERTEXT_BYTES } from '@/lib/vaultMoveLimits'
 
 // Telegram posting + the row update can take longer than the default budget.
@@ -40,6 +41,30 @@ const PLAINTEXT_COLUMN_BLANKS = {
   udropDirectUrl: '',
   sourceImageUrl: '',
 }
+
+// A vaulted link keeps no plaintext URL/title/preview anywhere — the whole
+// record lives inside encryptedMetadata. Tags stay (same as the media path,
+// which keeps tags plaintext for search).
+const LINK_PLAINTEXT_COLUMN_BLANKS = {
+  linkUrl: '',
+  linkUrlCanonical: '',
+  pageTitle: '',
+  description: '',
+  faviconUrl: '',
+  linkPreviewImageUrl: '',
+  sourcePageUrl: '',
+}
+
+// Link fields can also hide in extra_metadata; strip both copies.
+const LINK_PLAINTEXT_EXTRA_KEYS = new Set([
+  'linkUrl',
+  'linkUrlCanonical',
+  'linkPreviewImageUrl',
+  'faviconUrl',
+  'pageTitle',
+  'description',
+  'sourcePageUrl',
+])
 
 // Provider URLs also live in extra_metadata (terabox links only there), and
 // fromNeonMediaRow rebuilds hosts from the flat keys too — so a vaulted row has
@@ -101,22 +126,10 @@ export async function POST(request) {
   if (!encryptedMetadata) {
     return Response.json({ error: 'Encrypted metadata is required' }, { status: 400 })
   }
-  if (!encrypted || typeof encrypted === 'string' || !encrypted.size) {
-    return Response.json({ error: 'The encrypted blob is missing from the request' }, { status: 400 })
-  }
-  if (encrypted.size > VAULT_MOVE_MAX_CIPHERTEXT_BYTES) {
-    return Response.json(
-      {
-        error:
-          `Encrypted blob is ${formatBytes(encrypted.size)} — over the ` +
-          `${formatBytes(VAULT_MOVE_MAX_CIPHERTEXT_BYTES)} web-move limit (the server caps a ` +
-          'request body at 4.5 MB). Move this item from the extension instead; it uploads ' +
-          'straight to the vault host with no relay limit.',
-      },
-      { status: 413 }
-    )
-  }
-
+  // The row has to load before the blob checks: a link move carries no
+  // `encrypted` file part — the link record itself is the payload, and there
+  // is no blob to upload or size-cap. The blob checks still run before the
+  // 404 for non-link rows, so the media path's error precedence is unchanged.
   let current
   try {
     const [row] = await db.select().from(mediaItems).where(eq(mediaItems.id, id)).limit(1)
@@ -128,6 +141,25 @@ export async function POST(request) {
     )
   }
 
+  const isLinkMove = Boolean(current) && getMediaItemKind(current) === 'link'
+  if (!isLinkMove) {
+    if (!encrypted || typeof encrypted === 'string' || !encrypted.size) {
+      return Response.json({ error: 'The encrypted blob is missing from the request' }, { status: 400 })
+    }
+    if (encrypted.size > VAULT_MOVE_MAX_CIPHERTEXT_BYTES) {
+      return Response.json(
+        {
+          error:
+            `Encrypted blob is ${formatBytes(encrypted.size)} — over the ` +
+            `${formatBytes(VAULT_MOVE_MAX_CIPHERTEXT_BYTES)} web-move limit (the server caps a ` +
+            'request body at 4.5 MB). Move this item from the extension instead; it uploads ' +
+            'straight to the vault host with no relay limit.',
+        },
+        { status: 413 }
+      )
+    }
+  }
+
   if (!current || current.deletedAt) {
     return Response.json({ error: 'Item not found' }, { status: 404 })
   }
@@ -137,13 +169,21 @@ export async function POST(request) {
   if (isVaultedMediaItem(current)) {
     return Response.json({ error: 'Item is already in the Secret Vault' }, { status: 400 })
   }
-  if (!MOVE_KINDS.has(String(current.kind || '').toLowerCase())) {
+  if (!isLinkMove && !MOVE_KINDS.has(String(current.kind || '').toLowerCase())) {
     return Response.json(
       { error: `"${current.kind || 'unknown'}" items cannot be vaulted from the web — only images, videos and songs` },
       { status: 400 }
     )
   }
 
+  // A link move uploads nothing — no Telegram config, no sendDocument, no
+  // blob copy. The whole block below runs for media moves only.
+  let token = ''
+  let channel = ''
+  let messageId = ''
+  let copy = null
+  let opaqueName = ''
+  if (!isLinkMove) {
   let settingsRow
   try {
     ;[settingsRow] = await db
@@ -158,8 +198,8 @@ export async function POST(request) {
     )
   }
 
-  const token = String(settingsRow?.telegramBotToken || '').trim()
-  const channel = String(settingsRow?.telegramChannel || '').trim()
+  token = String(settingsRow?.telegramBotToken || '').trim()
+  channel = String(settingsRow?.telegramChannel || '').trim()
   let chatId = ''
   try {
     chatId = channel ? telegramChatId(channel) : ''
@@ -179,7 +219,7 @@ export async function POST(request) {
   }
 
   // Opaque name: the original filename only exists inside the encrypted metadata.
-  const opaqueName = `${Array.from(crypto.getRandomValues(new Uint8Array(16)))
+  opaqueName = `${Array.from(crypto.getRandomValues(new Uint8Array(16)))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')}.bin`
 
@@ -200,7 +240,7 @@ export async function POST(request) {
     )
   }
 
-  const messageId = String(message?.message_id || '')
+  messageId = String(message?.message_id || '')
   const fileId = String(message?.document?.file_id || '')
   if (!fileId) {
     return Response.json(
@@ -214,32 +254,36 @@ export async function POST(request) {
   }
 
   const localUrl = telegramLocalMediaUrl(fileId, message?.document?.mime_type || '')
-  const copy = buildVaultBlobCopy('telegram', {
+  copy = buildVaultBlobCopy('telegram', {
     url: localUrl,
     directUrl: localUrl,
     watchUrl: messageId ? telegramPostPageUrl(channel, messageId) : '',
     fileId,
     messageId,
   })
+  }
 
   const extra = getExtraMetadata(current)
   const nextExtra = { ...extra }
   for (const key of PLAINTEXT_EXTRA_KEYS) delete nextExtra[key]
+  if (isLinkMove) {
+    for (const key of LINK_PLAINTEXT_EXTRA_KEYS) delete nextExtra[key]
+  }
   Object.assign(nextExtra, {
     isVaulted: true,
     wasVaulted: false,
     vaultMode: 'hidden',
     vaultedAt: new Date().toISOString(),
-    encryptedBlobUrl: copy.encryptedBlobUrl || '',
-    encryptedBlobWatchUrl: copy.encryptedBlobWatchUrl || '',
-    encryptedBlobFileId: copy.encryptedBlobFileId || '',
-    encryptedBlobMessageId: copy.encryptedBlobMessageId || '',
-    encryptedBlobHosts: [copy],
+    encryptedBlobUrl: copy?.encryptedBlobUrl || '',
+    encryptedBlobWatchUrl: copy?.encryptedBlobWatchUrl || '',
+    encryptedBlobFileId: copy?.encryptedBlobFileId || '',
+    encryptedBlobMessageId: copy?.encryptedBlobMessageId || '',
+    encryptedBlobHosts: copy ? [copy] : [],
     encryptedMetadata,
-    encryptedMimeType,
+    encryptedMimeType: copy ? encryptedMimeType : '',
     encryptedFileName: opaqueName,
-    vaultHost: copy.host,
-    vaultHosts: [copy.host],
+    vaultHost: copy?.host || '',
+    vaultHosts: copy ? [copy.host] : [],
   })
 
   let updated
@@ -248,6 +292,7 @@ export async function POST(request) {
       .update(mediaItems)
       .set({
         ...PLAINTEXT_COLUMN_BLANKS,
+        ...(isLinkMove ? LINK_PLAINTEXT_COLUMN_BLANKS : {}),
         extraMetadata: nextExtra,
         updatedAt: new Date(),
       })
@@ -255,6 +300,7 @@ export async function POST(request) {
       .returning()
   } catch (error) {
     let cleanup = ''
+    if (copy) {
     try {
       await deleteTelegramMessage({ token, channel, messageId })
       cleanup = ` The uploaded Telegram post ${messageId} was deleted again so a retry starts clean.`
@@ -263,11 +309,14 @@ export async function POST(request) {
         ` The uploaded Telegram post ${messageId} could NOT be deleted ` +
         `(${cleanupError.message || cleanupError}) — remove it from the channel before retrying.`
     }
+    }
     return Response.json(
       {
         error:
-          `The encrypted copy reached Telegram but the item could not be updated: ` +
-          `${error?.message || error}.${cleanup}`,
+          copy
+            ? `The encrypted copy reached Telegram but the item could not be updated: ` +
+              `${error?.message || error}.${cleanup}`
+            : `The item could not be updated: ${error?.message || error}`,
       },
       { status: 500 }
     )
@@ -288,10 +337,12 @@ export async function POST(request) {
       `${error?.message || error}. Revoke them from the share settings.`
   }
 
+  // A link move uploads no blob, so there is no host and no size to report —
+  // host:null keeps the gallery toast from printing a wrong host.
   return Response.json({
     item: toClientMediaItem(updated),
-    host: copy.host,
-    encryptedSize: encrypted.size,
+    host: copy?.host ?? null,
+    ...(copy ? { encryptedSize: encrypted.size } : {}),
     ...(warning ? { warning } : {}),
   })
 }

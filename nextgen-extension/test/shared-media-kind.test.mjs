@@ -169,6 +169,22 @@ describe('getMediaItemKind', () => {
     assert.equal(getMediaItemKind({ isLink: 'true' }), 'link');
     assert.equal(getMediaItemKind({ linkUrl: 'https://example.com' }), 'link');
   });
+  test('2.19.55 (2026-12-04): an encrypted link row still classifies as link from its decrypted metadata — plaintext blanked, no linkUrl on the row', () => {
+    // isLink stays on the row (it is a flag, not content), so the flag alone
+    // classifies it — the metadata is the belt-and-braces path.
+    assert.equal(getMediaItemKind({
+      isLink: true,
+      linkUrl: '',
+      _decryptedMeta: { kind: 'link', isLink: true, linkUrl: 'https://example.com' },
+    }), 'link');
+    // Even if the flag were lost, the decrypted envelope still says link.
+    assert.equal(getMediaItemKind({
+      _decryptedMeta: { kind: 'link', linkUrl: 'https://example.com' },
+    }), 'link');
+    assert.equal(getMediaItemKind({
+      _decryptedMeta: { isLink: true },
+    }), 'link');
+  });
   test('videos are detected by flag, mime, duration, links, or encrypted mime', () => {
     assert.equal(getMediaItemKind({ isVideo: true }), 'video');
     assert.equal(getMediaItemKind({ fileType: 'video/mp4' }), 'video');

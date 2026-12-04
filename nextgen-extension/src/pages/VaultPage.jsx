@@ -758,7 +758,7 @@ export default function VaultPage() {
         (item.description || meta.description || '').toLowerCase().includes(query) ||
         (item.fileName || meta.fileName || item.encryptedFileName || '').toLowerCase().includes(query) ||
         (item.sourcePageUrl || meta.sourcePageUrl || '').toLowerCase().includes(query) ||
-        item.linkUrl?.toLowerCase().includes(query) ||
+        (item.linkUrl || meta.linkUrl || '').toLowerCase().includes(query) ||
         (item.tags || meta.tags || []).some((tag) => String(tag).toLowerCase().includes(query))
       );
     });
@@ -1606,7 +1606,12 @@ export default function VaultPage() {
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 items-start">
                   {groupedItems[date].map((item, index) => {
                     const kind = getKind(item);
-                    const linkPreviewImage = getLinkPreviewImage(item);
+                    // A vaulted link's plaintext title/preview are blanked —
+                    // read them from the decrypted metadata overlay, the same
+                    // overlay the detail modal uses. Non-link tiles are
+                    // untouched (tileItem === item for them).
+                    const tileItem = kind === 'Link' ? getVaultDisplayItem(item) : item;
+                    const linkPreviewImage = getLinkPreviewImage(tileItem);
                     const videoWatchUrl = getVideoWatchUrl(item);
                     const imageUrl = getPreviewUrl(item);
 
@@ -1651,7 +1656,7 @@ export default function VaultPage() {
                           {kind === 'Link' ? (
                             <div className="relative w-full aspect-video" style={{ background: 'var(--color-base-200)' }}>
                               {linkPreviewImage && !hasFailedPreviewId(failedLinkPreviews, item.id) ? (
-                                <CachedImg thumbKey={linkPreviewThumbKey(item.id)} src={linkPreviewImage} alt={item.pageTitle || 'Link preview'} className="w-full h-full object-contain" loading="lazy" onLoad={() => handleMediaLoad(item.id)} onError={(e) => handleLinkPreviewError(item, e.currentTarget?.src || '')} />
+                                <CachedImg thumbKey={linkPreviewThumbKey(item.id)} src={linkPreviewImage} alt={tileItem.pageTitle || 'Link preview'} className="w-full h-full object-contain" loading="lazy" onLoad={() => handleMediaLoad(item.id)} onError={(e) => handleLinkPreviewError(item, e.currentTarget?.src || '')} />
                               ) : (
                                 <div className="w-full h-full flex items-center justify-center" style={{ color: 'oklch(from var(--color-base-content) l c h / 0.3)' }}>
                                   <Link2 style={{ width: 32, height: 32 }} />
@@ -1722,11 +1727,11 @@ export default function VaultPage() {
                           <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent opacity-0 group-hover:opacity-100 transition-all duration-400">
                             <div className="absolute bottom-0 left-0 right-0 p-3 space-y-1.5 transform translate-y-2 group-hover:translate-y-0 transition-transform duration-400">
                               <p className="text-white text-xs font-semibold truncate" style={{ textShadow: '0 1px 4px rgba(0,0,0,0.4)' }}>
-                                {item.pageTitle || item.fileName || item.linkUrl || 'Untitled'}
+                                {tileItem.pageTitle || tileItem.fileName || tileItem.linkUrl || 'Untitled'}
                               </p>
-                              {item.tags && item.tags.length > 0 && (
+                              {tileItem.tags && tileItem.tags.length > 0 && (
                                 <div className="flex gap-1 flex-wrap">
-                                  {item.tags.slice(0, 2).map((tag) => (
+                                  {tileItem.tags.slice(0, 2).map((tag) => (
                                     <span
                                       key={tag}
                                       className="text-[10px] px-2 py-0.5 rounded-md font-medium"
@@ -1735,12 +1740,12 @@ export default function VaultPage() {
                                       {tag}
                                     </span>
                                   ))}
-                                  {item.tags.length > 2 && (
+                                  {tileItem.tags.length > 2 && (
                                     <span
                                       className="text-[10px] px-2 py-0.5 rounded-md font-medium"
                                       style={{ background: 'hsl(0 0% 100% / 0.15)', backdropFilter: 'blur(8px)', color: 'rgba(255,255,255,0.85)', border: '1px solid rgba(255,255,255,0.1)' }}
                                     >
-                                      +{item.tags.length - 2}
+                                      +{tileItem.tags.length - 2}
                                     </span>
                                   )}
                                 </div>

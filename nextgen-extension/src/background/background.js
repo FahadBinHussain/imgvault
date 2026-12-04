@@ -46,6 +46,7 @@ import {
   getVideoUploadService,
   mergeVideoProviderResult,
 } from '../utils/videoProviderLinks.js';
+import { getMediaItemKind } from '@shared/mediaFieldRegistry.js';
 import {
   encryptBlob,
   encryptMetadata,
@@ -2481,6 +2482,45 @@ class ImgVaultServiceWorker {
     // Encrypted path: vault unlocked.
     if (this.vaultMasterKey) {
       try {
+        // Links have no hosted media to fetch — there is no file on
+        // Filemoon/uDrop/TeraBox/Telegram to download and encrypt, so the
+        // source-host flow below can never succeed for them ("No source URL
+        // available"). Vault the link record itself instead: encrypt the URL
+        // + title + preview metadata, blank the plaintext, upload nothing.
+        // No blob, no vault-host selection, no source host. isLink stays on
+        // the row — it is a flag, not content, and getMediaItemKind needs it.
+        if (Boolean(current.isLink) || getMediaItemKind(current) === 'link') {
+          const encryptedMetadata = await encryptMetadata(this.vaultMasterKey, {
+            kind: 'link',
+            isLink: true,
+            linkUrl: current.linkUrl || '',
+            pageTitle: current.pageTitle || '',
+            description: current.description || '',
+            tags: Array.isArray(current.tags) ? current.tags : [],
+            faviconUrl: current.faviconUrl || '',
+            linkPreviewImageUrl: current.linkPreviewImageUrl || '',
+            lastVisitedAt: current.lastVisitedAt || null,
+            sourcePageUrl: current.sourcePageUrl || '',
+          });
+          await this.storage.updateImage(id, {
+            isVaulted: true,
+            wasVaulted: false,
+            vaultMode: 'hidden',
+            vaultedAt: new Date().toISOString(),
+            encryptedMetadata,
+            linkUrl: '',
+            pageTitle: '',
+            description: '',
+            faviconUrl: '',
+            linkPreviewImageUrl: '',
+            sourcePageUrl: '',
+          });
+          if (current.collectionId) {
+            await this.storage.incrementCollectionCount(current.collectionId, -1);
+          }
+          return true;
+        }
+
         // songs live on the VIDEO hosts, so a song's source link is a video link
         const isAudio = Boolean(current.isAudio || current.kind === 'audio');
         const isVideo = current.isVideo || isAudio || String(current.fileType || '').startsWith('video/') || String(current.fileType || '').startsWith('audio/');
@@ -2577,6 +2617,48 @@ class ImgVaultServiceWorker {
     // make the restore show as an active upload in the central logs page
     await chrome.storage.local.set({ uploadActive: true, uploadStatusLogs: [], uploadStatus: '🔓 Starting vault restore...' });
     try {
+      // Metadata-only vaulted link: no blob to decrypt or re-upload, so the
+      // blob path below (and the legacy flag-only restore after it) must NOT
+      // run — the legacy path would un-vault the row while leaving the
+      // plaintext link fields blanked, i.e. a link with no URL. Decrypt the
+      // metadata envelope and write the plaintext link fields back instead.
+      if (current.encryptedMetadata && (Boolean(current.isLink) || getMediaItemKind(current) === 'link')) {
+        await this.ensureVaultMasterKey();
+        if (!this.vaultMasterKey) {
+          throw new Error('Vault is locked. Unlock the vault before restoring this encrypted item.');
+        }
+        const meta = await decryptMetadata(this.vaultMasterKey, current.encryptedMetadata);
+        await this.storage.updateImage(id, {
+          isVaulted: false,
+          wasVaulted: false,
+          vaultMode: '',
+          vaultedAt: '',
+          vaultHost: '',
+          vaultHosts: [],
+          encryptedBlobUrl: '',
+          encryptedBlobWatchUrl: '',
+          encryptedBlobFileId: '',
+          encryptedBlobHosts: [],
+          encryptedBlobChunks: [],
+          encryptedMetadata: '',
+          encryptedMimeType: '',
+          encryptedFileName: '',
+          linkUrl: meta.linkUrl || '',
+          pageTitle: meta.pageTitle || '',
+          description: meta.description || '',
+          tags: Array.isArray(meta.tags) ? meta.tags : [],
+          faviconUrl: meta.faviconUrl || '',
+          linkPreviewImageUrl: meta.linkPreviewImageUrl || '',
+          lastVisitedAt: meta.lastVisitedAt || null,
+          sourcePageUrl: meta.sourcePageUrl || '',
+        });
+        if (current.collectionId) {
+          await this.storage.incrementCollectionCount(current.collectionId, 1);
+        }
+        await this.updateStatusWithLog('🔓 Link restored from vault.', 'success').catch(() => {});
+        return true;
+      }
+
       if (current.encryptedBlobUrl) {
         // The blob is encrypted — restoring it requires the master key. Heal a
         // napped worker first, and if the key is genuinely gone FAIL LOUDLY

@@ -92,7 +92,11 @@ export async function PATCH(request) {
     const extra = getExtraMetadata(current)
     const encryptedCopy = Boolean(extra.encryptedBlobUrl) ||
       (Array.isArray(extra.encryptedBlobHosts) && extra.encryptedBlobHosts.length > 0)
-    if (encryptedCopy) {
+    // A metadata-only vaulted link has no blob but IS encrypted — its URL and
+    // title live only inside encryptedMetadata. A flag-only restore would
+    // un-vault it while leaving the plaintext link fields blanked.
+    const encryptedMetadataOnly = Boolean(extra.encryptedMetadata) && !encryptedCopy
+    if (encryptedCopy || encryptedMetadataOnly) {
       // Un-vaulting would leave a row with no plaintext URL to show. Restoring
       // needs the master key + an upload path, which only the extension has.
       return Response.json(

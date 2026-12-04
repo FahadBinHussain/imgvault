@@ -4,6 +4,7 @@ import { Modal } from './UI';
 import UploadHostSelector from './UploadHostSelector';
 import { getVideoSourceHostOptions } from '../utils/videoProviderLinks';
 import { getImageProviderLinks } from '../utils/imageProviderLinks';
+import { getMediaItemKind } from '@shared/mediaFieldRegistry.js';
 import { getVaultBlobHostServices, DEFAULT_VAULT_BLOB_HOST } from '../config/providerCatalog';
 import { useChromeStorage } from '../hooks/useChromeExtension';
 
@@ -17,9 +18,19 @@ export default function VaultMoveModal({
   const [selectedVaultHostKeys, setSelectedVaultHostKeys] = useChromeStorage('selectedVaultHostKeys', [DEFAULT_VAULT_BLOB_HOST], 'local');
   const [sourceHost, setSourceHost] = useState('');
 
+  // Links have no hosted media to fetch, so they need no source host — they
+  // are vaulted as encrypted metadata only. Exclude them from the
+  // intersection (a link contributes "no source needed", not an empty set),
+  // or an all-link batch would show "No hosts with links found" with a
+  // confirm button that can never enable.
+  const isLinkItem = (item) => getMediaItemKind(item) === 'link';
+  const allLinks = items.length > 0 && items.every(isLinkItem);
+  const hasLinks = items.some(isLinkItem);
+
   const sourceOptions = useMemo(() => {
-    if (items.length === 0) return [];
-    const optionSets = items.map((item) => {
+    const mediaItems = items.filter((item) => getMediaItemKind(item) !== 'link');
+    if (mediaItems.length === 0) return [];
+    const optionSets = mediaItems.map((item) => {
       // songs live on the VIDEO hosts, so a song's source is a video host too
       const isVideo = Boolean(item.isVideo || item.isAudio || String(item.fileType || '').startsWith('video/') || String(item.fileType || '').startsWith('audio/'));
       if (isVideo) {
@@ -28,7 +39,7 @@ export default function VaultMoveModal({
       const links = getImageProviderLinks(item);
       return Object.keys(links).map((key) => ({ key, label: key }));
     });
-    // intersect across all selected items so a single source host works for the batch
+    // intersect across all selected MEDIA items so a single source host works for the batch
     const available = new Set(optionSets[0].map((o) => o.key));
     for (let i = 1; i < optionSets.length; i++) {
       const keys = new Set(optionSets[i].map((o) => o.key));
@@ -45,7 +56,9 @@ export default function VaultMoveModal({
     return '';
   }, [sourceHost, sourceOptions]);
 
-  const canConfirm = defaultSource && selectedVaultHostKeys.length > 0;
+  // All-link batches need neither a source host nor a blob host (nothing is
+  // uploaded); mixed batches still need a source host for the media items.
+  const canConfirm = allLinks || (defaultSource && selectedVaultHostKeys.length > 0);
 
   return (
     <Modal
@@ -54,12 +67,21 @@ export default function VaultMoveModal({
       title={`Move ${items.length} item${items.length !== 1 ? 's' : ''} to Secret Vault`}
     >
       <div className="space-y-4">
-        <p className="text-sm text-base-content/60">
-          The item is re-encrypted and stored as an opaque blob on the selected vault host. Choose which
-          host to pull the original media from and where to store the encrypted blob.
-        </p>
+        {allLinks ? (
+          <p className="text-sm text-base-content/60">
+            The link itself is encrypted and stored in the Secret Vault — the URL, title and preview
+            details, with no media to fetch and nothing to upload. The saved page is never downloaded.
+          </p>
+        ) : (
+          <p className="text-sm text-base-content/60">
+            The item is re-encrypted and stored as an opaque blob on the selected vault host. Choose which
+            host to pull the original media from and where to store the encrypted blob.
+            {hasLinks && ' Links in this batch need no source host — the source below applies to the media items only.'}
+          </p>
+        )}
 
-        {/* Source host */}
+        {/* Source host — links need none, so the section is hidden for all-link batches */}
+        {!allLinks && (
         <section className="rounded-[var(--radius-box)] border border-base-300 bg-base-200/60 p-4 shadow-sm">
           <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-base-content">
             <ArrowRightLeft className="h-4 w-4 text-primary" />
@@ -107,8 +129,10 @@ export default function VaultMoveModal({
             </div>
           )}
         </section>
+        )}
 
-        {/* Vault blob target */}
+        {/* Vault blob target — nothing is uploaded for links, so hidden for all-link batches */}
+        {!allLinks && (
         <UploadHostSelector
           services={getVaultBlobHostServices()}
           selectedKeys={selectedVaultHostKeys}
@@ -119,6 +143,7 @@ export default function VaultMoveModal({
           defaultAll={false}
           emptyMessage="No vault blob hosts available."
         />
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
           <button
@@ -131,7 +156,7 @@ export default function VaultMoveModal({
           </button>
           <button
             type="button"
-            onClick={() => onConfirm({ sourceHost: defaultSource, vaultHostKeys: selectedVaultHostKeys })}
+            onClick={() => onConfirm({ sourceHost: allLinks ? '' : defaultSource, vaultHostKeys: selectedVaultHostKeys })}
             disabled={!canConfirm || confirming}
             className="px-4 py-2 rounded-[var(--radius-box)] bg-gradient-to-r from-primary-500 to-secondary-500 hover:from-primary-600 hover:to-secondary-600 text-primary-content text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg hover:shadow-xl"
           >

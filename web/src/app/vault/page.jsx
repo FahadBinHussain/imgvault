@@ -487,6 +487,12 @@ export default function VaultPage() {
               description: meta.description || item.description || '',
               tags: Array.isArray(meta.tags) && meta.tags.length > 0 ? meta.tags : item.tags,
               originalFileName: meta.originalFileName || meta.fileName || '',
+              // A metadata-only vaulted link blanks its URL/preview columns —
+              // overlay them too, or the tile shows a title with no link.
+              linkUrl: meta.linkUrl || item.linkUrl || '',
+              linkPreviewImageUrl: meta.linkPreviewImageUrl || item.linkPreviewImageUrl || '',
+              faviconUrl: meta.faviconUrl || item.faviconUrl || '',
+              sourcePageUrl: meta.sourcePageUrl || item.sourcePageUrl || '',
             }
           } catch (error) {
             failed.push(`${item.id} (${error.message || 'decrypt failed'})`)
@@ -882,7 +888,9 @@ export default function VaultPage() {
   const restoreItem = async (item) => {
     if (!item?.id || restoringId) return
 
-    if (item.encryptedBlobUrl) {
+    // Metadata-only vaulted links carry encryptedMetadata but no blob — they
+    // are encrypted too, and the web has no key to decrypt them with.
+    if (item.encryptedBlobUrl || item.encryptedMetadata) {
       setMessage(
         'Encrypted vault items can only be restored from the extension — restoring needs the master key to re-upload the plaintext, and the web app has no upload path.'
       )

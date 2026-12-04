@@ -256,7 +256,16 @@ export function getMediaItemKind(item = {}) {
       : MEDIA_KIND_VIDEO;
   }
 
-  if (isTruthyFlag(item?.isLink) || item?.linkUrl) return MEDIA_KIND_LINK;
+  // A vaulted link's plaintext is blanked, so the row alone no longer says
+  // "link" — the decrypted metadata envelope does (kind/isLink/linkUrl),
+  // mirroring the _decryptedMeta?.isVideo precedent in the video branch.
+  if (
+    isTruthyFlag(item?.isLink) ||
+    isTruthyFlag(item?._decryptedMeta?.isLink) ||
+    item?.linkUrl ||
+    item?._decryptedMeta?.linkUrl ||
+    item?._decryptedMeta?.kind === MEDIA_KIND_LINK
+  ) return MEDIA_KIND_LINK;
   if (is3DItem(item) || item?.spzUrl) return MEDIA_KIND_SCENE;
   if (fileType.startsWith('image/') && !hasVideoLinks) return MEDIA_KIND_IMAGE;
   if (

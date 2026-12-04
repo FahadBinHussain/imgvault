@@ -170,19 +170,11 @@ test('moveItemToVault throws when the vault is locked in this tab', async (t) =>
   )
 })
 
-test('moveItemToVault refuses kinds outside image/video/audio, naming the kind', async (t) => {
+test('moveItemToVault refuses kinds outside image/video/audio/link, naming the kind', async (t) => {
   t.after(() => {
     globalThis.fetch = realFetch
   })
   unlockVault(randomKeyB64())
-  await assert.rejects(
-    moveItemToVault({
-      item: { id: 'lnk-1', kind: 'link', linkUrl: 'https://example.com' },
-      preferredImageProvider: 'pixvid',
-      preferredVideoProvider: 'terabox',
-    }),
-    /"link" items cannot be vaulted from the web — only images, videos and songs/
-  )
   await assert.rejects(
     moveItemToVault({
       item: { id: 'scn-1', kind: 'scene', spzUrl: 'https://example.com/scene.spz' },
@@ -191,6 +183,61 @@ test('moveItemToVault refuses kinds outside image/video/audio, naming the kind',
     }),
     /"scene" items cannot be vaulted/
   )
+})
+
+const linkItem = {
+  id: 'lnk-1',
+  kind: 'link',
+  isLink: true,
+  linkUrl: 'https://example.com/article',
+  pageTitle: 'Example Article',
+  description: 'A saved page',
+  tags: ['read-later'],
+  faviconUrl: 'https://example.com/favicon.ico',
+  linkPreviewImageUrl: 'https://example.com/og.png',
+  sourcePageUrl: 'https://example.com/article',
+}
+
+test('moveItemToVault moves a link metadata-only: no proxy fetch, no encrypted blob part', async (t) => {
+  t.after(() => {
+    globalThis.fetch = realFetch
+  })
+  const keyB64 = randomKeyB64()
+  unlockVault(keyB64)
+  const stages = []
+  const calls = mockMoveFetch({
+    proxyResponse: okProxy(),
+    uploadResponse: okUpload({ item: { id: 'lnk-1' }, host: null }),
+  })
+  const result = await moveItemToVault({
+    item: linkItem,
+    preferredImageProvider: 'pixvid',
+    preferredVideoProvider: 'terabox',
+    onStage: (stage) => stages.push(stage),
+  })
+  assert.deepEqual(result, { item: { id: 'lnk-1' }, host: null })
+  // Only one fetch: straight to /api/vault/move, never the /api/media proxy.
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, '/api/vault/move')
+  assert.equal(calls[0].options.method, 'POST')
+  const body = calls[0].options.body
+  assert.equal(body.get('id'), 'lnk-1')
+  assert.equal(body.get('encrypted'), null, 'no blob part for a link move')
+  assert.equal(body.get('encryptedMimeType'), null)
+  assert.deepEqual(stages, ['upload'])
+  // The link record round-trips through the real master key.
+  const { importMasterKeyFromB64 } = await import('../src/lib/vaultClient.js')
+  const masterKey = await importMasterKeyFromB64(keyB64)
+  const metadata = await decryptMetadata(masterKey, body.get('encryptedMetadata'))
+  assert.equal(metadata.kind, 'link')
+  assert.equal(metadata.isLink, true)
+  assert.equal(metadata.linkUrl, 'https://example.com/article')
+  assert.equal(metadata.pageTitle, 'Example Article')
+  assert.equal(metadata.description, 'A saved page')
+  assert.deepEqual(metadata.tags, ['read-later'])
+  assert.equal(metadata.faviconUrl, 'https://example.com/favicon.ico')
+  assert.equal(metadata.linkPreviewImageUrl, 'https://example.com/og.png')
+  assert.equal(metadata.sourcePageUrl, 'https://example.com/article')
 })
 
 test('moveItemToVault moves an image end to end: proxy fetch, encrypt, upload', async (t) => {
