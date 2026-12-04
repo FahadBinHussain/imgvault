@@ -3,7 +3,6 @@ package com.imgvault.app.data.upload
 import com.imgvault.app.core.neon.NeonClient
 import com.imgvault.app.core.neon.asTextOrEmpty
 import com.imgvault.app.core.settings.SettingsRepository
-import com.imgvault.app.data.ImgVaultException
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
@@ -23,7 +22,7 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 
 /** The mailbox row exists but cannot be read — wrong key, corrupt blob, unknown version. Loud on purpose. */
-class CookieSyncException(message: String, cause: Throwable? = null) : ImgVaultException(message, cause)
+class CookieSyncException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** The decrypted mailbox row: the extension's cookies plus when it pushed them. */
 data class SyncedCookies(
