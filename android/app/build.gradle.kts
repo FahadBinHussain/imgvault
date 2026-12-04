@@ -14,8 +14,8 @@ android {
         applicationId = "com.imgvault.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 49
-        versionName = "1.0.48"
+        versionCode = 50
+        versionName = "1.0.49"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // yt-dlp ships native .so per ABI; a universal APK would carry all
@@ -128,6 +128,10 @@ dependencies {
     // needs to merge bestvideo+bestaudio. GPL-3.0 — see AGENTS.md.
     implementation(libs.youtubedl.android.library)
     implementation(libs.youtubedl.android.ffmpeg)
+
+    // QR scan for the cookie-sync key (1.0.49): the Google code scanner
+    // runs in Play services, so no camera permission is needed.
+    implementation(libs.play.services.code.scanner)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.video)

@@ -10,6 +10,7 @@ import com.imgvault.app.data.VaultRepository
 import com.imgvault.app.data.cache.GalleryCache
 import com.imgvault.app.data.cache.VideoThumbStore
 import com.imgvault.app.data.trash.HostDeleter
+import com.imgvault.app.data.upload.CookieSync
 import com.imgvault.app.data.upload.UploadQueue
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -55,6 +56,13 @@ object ServiceLocator {
 
     /** the share-intent queue: shared files wait here until the user uploads them */
     val uploadQueue: UploadQueue by lazy { UploadQueue(appContext) }
+
+    /**
+     * The extension's synced browser cookies (1.0.49) — the mailbox row in
+     * Neon, decrypted with the sync key. One instance, so the in-memory
+     * cache in [CookieSync] survives across shares.
+     */
+    val cookieSync: CookieSync by lazy { CookieSync.fromSettings(settings, http) }
 
     /** resolves fresh TeraBox thumbnails + dlinks in-app (no extension needed) */
     val teraBoxClient: TeraBoxClient by lazy { TeraBoxClient(settings, http) }

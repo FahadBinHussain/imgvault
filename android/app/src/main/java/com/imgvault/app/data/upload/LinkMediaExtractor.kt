@@ -84,8 +84,16 @@ import kotlin.coroutines.resume
 class LinkMediaExtractor(
     private val context: Context,
     private val http: OkHttpClient,
+    private val cookieSync: CookieSync? = null,
 ) {
     private val tag = "ImgVault"
+
+    /**
+     * The cookie-sync mailbox reader — the ServiceLocator singleton, so
+     * the in-memory cache survives across shares. A test can inject its
+     * own; production never passes one.
+     */
+    private val sync: CookieSync by lazy { cookieSync ?: ServiceLocator.cookieSync }
 
     companion object {
         private const val TIMEOUT_MS = 30_000L
@@ -122,8 +130,26 @@ class LinkMediaExtractor(
         val url = rewriteMirrorUrl(pageUrl)
         val host = hostOf(url)
         Log.d(tag, "link extraction: yt-dlp $url")
-        val cookies = collectCookies(url)
-        val cookiesFile = writeNetscapeCookiesFile(cookies, context.cacheDir)
+        var cookies = collectCookies(url)
+        var syncedUsed: SyncedCookies? = null
+        // 0. No WebView cookies for this domain: try the synced ones
+        // (1.0.49) — the extension's real browser session, decrypted from
+        // the mailbox row. A corrupt blob throws loudly here (a wrong key
+        // must never read as "no sync"); no key / no row / no Neon just
+        // returns null and the download runs without cookies, as before.
+        if (cookies.isEmpty()) {
+            val synced = sync.fetchSyncedCookies()
+            val forUrl = synced?.let { syncedCookiesForUrl(it.cookies, url) }.orEmpty()
+            if (forUrl.isNotEmpty()) {
+                Log.d(tag, "link extraction: no WebView cookies for $host — using ${forUrl.size} synced cookie(s) from the extension")
+                cookies = forUrl
+                syncedUsed = synced
+            }
+        }
+        if (syncedUsed?.stale == true) {
+            Log.w(tag, "link extraction: ${CookieSync.STALE_NOTE}")
+        }
+        var cookiesFile = writeNetscapeCookiesFile(cookies, context.cacheDir)
         try {
             ensureYtDlpReady()
             // 1. yt-dlp, merged bestvideo+bestaudio (mkv).
@@ -148,7 +174,35 @@ class LinkMediaExtractor(
                     failure = e
                 }
             }
-            val combined = failure.combined
+            var combined = failure.combined
+            // 1c. Restricted / login-wall failure: the cookies that were
+            // used may be stale or the extension may have pushed fresh
+            // ones since — re-read the mailbox with forceRefresh and retry
+            // the download ONCE with the fresh synced cookies. A retry
+            // with the same cookies would just fail the same way, so it
+            // only runs when the fresh set differs.
+            if (isRestrictedFailure(combined)) {
+                val fresh = sync.fetchSyncedCookies(forceRefresh = true)
+                val freshForUrl = fresh?.let { syncedCookiesForUrl(it.cookies, url) }.orEmpty()
+                if (fresh != null && freshForUrl.isNotEmpty() && freshForUrl != cookies) {
+                    Log.w(tag, "link extraction: [cookie-sync-refresh] restricted failure — retrying once with freshly synced cookies")
+                    if (fresh.stale) {
+                        Log.w(tag, "link extraction: ${CookieSync.STALE_NOTE}")
+                    }
+                    cookiesFile?.delete()
+                    cookies = freshForUrl
+                    syncedUsed = fresh
+                    cookiesFile = writeNetscapeCookiesFile(cookies, context.cacheDir)
+                    try {
+                        return listOf(
+                            runYtDlpWithExtractionRetries(url, cookiesFile, item, "bestvideo+bestaudio/best", merge = true),
+                        )
+                    } catch (e: YtDlpFailure) {
+                        failure = e
+                        combined = failure.combined
+                    }
+                }
+            }
             // 2. 2nd-method fallbacks.
             if (isSunoUrl(url) && isSunoUnsupportedFailure(url, combined)) {
                 throw ImgVaultException(
@@ -184,17 +238,26 @@ class LinkMediaExtractor(
             }
             // 3. Photo post: no video, but the page has images.
             val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
-            val images = imageFallback(url, cookieHeader, item)
+            // The stale note rides on every failure message the user can
+            // see from here on — the summary, the login-wall throw and the
+            // no-media throw — never only in the log.
+            val staleSuffix =
+                if (syncedUsed?.stale == true) " ${CookieSync.STALE_NOTE}" else ""
+            val images = try {
+                imageFallback(url, cookieHeader, item)
+            } catch (e: ImgVaultException) {
+                throw if (staleSuffix.isNotEmpty()) ImgVaultException(e.message.orEmpty() + staleSuffix, e) else e
+            }
             if (images.isNotEmpty()) {
                 Log.d(tag, "link extraction: ${images.size} image URL(s) found ($host)")
                 return images
             }
             val summary = summarizeYtDlpFailure(combined)
-            if (summary != null) throw ImgVaultException(summary)
+            if (summary != null) throw ImgVaultException(summary + staleSuffix)
             throw ImgVaultException(
                 "No video or image found on this $host page — the page has no direct " +
                     "media (yt-dlp has no extractor for this site yet). " +
-                    "Share the file itself instead.",
+                    "Share the file itself instead.$staleSuffix",
             )
         } finally {
             cookiesFile?.delete()
@@ -941,6 +1004,17 @@ fun parseTeraBoxTarget(url: String): TeraBoxTarget? {
     }
     if (path.isEmpty() && fsId.isEmpty() && fileName.isEmpty()) return null
     return TeraBoxTarget(path, fsId, fileName)
+}
+
+/** The restricted / login-wall case of [summarizeYtDlpFailure]: the post needs a logged-in session. */
+fun isRestrictedFailure(combined: String): Boolean {
+    val lower = combined.lowercase()
+    return "raise_login_required" in lower ||
+        "log in for access" in lower ||
+        "may not be comfortable for some audiences" in lower ||
+        "sign in to confirm your age" in lower ||
+        Regex("""sign in to confirm you['’]?re not a bot""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(combined)
 }
 
 /**

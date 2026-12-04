@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.neon.NeonClient
 import com.imgvault.app.core.settings.AppSettings
+import com.imgvault.app.data.upload.CookieSync
+import com.imgvault.app.data.upload.parseSyncKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +31,7 @@ data class SecretState(
     val hasPixvidApiKey: Boolean = false,
     val hasTeraboxCookie: Boolean = false,
     val hasTeraboxJsToken: Boolean = false,
+    val hasCookieSyncKey: Boolean = false,
     val neonUrlDraft: String = "",
     val telegramBotTokenDraft: String = "",
     val telegramChannelDraft: String = "",
@@ -36,6 +39,7 @@ data class SecretState(
     val pixvidApiKeyDraft: String = "",
     val teraboxCookieDraft: String = "",
     val teraboxJsTokenDraft: String = "",
+    val cookieSyncKeyDraft: String = "",
 )
 
 /**
@@ -65,8 +69,17 @@ class SettingsViewModel : ViewModel() {
     private val _neonEndpoint = MutableStateFlow<String?>(null)
     val neonEndpoint: StateFlow<String?> = _neonEndpoint.asStateFlow()
 
+    /**
+     * The cookie-sync status line (1.0.49): key set / not set, and the last
+     * sync's push time from the mailbox when it can be read. Never the key
+     * itself, never a cookie value.
+     */
+    private val _cookieSyncStatus = MutableStateFlow<String?>(null)
+    val cookieSyncStatus: StateFlow<String?> = _cookieSyncStatus.asStateFlow()
+
     init {
         refreshSecretFlags()
+        refreshCookieSyncStatus()
     }
 
     fun setNeonUrlDraft(value: String) = setDraft { it.copy(neonUrlDraft = value) }
@@ -81,6 +94,7 @@ class SettingsViewModel : ViewModel() {
 
     fun setTeraboxCookieDraft(value: String) = setDraft { it.copy(teraboxCookieDraft = value) }
     fun setTeraboxJsTokenDraft(value: String) = setDraft { it.copy(teraboxJsTokenDraft = value) }
+    fun setCookieSyncKeyDraft(value: String) = setDraft { it.copy(cookieSyncKeyDraft = value) }
 
     fun setDefaultGallerySource(value: String) {
         viewModelScope.launch { repository.setDefaultGallerySource(value) }
@@ -134,6 +148,14 @@ class SettingsViewModel : ViewModel() {
                         repository.teraboxJsToken = drafts.teraboxJsTokenDraft.trim()
                         repository.teraboxJsTokenAtMs = System.currentTimeMillis()
                     }
+                    if (drafts.cookieSyncKeyDraft.isNotBlank()) {
+                        // A bad key must fail HERE, with the reason on
+                        // screen — never save a key that can only fail
+                        // later as a cryptic decrypt error.
+                        val key = drafts.cookieSyncKeyDraft.trim()
+                        parseSyncKey(key)
+                        repository.cookieSyncKey = key
+                    }
                 }
                 val current = settings.value
                 repository.setDefaultGallerySource(current.defaultGallerySource)
@@ -141,6 +163,7 @@ class SettingsViewModel : ViewModel() {
                 repository.setSortOrder(current.sortOrder)
                 repository.setUpdateCheckEnabled(current.updateCheckEnabled)
                 refreshSecretFlags()
+                refreshCookieSyncStatus()
                 _message.value = "Saved"
             } catch (error: Exception) {
                 _error.value = error.message
@@ -180,6 +203,42 @@ class SettingsViewModel : ViewModel() {
         _message.value = null
     }
 
+    /**
+     * Re-read the cookie-sync status (1.0.49). The "Check sync" button
+     * forces a fresh mailbox read; the Settings-open read uses the cache.
+     * A corrupt blob is a status line, not a crash — but it stays loud:
+     * the message names the failure.
+     */
+    fun checkCookieSync() = refreshCookieSyncStatus(forceRefresh = true)
+
+    fun refreshCookieSyncStatus(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            val hasKey = withContext(Dispatchers.IO) { !repository.cookieSyncKey.isNullOrBlank() }
+            if (!hasKey) {
+                _cookieSyncStatus.value =
+                    "No sync key set — paste the key from the extension or scan its QR code."
+                return@launch
+            }
+            try {
+                val synced = withContext(Dispatchers.IO) {
+                    ServiceLocator.cookieSync.fetchSyncedCookies(forceRefresh)
+                }
+                _cookieSyncStatus.value = when {
+                    synced == null ->
+                        "Key set. No sync pushed yet — push one from the extension."
+                    synced.stale ->
+                        "Key set. Last sync pushed ${synced.pushedAt} (${synced.cookies.size} cookie(s)). " +
+                            CookieSync.STALE_NOTE
+                    else ->
+                        "Key set. Last sync pushed ${synced.pushedAt} (${synced.cookies.size} cookie(s))."
+                }
+            } catch (e: Exception) {
+                _cookieSyncStatus.value =
+                    "Key set, but the mailbox could not be read: ${e.message}"
+            }
+        }
+    }
+
     fun clearError() {
         _error.value = null
     }
@@ -200,6 +259,7 @@ class SettingsViewModel : ViewModel() {
                     hasPixvidApiKey = !repository.pixvidApiKey.isNullOrBlank(),
                     hasTeraboxCookie = !repository.teraboxCookie.isNullOrBlank(),
                     hasTeraboxJsToken = !repository.teraboxJsToken.isNullOrBlank(),
+                    hasCookieSyncKey = !repository.cookieSyncKey.isNullOrBlank(),
                 )
             }
             _secrets.value = _secrets.value.copy(
@@ -210,6 +270,7 @@ class SettingsViewModel : ViewModel() {
                 hasPixvidApiKey = flags.hasPixvidApiKey,
                 hasTeraboxCookie = flags.hasTeraboxCookie,
                 hasTeraboxJsToken = flags.hasTeraboxJsToken,
+                hasCookieSyncKey = flags.hasCookieSyncKey,
             )
         }
     }

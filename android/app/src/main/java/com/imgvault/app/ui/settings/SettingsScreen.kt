@@ -38,13 +38,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.imgvault.app.core.settings.AppSettings
+import com.imgvault.app.data.upload.parseSyncKey
 
 /**
  * Settings.
@@ -66,8 +71,47 @@ fun SettingsScreen(
     val message by viewModel.message.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val neonEndpoint by viewModel.neonEndpoint.collectAsStateWithLifecycle()
+    val cookieSyncStatus by viewModel.cookieSyncStatus.collectAsStateWithLifecycle()
 
     var neonVisible by remember { mutableStateOf(false) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+
+    /**
+     * Scan the extension's sync-key QR code (1.0.49). The Google code
+     * scanner runs in Play services, so no camera permission is needed.
+     * A scanned value is validated as a 32-byte base64url key before it
+     * reaches the draft — a QR code that is not a sync key says so
+     * instead of failing later at save time.
+     */
+    fun startScan() {
+        scanError = null
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        val scanner = GmsBarcodeScanning.getClient(context, options)
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue?.trim().orEmpty()
+                if (raw.isEmpty()) {
+                    scanError = "The QR code was empty — scan the sync-key code the extension shows."
+                    return@addOnSuccessListener
+                }
+                try {
+                    parseSyncKey(raw)
+                    viewModel.setCookieSyncKeyDraft(raw)
+                } catch (e: IllegalArgumentException) {
+                    scanError = "That QR code is not a sync key: ${e.message}"
+                }
+            }
+            .addOnFailureListener { failure ->
+                scanError = "The scan failed: ${failure.message ?: failure::class.java.simpleName}. " +
+                    "The scanner module downloads on first use — check the connection and try again."
+            }
+            .addOnCanceledListener {
+                // The user backed out of the scanner — nothing to say.
+            }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -178,6 +222,42 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            HorizontalDivider()
+
+            SectionTitle("Cookie sync")
+            Text(
+                text = "The extension can push your real browser cookies to the app, " +
+                    "so restricted reels download without logging in here. Paste the " +
+                    "sync key the extension shows, or scan its QR code — the key " +
+                    "never leaves the phone except to decrypt the mailbox row.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SecretField(
+                label = "Sync key (base64url)",
+                value = secrets.cookieSyncKeyDraft,
+                onValueChange = viewModel::setCookieSyncKeyDraft,
+                stored = secrets.hasCookieSyncKey,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { startScan() }) { Text("Scan QR") }
+                OutlinedButton(onClick = viewModel::checkCookieSync) { Text("Check sync") }
+            }
+            cookieSyncStatus?.let { status ->
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            scanError?.let { failure ->
+                Text(
+                    text = failure,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
 
             HorizontalDivider()
 

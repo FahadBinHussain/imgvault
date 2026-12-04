@@ -67,6 +67,8 @@ class SecureStore(context: Context) {
         /** the dp-logid scraped with the jsToken (1.0.38) */
         const val KEY_TERABOX_DP_LOGID = "teraboxDpLogid"
         const val KEY_VAULT_MASTER_KEY = "vaultMasterKeyB64"
+        /** the cookie-sync key (1.0.49) — 32 random bytes as base64url, shown by the extension */
+        const val KEY_COOKIE_SYNC_KEY = "cookieSyncKeyB64Url"
         const val KEY_VAULT_CONFIG = "vaultConfigJson"
         const val KEY_VAULT_KEY_BINDING = "vaultKeyBinding"
     }

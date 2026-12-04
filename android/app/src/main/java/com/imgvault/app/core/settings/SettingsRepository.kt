@@ -133,6 +133,16 @@ class SettingsRepository(
         get() = secureStore.get(SecureStore.KEY_VAULT_MASTER_KEY)
         set(value) = store(SecureStore.KEY_VAULT_MASTER_KEY, value)
 
+    /**
+     * The cookie-sync key (1.0.49): 32 random bytes as base64url, shown by
+     * the desktop extension. It decrypts the mailbox row — never a cookie
+     * itself — and it is stored only in the Keystore-backed store, never
+     * logged, never shown back.
+     */
+    var cookieSyncKey: String?
+        get() = secureStore.get(SecureStore.KEY_COOKIE_SYNC_KEY)
+        set(value) = store(SecureStore.KEY_COOKIE_SYNC_KEY, value)
+
     /** the stored vault config (salt, kdfSalt, wrapped master key) */
     var vaultConfigJson: String?
         get() = secureStore.get(SecureStore.KEY_VAULT_CONFIG)

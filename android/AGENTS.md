@@ -296,6 +296,111 @@ TeraBox copy — and when every host fails the error names them all
 
 **Verified live 2026-12-02:** never — 1.0.46 was superseded before install. The yt-dlp direction change (23:26) landed before the phone check, so 1.0.46's per-site extraction was replaced by 1.0.47 without ever running on the phone. Its modal / ImgBB / vault-upload code is the base 1.0.47 builds on; only the extractor changed.
 
+## 1.0.49 — cookie sync: the extension's browser cookies reach yt-dlp (2026-12-04)
+
+**Problem:** the app downloads shared links with yt-dlp but has no
+logged-in sessions, so restricted Instagram / Facebook reels fail with a
+login wall (`summarizeYtDlpFailure` restricted case). The phone's WebView
+cookies only cover sites logged in on the phone — the user's real sessions
+live in the desktop browser.
+
+**Fix:** the desktop extension encrypts its real browser session cookies
+into ONE opaque blob and writes it to a single mailbox row in the user's
+own Neon database; the app reads + decrypts it and feeds the cookies to
+yt-dlp. New `data/upload/CookieSync.kt` + Settings UI; the extension side
+is built against exactly this shape, so do not redesign it.
+
+**Blob format (exact, shared with the extension):** stored blob string =
+base64( UTF-8 JSON `{"v":1,"nonce": base64(nonce), "ciphertext":
+base64(ciphertext)}` ). Plaintext = UTF-8 JSON `{"v":1,"pushedAt":
+"<ISO-8601>","cookies":[{"name","value","domain","path","secure",
+"hostOnly","expirationDate"}]}`. AES-GCM 256-bit, 12-byte nonce,
+ciphertext = ciphertext || 16-byte tag (WebCrypto layout, which Java's
+`AES/GCM/NoPadding` expects as-is). Decrypt: base64-decode outer → parse
+JSON → base64-decode nonce + ciphertext → `Cipher.getInstance(
+"AES/GCM/NoPadding")`, `GCMParameterSpec(128, nonce)`,
+`SecretKeySpec(keyBytes, "AES")` → `doFinal` → UTF-8 JSON. Version
+other than 1 — outer or inner — is rejected loudly. Pinned by the FIXED
+test vector in `CookieSyncTest.kt` (fixed key + nonce + blob → the exact
+plaintext); the constants there are copied character-for-character from
+the spec and must not be edited.
+
+**Mailbox table:** `imgvault_cookie_sync`, single row id `'default'`,
+columns `(id text PK, blob text NOT NULL, updated_at timestamptz)`. Read:
+`select blob, updated_at from imgvault_cookie_sync where id = 'default'`,
+via the existing `NeonClient` (same pattern as `GalleryRepository` —
+`settings.neonUrl` → `NeonClient(connectionString, http)`; Neon returns
+every value as text).
+
+**Sync key:** 32 random bytes, base64url with no padding, shown by the
+extension. Stored on the phone ONLY in `SecureStore`
+(`KEY_COOKIE_SYNC_KEY`, EncryptedSharedPreferences + MasterKey) — never
+printed or logged, never the key, never a cookie value, never the Neon
+connection string. Setup flow in Settings ("Cookie sync" section, next to
+the TeraBox fields): paste the key (validated — exactly 32 bytes after
+base64url decode, anything else rejected with a clear error at save
+time, never saved bad) or "Scan QR" with the Google code scanner
+(`com.google.android.gms:play-services-code-scanner:16.1.0` — runs in Play
+services, no camera permission; the module downloads on first use, and a
+failed download surfaces as a scan error, not a silent nothing). The
+status line shows key set / not set plus the last sync's `pushedAt` from
+the mailbox when readable ("Check sync" forces a fresh read).
+
+**Extractor behaviour (`LinkMediaExtractor.kt`):** after `collectCookies`,
+if the WebView has NO cookies for the target domain, the synced cookies
+filtered to that domain (`syncedCookiesForUrl` — dot-domain covers
+subdomains, host-only needs the exact host, first cookie per name wins)
+are used for the Netscape file instead. On a restricted failure
+(`isRestrictedFailure` — the login-wall branches of
+`summarizeYtDlpFailure`), the mailbox is re-read with `forceRefresh` and
+the download retries ONCE with the fresh synced cookies, but only when
+they differ from the ones already tried. The decrypted set is cached in
+memory for 5 minutes; `forceRefresh` always re-reads Neon. An empty
+cookies file is never passed to yt-dlp — no cookies at all still means
+`cookiesFile` null, as before.
+
+**Quiet nulls vs loud throws:** `fetchSyncedCookies` returns null (the
+caller falls back to WebView cookies) when no key is set, no row exists,
+or Neon is unconfigured. It THROWS `CookieSyncException` when a blob
+EXISTS but cannot be decrypted (wrong key / corrupt blob / wrong
+version) — a wrong key must never read as "no sync". The save-time key
+validation exists so a bad key fails in Settings with its reason, not
+later as a cryptic decrypt error.
+
+**Stale:** a sync older than 48h is still usable but warned about loudly —
+log line AND the note appended to the failure message the user sees
+(`CookieSync.STALE_NOTE`: "Synced cookies are over 48h old — push a fresh
+sync from the extension."). Exactly 48h is still fresh; 47h59m fresh,
+48h01m stale — pinned by `CookieSyncTest`.
+
+**Threat model:** the blob is opaque ciphertext in the user's own
+database — anyone who can read the Neon row sees WHEN a sync was pushed
+(`updated_at`) and the blob's size, but no cookie names, values, or
+domains without the key. The key lives only in the extension (where it is
+generated/shown) and in the phone's Keystore-backed store; it is never
+sent to Neon, never logged, never shown back in Settings. Whoever holds
+BOTH the mailbox row AND the key holds the user's live browser sessions
+for those sites — treat the key like a password: anyone with it can act
+as the user on Instagram / Facebook until those cookies expire. The
+mailbox row is single-row by design (`id = 'default'`): a second writer
+overwrites the first, so only one extension install should push.
+
+**Tests:** `CookieSyncTest` (26 cases) — the fixed test vector (decrypt →
+exact plaintext, parsed cookie + push time, blob fields are the spec's
+nonce + ciphertext), wrong key / corrupt ciphertext / outer v=2 /
+plaintext v=2 / non-base64 blob all throw, key parsing (valid, short,
+bad base64url, standard-base64 `+`, empty), stale at the 48h boundary,
+fetch nulls (no key, blank key, no row) vs throws (wrong key), the
+5-minute cache + force refresh, the decrypted cookie's Netscape line
+(domain / hostOnly / path / secure / expiry preserved), domain filtering
++ first-per-name, and the restricted-failure classifier. yt-dlp execution
+itself cannot run in JVM tests — the phone covers it.
+
+**Verified live 2026-12-04:** _pending — install + checks: paste key →
+status shows the push time; share a restricted reel with no phone login
+→ downloads; push a fresh sync from the extension → restricted retry
+recovers; stale sync → the 48h note in the failure message._
+
 ## 1.0.48 — the gallery lives on the phone now: Room cache + delta sync, video thumbnails on disk (2026-12-03)
 
 **Problem, in his words:** the gallery reloaded ALL items on EVERY entry — fresh open, recents/app switch, Settings → gallery, any view → gallery. Google Photos keeps the old items on screen and only adds new ones. Separate issue #3 in the same report: video thumbnails lower in the gallery load slowly or stay blank.

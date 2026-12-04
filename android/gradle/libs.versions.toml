@@ -16,6 +16,7 @@ media3 = "1.5.1"
 graphicsShapes = "1.1.0"
 coroutines = "1.9.0"
 youtubedlAndroid = "0.18.1"
+codeScanner = "16.1.0"
 room = "2.6.1"
 ksp = "2.0.21-1.0.25"
 junit = "4.13.2"
@@ -62,6 +63,11 @@ androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.re
 # (library) and ffmpeg (ffmpeg) as native .so. GPL-3.0 — see AGENTS.md.
 youtubedl-android-library = { group = "io.github.junkfood02.youtubedl-android", name = "library", version.ref = "youtubedlAndroid" }
 youtubedl-android-ffmpeg = { group = "io.github.junkfood02.youtubedl-android", name = "ffmpeg", version.ref = "youtubedlAndroid" }
+
+# QR scan for the cookie-sync key (1.0.49): the Google code scanner runs in
+# Play services, so no camera permission is needed. Google's own docs pin
+# 16.1.0 (auto-zoom) as the current version.
+play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "codeScanner" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-test-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestJunit" }
