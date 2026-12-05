@@ -243,14 +243,38 @@ class LinkMediaExtractor(
             // no-media throw — never only in the log.
             val staleSuffix =
                 if (syncedUsed?.stale == true) " ${CookieSync.STALE_NOTE}" else ""
+            // The plain fetch first — cheap, and it works for public
+            // pages. A failure here is not the end: the rendered page,
+            // logged in with the same cookies, may still expose the
+            // image, so the failure is remembered, not thrown yet.
+            var imageFallbackFailure: ImgVaultException? = null
             val images = try {
                 imageFallback(url, cookieHeader, item)
             } catch (e: ImgVaultException) {
-                throw if (staleSuffix.isNotEmpty()) ImgVaultException(e.message.orEmpty() + staleSuffix, e) else e
+                imageFallbackFailure = e
+                emptyList()
             }
             if (images.isNotEmpty()) {
                 Log.d(tag, "link extraction: ${images.size} image URL(s) found ($host)")
                 return images
+            }
+            // 3b. Rendered-page image resolve (1.0.58): the fully
+            // automated path for JS/login-gated photo posts
+            // (facebook.com/share/p/…) — the page in the invisible
+            // WebView, seeded with the caller's cookies, and the post
+            // image out of the rendered DOM. No manual step: sharing
+            // the link extracts the image directly.
+            val rendered = try {
+                renderedImageResolve(url, cookies, item)
+            } catch (e: ImgVaultException) {
+                throw if (staleSuffix.isNotEmpty()) ImgVaultException(e.message.orEmpty() + staleSuffix, e) else e
+            }
+            if (!rendered.isNullOrEmpty()) {
+                Log.d(tag, "link extraction: ${rendered.size} image URL(s) from the rendered page ($host)")
+                return rendered
+            }
+            if (imageFallbackFailure != null) {
+                throw if (staleSuffix.isNotEmpty()) ImgVaultException(imageFallbackFailure.message.orEmpty() + staleSuffix, imageFallbackFailure) else imageFallbackFailure
             }
             val summary = summarizeYtDlpFailure(combined)
             if (summary != null) throw ImgVaultException(summary + staleSuffix)
@@ -495,15 +519,60 @@ class LinkMediaExtractor(
     }
 
     /**
+     * Rendered-page image resolve (1.0.58): the post image out of the
+     * rendered page, logged in with the caller's cookies. This is what
+     * the plain fetch cannot do — Facebook serves a login/JS shell to
+     * a plain fetch, so the meta image never appears there, but the
+     * rendered page has it. Null = the render exposed no usable image
+     * (the caller falls through to the no-media error); a download
+     * failure throws loudly, same as the plain image fallback.
+     */
+    private suspend fun renderedImageResolve(
+        pageUrl: String,
+        cookies: List<BrowserCookie>,
+        item: QueuedUpload,
+    ): List<File>? {
+        val scraped = try {
+            scrapeRenderedPage(pageUrl, cookies, wantImages = true)
+        } catch (e: Exception) {
+            Log.w(tag, "link extraction: [rendered-image-resolve] scrape failed: ${e.message}")
+            return null
+        } ?: run {
+            Log.w(tag, "link extraction: [rendered-image-resolve] rendered page did not load")
+            return null
+        }
+        val candidates = pickRenderedImageCandidates(scraped)
+        if (candidates.isEmpty()) {
+            Log.d(tag, "link extraction: [rendered-image-resolve] rendered page exposed no usable image")
+            return null
+        }
+        Log.d(tag, "link extraction: [rendered-image-resolve] ${candidates.size} image URL(s) from the rendered page")
+        val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
+        return downloadImages(candidates, pageUrl, cookieHeader, item, scraped.title)
+    }
+
+    /**
      * Scrape direct media URLs from the rendered page in an attached
      * invisible WebView. Same traps as TeraBoxSessionRefresher: the
      * WebView MUST be attached to the window (1x1 INVISIBLE on the
      * decor view) or it never loads, and settings + client go BEFORE
      * loadUrl. Returns the last scrape (possibly empty) or null on a
      * load error / timeout — the caller picks or throws.
+     *
+     * `cookies` are seeded into the jar before the load so the page
+     * opens logged-in (the synced desktop session when the phone's
+     * WebView has none) — a logged-out Facebook serves a login shell
+     * with no media at all. `wantImages` also collects the page's meta
+     * images and every <img> with its rendered size, for the
+     * rendered-image resolve; the video gate is unchanged, so
+     * browser-resolve reads exactly as before.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun scrapeRenderedPage(pageUrl: String): ScrapedMedia? {
+    private suspend fun scrapeRenderedPage(
+        pageUrl: String,
+        cookies: List<BrowserCookie> = emptyList(),
+        wantImages: Boolean = false,
+    ): ScrapedMedia? {
         return withTimeoutOrNull(TIMEOUT_MS) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
@@ -522,6 +591,19 @@ class LinkMediaExtractor(
                     }
                     cont.invokeOnCancellation { detach() }
                     CookieManager.getInstance().setAcceptCookie(true)
+                    // Seed the caller's cookies before the load: setCookie
+                    // is ASYNC, so fire-and-forget the seeds, flush, then
+                    // load — the same shape as TeraBoxSessionRefresher
+                    // (its callback is unreliable and trips StrictMode
+                    // disk reads). No cookies = the WebView's own jar,
+                    // exactly as browser-resolve has always run.
+                    for (cookie in cookies) {
+                        if (cookie.name.isBlank()) continue
+                        runCatching {
+                            CookieManager.getInstance().setCookie(pageUrl, webViewCookieString(cookie))
+                        }
+                    }
+                    if (cookies.isNotEmpty()) CookieManager.getInstance().flush()
                     webView.settings.javaScriptEnabled = true
                     webView.settings.domStorageEnabled = true
                     webView.settings.databaseEnabled = true
@@ -532,10 +614,12 @@ class LinkMediaExtractor(
                         (function(){try{
                         var mediaUrls=[];var push=function(v){if(typeof v==='string'&&v)mediaUrls.push(v);};
                         document.querySelectorAll('video, audio').forEach(function(el){if(el.currentSrc)push(el.currentSrc);if(el.src)push(el.src);el.querySelectorAll('source').forEach(function(s){push(s.src);});});
+                        var metaImages=[];document.querySelectorAll('meta[property="og:image"],meta[property="og:image:secure_url"],meta[property="og:image:url"],meta[name="twitter:image"],meta[name="twitter:image:src"]').forEach(function(m){var c=m.getAttribute('content');if(c)metaImages.push(c);});
+                        var contentImages=[];document.querySelectorAll('img').forEach(function(im){var s=im.currentSrc||im.src;if(!s)return;contentImages.push({src:s,w:im.naturalWidth||im.width||0,h:im.naturalHeight||im.height||0});});
                         var html=(document.documentElement?document.documentElement.outerHTML:'').replace(/&amp;/g,'&');
                         var htmlUrls=(html.match(/https?:\/\/[^"'\s<>()]+/g)||[]).filter(function(c){return /\.(mp4|m3u8|webm|mkv)(\?|#|$)/i.test(c);});
-                        return JSON.stringify({href:location.href,title:document.title||'',mediaUrls:mediaUrls.slice(0,200),htmlUrls:htmlUrls.slice(0,400)});
-                        }catch(e){return JSON.stringify({href:'',title:'',mediaUrls:[],htmlUrls:[],scrapeError:String(e)});}})()
+                        return JSON.stringify({href:location.href,title:document.title||'',mediaUrls:mediaUrls.slice(0,200),htmlUrls:htmlUrls.slice(0,400),metaImages:metaImages.slice(0,20),contentImages:contentImages.slice(0,200)});
+                        }catch(e){return JSON.stringify({href:'',title:'',mediaUrls:[],htmlUrls:[],metaImages:[],contentImages:[],scrapeError:String(e)});}})()
                     """.trimIndent()
                     var attempts = 0
                     fun readOnce() {
@@ -552,10 +636,25 @@ class LinkMediaExtractor(
                                     htmlUrls = obj["htmlUrls"]?.jsonArray
                                         ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty(),
                                     scrapeError = obj["scrapeError"]?.jsonPrimitive?.content.orEmpty(),
+                                    metaImages = obj["metaImages"]?.jsonArray
+                                        ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty(),
+                                    contentImages = obj["contentImages"]?.jsonArray
+                                        ?.mapNotNull { el ->
+                                            runCatching {
+                                                val o = el.jsonObject
+                                                RenderedImage(
+                                                    src = o["src"]?.jsonPrimitive?.content.orEmpty(),
+                                                    width = o["w"]?.jsonPrimitive?.intOrNull ?: 0,
+                                                    height = o["h"]?.jsonPrimitive?.intOrNull ?: 0,
+                                                ).takeIf { it.src.isNotBlank() }
+                                            }.getOrNull()
+                                        }.orEmpty(),
                                 )
                             }.getOrNull()
                             val hasUrls = scrape != null &&
-                                (scrape.mediaUrls.isNotEmpty() || scrape.htmlUrls.isNotEmpty())
+                                (scrape.mediaUrls.isNotEmpty() || scrape.htmlUrls.isNotEmpty() ||
+                                    (wantImages && (scrape.metaImages.isNotEmpty() ||
+                                        scrape.contentImages.any { it.width >= MIN_RENDERED_IMAGE_SIDE && it.height >= MIN_RENDERED_IMAGE_SIDE })))
                             if (hasUrls) {
                                 detach()
                                 if (cont.isActive) cont.resume(scrape)
@@ -768,12 +867,21 @@ data class ResolvedMedia(
     val pageTitle: String,
 )
 
+/** One <img> on the rendered page, with its rendered size — the post photo is the big one. */
+data class RenderedImage(
+    val src: String,
+    val width: Int,
+    val height: Int,
+)
+
 /** What the rendered page exposed: video/audio srcs + media URLs from the HTML. */
 data class ScrapedMedia(
     val title: String,
     val mediaUrls: List<String>,
     val htmlUrls: List<String>,
     val scrapeError: String = "",
+    val metaImages: List<String> = emptyList(),
+    val contentImages: List<RenderedImage> = emptyList(),
 )
 
 /** A TeraBox link's file pointers, parsed out of its URL. */
@@ -877,6 +985,63 @@ fun pickDirectMediaCandidate(scraped: ScrapedMedia): String? {
     val hls = all.filter { Regex("""\.m3u8(\?|#|$)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
     val other = all.filter { it !in mp4 && it !in hls }
     return bestByResolution(mp4) ?: bestByResolution(hls) ?: bestByResolution(other)
+}
+
+/**
+ * The CookieManager setCookie value for one BrowserCookie: "name=value"
+ * plus the Domain attribute when the cookie is not host-only (a
+ * dot-domain cookie must cover subdomains), the Path, and Secure.
+ * Pure so the shape is pinned by tests — a wrong Domain here loads the
+ * page logged-out. The seed URL's host is what the jar checks the
+ * Domain against; a dot-domain value covers the host and its
+ * subdomains.
+ */
+fun webViewCookieString(cookie: BrowserCookie): String {
+    val sb = StringBuilder()
+    sb.append(cookie.name).append('=').append(cookie.value)
+    if (!cookie.hostOnly && cookie.domain.isNotBlank()) {
+        sb.append("; Domain=").append(cookie.domain)
+    }
+    if (cookie.path.isNotBlank()) sb.append("; Path=").append(cookie.path)
+    if (cookie.secure) sb.append("; Secure")
+    return sb.toString()
+}
+
+/** A rendered <img> smaller than this on either side is chrome, not the post photo. */
+const val MIN_RENDERED_IMAGE_SIDE = 200
+
+/**
+ * Image URLs out of a rendered-page scrape, in the order to download:
+ * the page's meta images first (og:image — the post photo, taken
+ * as-is with no host filter, the same parity as
+ * extractImageUrlsFromHtml), else the largest content <img> on the
+ * page. UI chrome is excluded — avatars, icons, logos, sprites,
+ * emoji, the static-asset CDN, rsrc.php, svg, data: URLs — and so are
+ * tiny images: the post photo is the big one. Capped at
+ * MAX_LINK_IMAGES. Empty = the rendered page exposed no usable image.
+ */
+fun pickRenderedImageCandidates(scraped: ScrapedMedia): List<String> {
+    val normalize = { u: String -> unescapeJsonUrl(u).trim() }
+    val meta = scraped.metaImages
+        .map(normalize)
+        .filter { it.startsWith("http", ignoreCase = true) }
+        .distinct()
+        .take(MAX_LINK_IMAGES)
+    if (meta.isNotEmpty()) return meta
+    val bad = Regex("""sprite|icon|logo|avatar|emoji|rsrc\.php|static\.xx\.fbcdn\.net""", RegexOption.IGNORE_CASE)
+    return scraped.contentImages
+        .filter { img ->
+            val src = normalize(img.src)
+            src.startsWith("http", ignoreCase = true) &&
+                !src.startsWith("data:", ignoreCase = true) &&
+                !src.substringBefore('?').substringBefore('#').endsWith(".svg", ignoreCase = true) &&
+                !bad.containsMatchIn(src) &&
+                img.width >= MIN_RENDERED_IMAGE_SIDE && img.height >= MIN_RENDERED_IMAGE_SIDE
+        }
+        .sortedByDescending { it.width * it.height }
+        .map { normalize(it.src) }
+        .distinct()
+        .take(MAX_LINK_IMAGES)
 }
 
 private fun resolutionOf(u: String): Int {

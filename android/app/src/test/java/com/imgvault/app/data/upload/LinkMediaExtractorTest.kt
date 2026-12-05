@@ -465,4 +465,142 @@ class LinkMediaExtractorTest {
             file.delete()
         }
     }
+
+    // --- the rendered-page image resolve (1.0.58) ---
+
+    @Test
+    fun `rendered meta images win over content images`() {
+        val scraped = ScrapedMedia(
+            title = "photo post",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            metaImages = listOf(
+                "https://scontent.xx.fbcdn.net/post.jpg",
+                "https://scontent.xx.fbcdn.net/post2.jpg",
+            ),
+            contentImages = listOf(
+                RenderedImage("https://scontent.xx.fbcdn.net/bigger.jpg", 1200, 900),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "https://scontent.xx.fbcdn.net/post.jpg",
+                "https://scontent.xx.fbcdn.net/post2.jpg",
+            ),
+            pickRenderedImageCandidates(scraped),
+        )
+    }
+
+    @Test
+    fun `rendered meta images are deduped and capped`() {
+        val scraped = ScrapedMedia(
+            title = "",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            metaImages = (1..7).map { "https://cdn.example.com/p$it.jpg" } +
+                listOf("https://cdn.example.com/p1.jpg"),
+        )
+        val found = pickRenderedImageCandidates(scraped)
+        assertEquals(MAX_LINK_IMAGES, found.size)
+        assertEquals(found.distinct(), found)
+    }
+
+    @Test
+    fun `largest content image wins when no meta image`() {
+        val scraped = ScrapedMedia(
+            title = "",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            contentImages = listOf(
+                RenderedImage("https://cdn.example.com/small.jpg", 400, 300),
+                RenderedImage("https://cdn.example.com/photo.jpg", 1080, 1350),
+                RenderedImage("https://cdn.example.com/mid.jpg", 800, 600),
+            ),
+        )
+        assertEquals(listOf("https://cdn.example.com/photo.jpg"), pickRenderedImageCandidates(scraped))
+    }
+
+    @Test
+    fun `rendered content image chrome is skipped`() {
+        val scraped = ScrapedMedia(
+            title = "",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            contentImages = listOf(
+                RenderedImage("https://cdn.example.com/avatar.png", 1200, 1200),
+                RenderedImage("https://static.xx.fbcdn.net/images/logo.png", 1200, 1200),
+                RenderedImage("https://cdn.example.com/sprite.png", 1200, 1200),
+                RenderedImage("https://cdn.example.com/icon.svg", 1200, 1200),
+                RenderedImage("https://cdn.example.com/rsrc.php/photo.jpg", 1200, 1200),
+                RenderedImage("data:image/png;base64,abc", 1200, 1200),
+                RenderedImage("https://scontent.xx.fbcdn.net/real.jpg", 1080, 1080),
+            ),
+        )
+        assertEquals(
+            listOf("https://scontent.xx.fbcdn.net/real.jpg"),
+            pickRenderedImageCandidates(scraped),
+        )
+    }
+
+    @Test
+    fun `tiny rendered images are skipped`() {
+        val scraped = ScrapedMedia(
+            title = "",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            contentImages = listOf(
+                RenderedImage("https://cdn.example.com/thumb.jpg", 100, 100),
+                RenderedImage("https://cdn.example.com/wide.jpg", 800, 100),
+            ),
+        )
+        assertEquals(emptyList<String>(), pickRenderedImageCandidates(scraped))
+    }
+
+    @Test
+    fun `no rendered images at all is empty`() {
+        val scraped = ScrapedMedia(title = "", mediaUrls = emptyList(), htmlUrls = emptyList())
+        assertEquals(emptyList<String>(), pickRenderedImageCandidates(scraped))
+    }
+
+    @Test
+    fun `webview cookie string keeps the domain for dot-domain cookies`() {
+        val cookie = BrowserCookie(
+            domain = ".facebook.com",
+            hostOnly = false,
+            path = "/",
+            secure = true,
+            expirationDate = 0,
+            name = "c_user",
+            value = "123",
+        )
+        assertEquals("c_user=123; Domain=.facebook.com; Path=/; Secure", webViewCookieString(cookie))
+    }
+
+    @Test
+    fun `webview cookie string omits the domain for host-only cookies`() {
+        val cookie = BrowserCookie(
+            domain = "www.facebook.com",
+            hostOnly = true,
+            path = "/",
+            secure = true,
+            expirationDate = 0,
+            name = "xs",
+            value = "abc",
+        )
+        assertEquals("xs=abc; Path=/; Secure", webViewCookieString(cookie))
+    }
+
+    @Test
+    fun `webview cookie string drops a blank path and no secure flag`() {
+        val cookie = BrowserCookie(
+            domain = ".facebook.com",
+            hostOnly = false,
+            path = "",
+            secure = false,
+            expirationDate = 0,
+            name = "sb",
+            value = "z",
+        )
+        assertEquals("sb=z; Domain=.facebook.com", webViewCookieString(cookie))
+    }
 }
