@@ -261,7 +261,7 @@ class VaultMoveRunner(
      * when the chosen source is a TeraBox link (same as the vault video
      * path); fall back to the stored link when that fails.
      */
-    private fun downloadSource(item: MediaItem, sourceUrl: String, dest: File) {
+    private suspend fun downloadSource(item: MediaItem, sourceUrl: String, dest: File) {
         var url = sourceUrl
         if (url.contains("terabox") && item.teraboxFsId.isNotEmpty()) {
             val fresh = runCatching { teraBoxClient.resolveDlink(item.teraboxFsId, "") }.getOrNull()

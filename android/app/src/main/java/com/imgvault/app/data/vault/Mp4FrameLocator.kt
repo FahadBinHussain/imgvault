@@ -270,7 +270,7 @@ object Mp4FrameLocator {
     }
 
     /** map a tick (track timescale) to a 1-based sample index via stts */
-    internal fun sampleIndexAtTick(stts: List<SttsEntry>, tick: Long): Long {
+    private fun sampleIndexAtTick(stts: List<SttsEntry>, tick: Long): Long {
         var idx = 1L
         var t = 0L
         for (e in stts) {
@@ -285,7 +285,7 @@ object Mp4FrameLocator {
     }
 
     /** map a 1-based sample index to its absolute byte range via stsc + stco */
-    internal fun sampleByteRange(
+    private fun sampleByteRange(
         stsc: List<StscEntry>,
         stco: LongArray,
         stsz: Stsz,
