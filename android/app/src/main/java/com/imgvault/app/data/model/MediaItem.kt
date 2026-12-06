@@ -184,14 +184,17 @@ data class MediaItem(
         val preferred = preferredProvider.trim().lowercase()
         val order = listOf(preferred) + links.keys.filter { it != preferred }
         val playable = mutableListOf<HostLink>()
+        val seen = mutableSetOf<String>()
         for (key in order) {
             val link = links[key] ?: continue
             val direct = link.directUrl
             if (direct.isNotEmpty() && !isTelegramPostPageUrl(direct)) {
                 playable += link.copy(url = direct, sourceKey = key)
+                seen += key
             }
         }
         for (key in order) {
+            if (key in seen) continue
             val link = links[key] ?: continue
             val url = link.url.ifEmpty { link.displayUrl }
             if (url.isNotEmpty() && !isTelegramPostPageUrl(url)) {
