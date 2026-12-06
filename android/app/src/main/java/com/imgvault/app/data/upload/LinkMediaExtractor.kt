@@ -1042,7 +1042,7 @@ fun pickRenderedImageCandidates(scraped: ScrapedMedia): List<String> {
         .sortedByDescending { it.width * it.height }
         .map { normalize(it.src) }
         .distinct()
-        .take(MAX_LINK_IMAGES)
+        .take(1)
 }
 
 private fun resolutionOf(u: String): Int {
