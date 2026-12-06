@@ -5,6 +5,7 @@ import java.io.File
 import kotlinx.coroutines.test.runTest
 import okhttp3.Request
 import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,20 +82,24 @@ class PixvidUploaderTest {
     fun `http error throws loudly with the status`() = runTest {
         val captured = mutableListOf<Request>()
         val client = fakeHttpClient(captured) { _ -> 500 to "boom" }
-        val thrown = assertThrows(ImgVaultException::class.java) {
+        try {
             PixvidUploader(client, "pixvid-key-123").uploadImage(tempImage(), "photo.jpg")
+            fail("expected ImgVaultException")
+        } catch (e: ImgVaultException) {
+            assertEquals("Pixvid upload failed: HTTP 500.", e.message)
         }
-        assertEquals("Pixvid upload failed: HTTP 500.", thrown.message)
     }
 
     @Test
     fun `blank key fails loudly naming the settings field`() = runTest {
         val captured = mutableListOf<Request>()
         val client = fakeHttpClient(captured) { _ -> 200 to "{}" }
-        val thrown = assertThrows(ImgVaultException::class.java) {
+        try {
             PixvidUploader(client, "  ").uploadImage(tempImage(), "photo.jpg")
+            fail("expected ImgVaultException")
+        } catch (e: ImgVaultException) {
+            assertEquals("No Pixvid API key is configured — add it in Settings.", e.message)
         }
-        assertEquals("No Pixvid API key is configured — add it in Settings.", thrown.message)
         assertTrue(captured.isEmpty())
     }
 }

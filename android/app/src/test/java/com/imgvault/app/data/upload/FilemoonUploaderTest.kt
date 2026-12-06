@@ -5,6 +5,7 @@ import java.io.File
 import kotlinx.coroutines.test.runTest
 import okhttp3.Request
 import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -112,10 +113,12 @@ class FilemoonUploaderTest {
     fun `blank key fails loudly naming the settings field`() = runTest {
         val captured = mutableListOf<Request>()
         val client = fakeHttpClient(captured) { _ -> 200 to "{}" }
-        val thrown = assertThrows(ImgVaultException::class.java) {
+        try {
             FilemoonUploader(client, "").uploadVideo(tempVideo(), "clip.mp4")
+            fail("expected ImgVaultException")
+        } catch (e: ImgVaultException) {
+            assertEquals("No Filemoon API key is configured — add it in Settings.", e.message)
         }
-        assertEquals("No Filemoon API key is configured — add it in Settings.", thrown.message)
         assertTrue(captured.isEmpty())
     }
 }
