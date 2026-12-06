@@ -40,6 +40,7 @@ data class SecretState(
     val telegramChannelDraft: String = "",
     val imgbbApiKeyDraft: String = "",
     val pixvidApiKeyDraft: String = "",
+    val teraboxCookieDraft: String = "",
     val filemoonApiKeyDraft: String = "",
     val udropKey1Draft: String = "",
     val udropKey2Draft: String = "",
