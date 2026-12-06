@@ -190,7 +190,7 @@ fun parseUdropUploadResponse(raw: String, fallbackFileName: String = "video.mp4"
 /**
  * The direct file URL (`https://www.udrop.com/file/<code>/<filename>`),
  * ported from `UDropUploader.buildDirectUrl`: the code comes from the
- * short URL's first path segment, else the watch URL's, else the file id.
+ * short URL's last path segment, else the watch URL's, else the file id.
  * Empty when there is no code at all.
  */
 fun buildUdropDirectUrl(
@@ -201,17 +201,17 @@ fun buildUdropDirectUrl(
 ): String {
     val safeFilename = filename.substringAfterLast('/').substringAfterLast('?')
         .ifBlank { "video.mp4" }
-    var code = firstPathSegment(shortUrl).ifBlank { firstPathSegment(watchUrl) }
+    var code = lastPathSegment(shortUrl).ifBlank { lastPathSegment(watchUrl) }
     if (code.isBlank()) code = fileIdOrCode
     if (code.isBlank()) return ""
     val encoded = java.net.URLEncoder.encode(safeFilename, "UTF-8").replace("+", "%20")
     return "https://www.udrop.com/file/$code/$encoded"
 }
 
-private fun firstPathSegment(url: String): String {
+private fun lastPathSegment(url: String): String {
     if (url.isBlank()) return ""
     return runCatching {
         val path = java.net.URI(url).path.orEmpty()
-        path.split('/').firstOrNull { it.isNotEmpty() }.orEmpty()
+        path.split('/').lastOrNull { it.isNotEmpty() }.orEmpty()
     }.getOrDefault("")
 }
