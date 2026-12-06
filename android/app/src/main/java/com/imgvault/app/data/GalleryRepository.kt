@@ -16,6 +16,7 @@ import com.imgvault.app.data.upload.SavedLinkRow
 import com.imgvault.app.data.upload.isSavedLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
