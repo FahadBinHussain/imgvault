@@ -125,15 +125,15 @@ internal object TestMp4 {
             val moovChildren = mutableListOf(mvhd, trak)
             if (withMvex) moovChildren += box("mvex", ByteArray(8))
             val moov = box("moov", concat(*moovChildren.toTypedArray()))
-            return concat(ftyp, moov, box("mdat", mdatData))
+            return concat(ftyp, box("mdat", mdatData), moov)
         }
 
-        // pass 1: zero offsets, just to measure the moov size
+        // moov sits after mdat, so the mdat payload starts right after the
+        // ftyp + mdat header — no probe pass needed, the moov size does not
+        // affect the chunk offsets.
         if (!withMoov) return buildWith(emptyList())
-        val probe = buildWith(List(chunkCount) { 0L })
-        val moovBox = Mp4FrameLocator.findMoov(probe)!!
         val ftypSize = 8 + 4 + 4 + 16
-        val mdatDataStart = ftypSize + moovBox.size.toInt() + 8
+        val mdatDataStart = ftypSize + 8
         val chunkSize = sampleSizes.take(10).sum()
         val offsets = List(chunkCount) { (mdatDataStart + it * chunkSize).toLong() }
         return buildWith(offsets)
@@ -141,8 +141,7 @@ internal object TestMp4 {
 
     /** where the mdat payload starts in a built file */
     fun mdatDataStart(file: ByteArray): Long {
-        val moov = Mp4FrameLocator.findMoov(file)!!
         val ftyp = Mp4FrameLocator.findBox(file, "ftyp", 0, file.size.toLong())!!
-        return ftyp.off + ftyp.size + moov.size + 8
+        return ftyp.off + ftyp.size + 8
     }
 }

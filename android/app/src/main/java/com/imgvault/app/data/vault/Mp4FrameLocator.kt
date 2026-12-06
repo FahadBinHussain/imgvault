@@ -99,8 +99,21 @@ object Mp4FrameLocator {
         return out
     }
 
-    fun findBox(bytes: ByteArray, type: String, start: Long, end: Long): Box? =
-        iterBoxes(bytes, start, end).firstOrNull { it.type == type }
+    /**
+     * Find a box of [type] in [start, end), searching nested boxes too.
+     * Depth-first, first match in document order — a lookup scoped to a
+     * parent's data range still returns the direct child when one exists
+     * (it comes first), but a deep box like stco (moov>trak>mdia>minf>stbl)
+     * is found as well. Terminates: every recursion is a strictly smaller
+     * byte range.
+     */
+    fun findBox(bytes: ByteArray, type: String, start: Long, end: Long): Box? {
+        for (b in iterBoxes(bytes, start, end)) {
+            if (b.type == type) return b
+            findBox(bytes, type, b.dataOff, b.dataEnd)?.let { return it }
+        }
+        return null
+    }
 
     /**
      * Locate the movie metadata box in a window known to contain it.
