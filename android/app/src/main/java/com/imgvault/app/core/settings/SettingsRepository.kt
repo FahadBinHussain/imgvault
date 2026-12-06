@@ -93,7 +93,7 @@ class SettingsRepository(
         AppSettings(
             defaultGallerySource = prefs[KEY_GALLERY_SOURCE] ?: AppSettings.DEFAULT_GALLERY_SOURCE,
             defaultVideoSource = prefs[KEY_VIDEO_SOURCE] ?: AppSettings.DEFAULT_VIDEO_SOURCE,
-            sortOrder = normalizeSortOrder(prefs[KEY_SORT_ORDER] ?: AppSettings.SORT_NEWEST),
+            sortOrder = AppSettings.normalizeSortOrder(prefs[KEY_SORT_ORDER] ?: AppSettings.SORT_NEWEST),
             updateCheckEnabled = (prefs[KEY_UPDATE_CHECK] ?: "true").toBoolean(),
         )
     }
