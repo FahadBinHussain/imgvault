@@ -2,6 +2,7 @@
 
 package com.imgvault.app.ui.upload
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.work.WorkManager
@@ -59,6 +62,7 @@ import com.imgvault.app.data.upload.QueuedUpload
 import com.imgvault.app.data.upload.UploadDestination
 import com.imgvault.app.data.upload.UploadStatus
 import com.imgvault.app.data.upload.UploadWorker
+import com.imgvault.app.data.upload.extractLinkShare
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -115,29 +119,69 @@ class QueueViewModel : ViewModel() {
 }
 
 /**
+ * The pre-download pick (1.0.59): a link row that has never produced
+ * a file. The modal offers the destination BEFORE any download —
+ * Upload extracts first, then uploads to the picked host. Also true
+ * for a FAILED link row: Upload retries the extraction from the same
+ * modal. Pinned by `QueueModalGatingTest`.
+ */
+fun QueuedUpload.needsExtractionBeforeUpload(): Boolean =
+    isLinkOnly && (status == UploadStatus.QUEUED || status == UploadStatus.FAILED)
+
+/** the link row's extraction already failed: the modal shows the error, not the fresh-link form */
+fun QueuedUpload.showsLinkError(): Boolean = isLinkOnly && status == UploadStatus.FAILED
+
+/**
+ * The modal's Upload button: every file row (as before) plus a fresh
+ * or failed link row (extract first, or retry). An EXTRACTING link
+ * row has no button — the download is already running.
+ */
+fun QueuedUpload.canUploadFromModal(): Boolean =
+    !isLinkOnly || status == UploadStatus.QUEUED || status == UploadStatus.FAILED
+
+/**
  * The upload queue: everything the user shared into the app, waiting.
  *
  * A shared FILE lands here first — it does NOT upload on its own. The
  * user opens the app, taps the item, picks where it goes (TeraBox /
  * Telegram) and whether it goes to the Secret Vault in the modal, and
  * the upload starts in WorkManager, so it keeps going even after the
- * app is killed. A shared REEL / page link is extracted into a file
- * first (EXTRACTING) and then waits here the same way — it never
- * uploads before the user picks (1.0.46; the 1.0.41 direct-to-TeraBox
- * upload is gone). A failed item keeps its error on screen and can be
- * retried from the same modal.
+ * app is killed. A shared REEL / page link waits here the same way
+ * (1.0.59) — the app opens straight onto the modal for the first
+ * shared item, the user picks the destination BEFORE any download,
+ * and only then does the link extract and upload. A failed item keeps
+ * its error on screen and can be retried from the same modal.
  */
 @Composable
 fun QueueScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: QueueViewModel = viewModel(),
+    autoOpenItemId: String? = null,
+    onAutoOpenConsumed: () -> Unit = {},
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     var selected by remember { mutableStateOf<QueuedUpload?>(null) }
     var refreshingSession by remember { mutableStateOf(false) }
+    var extracting by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // Extraction runs in the ACTIVITY scope, not the screen's: the
+    // download survives leaving the queue screen, the way it did when
+    // MainActivity ran it (before 1.0.59). A plain screen scope would
+    // cancel a 37 MB download the moment the user pressed Back.
+    val extractionScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+
+    // A share's first item auto-opens its modal — once. The effect
+    // waits until the row shows up in the list (the DataStore Flow
+    // lags the enqueue by a frame) and consumes the id, so a rotation
+    // or recomposition never re-opens it.
+    LaunchedEffect(autoOpenItemId, items) {
+        val id = autoOpenItemId ?: return@LaunchedEffect
+        val target = items.firstOrNull { it.id == id } ?: return@LaunchedEffect
+        selected = target
+        onAutoOpenConsumed()
+    }
 
     Scaffold(
         modifier = modifier,
@@ -174,9 +218,9 @@ fun QueueScreen(
                 Text(
                     "Share a photo or video from any app to ImgVault and it " +
                         "will wait here until you pick where it uploads. " +
-                        "Share a reel link and it extracts the video first, " +
-                        "then waits here for your pick too — nothing uploads " +
-                        "before you choose.",
+                        "Share a reel link and the app opens straight onto " +
+                        "the pick — the download starts only after you " +
+                        "choose where it goes. Nothing uploads before you choose.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -199,6 +243,39 @@ fun QueueScreen(
 
     val item = selected
     if (item != null) {
+        // The single path that starts an upload for a row that HAS a
+        // file: refresh the TeraBox page context first when the upload
+        // writes to TeraBox (or the vault), then enqueue the worker and
+        // close the modal.
+        val beginUpload: (QueuedUpload, UploadDestination, String, Boolean) -> Unit =
+            { ready, destination, title, uploadToVault ->
+                if (destination == UploadDestination.TERABOX || uploadToVault) {
+                    // TeraBox writes need a fresh page context (jsToken +
+                    // bdstoken) — the vault save writes to TeraBox too, so
+                    // it refreshes the same way. The worker runs in the
+                    // background and cannot open a WebView, so refresh it
+                    // HERE (foreground, the Activity is right here) before
+                    // the work is enqueued. A failed refresh still enqueues
+                    // — the worker fails loudly with the real TeraBox error
+                    // instead of silently never starting.
+                    val refresher = ServiceLocator.teraBoxSessionRefresher
+                    if (refresher.needsPageContext(11L * 60 * 60 * 1000)) {
+                        refreshingSession = true
+                        scope.launch {
+                            runCatching { refresher.refresh(context) }
+                            refreshingSession = false
+                            viewModel.startUpload(ready, destination, title, uploadToVault)
+                            selected = null
+                        }
+                    } else {
+                        viewModel.startUpload(ready, destination, title, uploadToVault)
+                        selected = null
+                    }
+                } else {
+                    viewModel.startUpload(ready, destination, title, uploadToVault)
+                    selected = null
+                }
+            }
         UploadModal(
             item = item,
             telegramAvailable = viewModel.hasTelegramToken,
@@ -210,29 +287,38 @@ fun QueueScreen(
             onDismiss = { selected = null },
             refreshingSession = refreshingSession,
             onUpload = { destination, title, uploadToVault ->
-                // TeraBox writes need a fresh page context (jsToken +
-                // bdstoken) — the vault save writes to TeraBox too, so
-                // it refreshes the same way. The worker runs in the
-                // background and cannot open a WebView, so refresh it
-                // HERE (foreground, the Activity is right here) before
-                // the work is enqueued. A failed refresh still enqueues
-                // — the worker fails loudly with the real TeraBox error
-                // instead of silently never starting.
-                if (destination == UploadDestination.TERABOX || uploadToVault) {
-                    val refresher = ServiceLocator.teraBoxSessionRefresher
-                    if (refresher.needsPageContext(11L * 60 * 60 * 1000)) {
-                        refreshingSession = true
-                        scope.launch {
-                            runCatching { refresher.refresh(context) }
-                            refreshingSession = false
-                            viewModel.startUpload(item, destination, title, uploadToVault)
-                            selected = null
+                if (item.needsExtractionBeforeUpload()) {
+                    // Pre-download pick (1.0.59): the destination is
+                    // already picked — extract NOW, then upload to it.
+                    // The modal stays open while extracting (the
+                    // EXTRACTING branch shows) and on failure stays open
+                    // on the FAILED row (the error branch shows, Upload
+                    // retries). `extracting` closes the double-tap
+                    // window between the tap and the recomposition that
+                    // hides the Upload button. Dismissing the modal
+                    // without Upload downloads NOTHING — the row stays
+                    // QUEUED for a later tap.
+                    if (extracting) return@UploadModal
+                    extracting = true
+                    selected = item.copy(status = UploadStatus.EXTRACTING, error = "")
+                    extractionScope.launch {
+                        try {
+                            extractLinkShare(context, item)
+                        } finally {
+                            extracting = false
                         }
-                        return@UploadModal
+                        val ready = ServiceLocator.uploadQueue.get(item.id)
+                        if (ready == null) {
+                            selected = null
+                        } else if (ready.status == UploadStatus.FAILED) {
+                            selected = ready
+                        } else {
+                            beginUpload(ready, destination, title, uploadToVault)
+                        }
                     }
+                } else {
+                    beginUpload(item, destination, title, uploadToVault)
                 }
-                viewModel.startUpload(item, destination, title, uploadToVault)
-                selected = null
             },
             onDelete = {
                 viewModel.remove(item)
@@ -268,7 +354,9 @@ private fun QueueRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "from ${item.sourceApp} · ${formatSize(item.sizeBytes)}",
+                    if (item.isLinkOnly && item.status == UploadStatus.QUEUED)
+                        "Shared link · from ${item.sourceApp} — tap to pick where it goes"
+                    else "from ${item.sourceApp} · ${formatSize(item.sizeBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -353,13 +441,17 @@ private fun UploadModal(
     var title by remember(item.id) { mutableStateOf(item.title) }
     var destination by remember(item.id) { mutableStateOf(item.destination) }
     var uploadToVault by remember(item.id) { mutableStateOf(item.uploadToVault) }
-    val canUpload = !item.isLinkOnly
+    val canUpload = item.canUploadFromModal()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Upload to ImgVault") },
         text = {
             Column {
+                // A link row has no file yet: its fileName IS the shared
+                // URL (truncated at intake), so show it as the link,
+                // with no fake byte size — the size is the URL's length,
+                // not a file's.
                 Text(
                     item.fileName,
                     style = MaterialTheme.typography.titleSmall,
@@ -367,29 +459,33 @@ private fun UploadModal(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${formatSize(item.sizeBytes)} · from ${item.sourceApp}",
+                    if (item.isLinkOnly) "Shared link · from ${item.sourceApp}"
+                    else "${formatSize(item.sizeBytes)} · from ${item.sourceApp}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
                 if (item.status == UploadStatus.EXTRACTING) {
                     Text(
-                        "Extracting the media from this link… it will wait " +
-                            "here for your pick once the download finishes.",
+                        "Extracting the media from this link… the upload " +
+                            "to your picked host starts as soon as the " +
+                            "download finishes.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else if (item.isLinkOnly) {
-                    Text(
-                        "This share was only a link, and no video or image " +
-                            "could be extracted from it — the reason is on the queue " +
-                            "row. A post that needs login needs Facebook logged " +
-                            "in (Settings), then share it again. Or share the " +
-                            "file itself instead.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
                 } else {
+                    if (item.showsLinkError()) {
+                        Text(
+                            "This share was only a link, and no video or image " +
+                                "could be extracted from it — the reason is on the queue " +
+                                "row. A post that needs login needs Facebook logged " +
+                                "in (Settings), then tap Upload below to try again. " +
+                                "Or share the file itself instead.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
@@ -432,7 +528,12 @@ private fun UploadModal(
                     // catalog: images pixvid/imgbb/telegram, videos
                     // filemoon/udrop/terabox/telegram — plus TeraBox for
                     // images, pre-existing on Android). A host with a
-                    // blank key shows disabled with its reason.
+                    // blank key shows disabled with its reason. A link
+                    // row has no file yet, so the kind is unknown: every
+                    // host is offered, with no size or mime to partition
+                    // on (the worker re-checks with the real file after
+                    // extraction, and the picked host failing there fails
+                    // loudly with the reason).
                     val options = destinationsForKind(
                         isVideo = item.mimeType.startsWith("video/"),
                         isImage = item.mimeType.startsWith("image/"),
@@ -441,9 +542,10 @@ private fun UploadModal(
                         hasFilemoonKey = filemoonAvailable,
                         hasUdropKeys = udropAvailable,
                         hasTelegramToken = telegramAvailable,
-                        fileSizeBytes = item.sizeBytes,
-                        fileName = item.fileName,
-                        mimeType = item.mimeType,
+                        fileSizeBytes = if (item.isLinkOnly) 0L else item.sizeBytes,
+                        fileName = if (item.isLinkOnly) "" else item.fileName,
+                        mimeType = if (item.isLinkOnly) "" else item.mimeType,
+                        unknownKind = item.isLinkOnly,
                     )
                     for (option in options) {
                         DestinationRow(

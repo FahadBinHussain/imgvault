@@ -42,6 +42,45 @@ class UploadDestinationsTest {
         assertEquals(listOf("TeraBox", "Telegram"), labels)
     }
 
+    // --- unknown kind: a shared link with no file yet (1.0.59) ---
+
+    private fun allConfiguredUnknownKind() =
+        destinationsForKind(
+            isVideo = false, isImage = false,
+            hasPixvidKey = true, hasImgbbKey = true,
+            hasFilemoonKey = true, hasUdropKeys = true, hasTelegramToken = true,
+            unknownKind = true,
+        )
+
+    @Test
+    fun `unknown kind offers every host in order`() {
+        val options = allConfiguredUnknownKind()
+        assertEquals(
+            listOf("ImgBB", "Pixvid", "TeraBox", "Telegram", "Filemoon", "uDrop"),
+            options.map { it.label },
+        )
+        // No file yet means no size and no mime to partition on — no
+        // host is cap-rejected before the download.
+        assertEquals(listOf(null, null, null, null, null, null), options.map { it.disabledReason })
+        assertEquals(listOf(true, true, true, true, true, true), options.map { it.enabled })
+    }
+
+    @Test
+    fun `unknown kind disables hosts with missing keys`() {
+        val options = destinationsForKind(
+            isVideo = false, isImage = false,
+            hasPixvidKey = false, hasImgbbKey = false,
+            hasFilemoonKey = false, hasUdropKeys = true, hasTelegramToken = true,
+            unknownKind = true,
+        )
+        assertEquals("No ImgBB API key in Settings", options.first { it.destination == UploadDestination.IMGBB }.disabledReason)
+        assertEquals("No Pixvid API key in Settings", options.first { it.destination == UploadDestination.PIXVID }.disabledReason)
+        assertEquals("No Filemoon API key in Settings", options.first { it.destination == UploadDestination.FILEMOON }.disabledReason)
+        assertEquals(true, options.first { it.destination == UploadDestination.TERABOX }.enabled)
+        assertEquals(true, options.first { it.destination == UploadDestination.UDROP }.enabled)
+        assertEquals(true, options.first { it.destination == UploadDestination.TELEGRAM }.enabled)
+    }
+
     @Test
     fun `all hosts enabled when every key is set`() {
         val options = allConfigured(isVideo = true, isImage = false)

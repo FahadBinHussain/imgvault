@@ -33,9 +33,10 @@ enum class UploadDestination { TERABOX, TELEGRAM, IMGBB, PIXVID, FILEMOON, UDROP
 /**
  * A queued share: QUEUED until the user picks a destination and starts
  * it — or EXTRACTING while a shared reel / page link is being turned
- * into a file (1.0.41), after which it WAITS in the queue like any
- * other file (1.0.46: the 1.0.41 direct-to-TeraBox upload is gone —
- * the user picks the destination, and the vault, in the modal).
+ * into a file AFTER the pick (1.0.59: the modal's Upload tap runs the
+ * extraction, never the share itself), after which it uploads. The
+ * 1.0.41 direct-to-TeraBox upload is gone — the user picks the
+ * destination, and the vault, in the modal.
  */
 @Serializable
 enum class UploadStatus { QUEUED, EXTRACTING, UPLOADING, DONE, FAILED }
@@ -185,10 +186,10 @@ class UploadQueue(
      * Files are COPIED into internal storage at intake — the content URI
      * permission dies with the share, and the source app may be killed, so
      * holding the URI alone would leave a queue of dead links. Returns the
-     * items queued (so the caller can extract a shared link into a file
-     * that then waits for the user's pick). A share that carries nothing
-     * readable fails loudly (returns empty and logs why) instead of
-     * queueing a ghost.
+     * items queued (the first is the modal's auto-open target, 1.0.59);
+     * a link share is enqueued un-extracted — nothing downloads here.
+     * A share that carries nothing readable fails loudly (returns empty
+     * and logs why) instead of queueing a ghost.
      */
     suspend fun enqueueShare(intent: Intent): List<QueuedUpload> = withContext(Dispatchers.IO) {
         val sourceApp = intent.getStringExtra("android.intent.extra.SENDING_PACKAGE")
