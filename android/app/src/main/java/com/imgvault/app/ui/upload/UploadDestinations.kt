@@ -38,6 +38,11 @@ data class DestinationOption(
  * `fileSizeBytes` / `fileName` / `mimeType` (0 / "" when the caller
  * does not know the file yet) feed the cap partition: a host that
  * cannot take this file shows disabled with the reason, never hidden.
+ * `unknownKind` is a shared link with no file yet (1.0.59): the kind
+ * is unknown, so the modal offers EVERY host — the image options
+ * first, then the video-only hosts — with no cap partition at all
+ * (size 0 / blank mime rejects nothing; the worker re-checks with the
+ * real file after extraction).
  */
 fun destinationsForKind(
     isVideo: Boolean,
@@ -50,6 +55,7 @@ fun destinationsForKind(
     fileSizeBytes: Long = 0L,
     fileName: String = "",
     mimeType: String = "",
+    unknownKind: Boolean = false,
 ): List<DestinationOption> {
     // every host the catalog knows, for the cap partition — a host
     // that cannot take this file is disabled with the cap named.
@@ -91,6 +97,7 @@ fun destinationsForKind(
     }
     val videoOrder = ProviderCatalog.VIDEO_UPLOAD_SERVICES.map { it.key }
     val keys = when {
+        unknownKind -> (imageOrder + videoOrder).distinct()
         isImage -> imageOrder
         isVideo -> videoOrder
         else -> listOf("terabox", "telegram")

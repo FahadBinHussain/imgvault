@@ -26,15 +26,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.model.MediaItem
-import com.imgvault.app.data.upload.QueuedUpload
 import com.imgvault.app.data.upload.LinkAlreadySavedException
-import com.imgvault.app.data.upload.LinkMediaExtractor
-import com.imgvault.app.data.upload.UploadDestination
-import com.imgvault.app.data.upload.UploadStatus
-import com.imgvault.app.data.upload.completeLinkExtraction
-import com.imgvault.app.data.upload.imageMimeForFile
-import com.imgvault.app.data.upload.isImageFileName
-import com.imgvault.app.data.upload.videoMimeForFile
 import com.imgvault.app.ui.collections.CollectionsScreen
 import com.imgvault.app.ui.facebook.FacebookLoginScreen
 import com.imgvault.app.ui.gallery.DetailScreen
@@ -54,6 +46,14 @@ class MainActivity : ComponentActivity() {
     /** a share just arrived — the NavHost opens the queue once it lands */
     private var pendingShare by mutableStateOf(false)
 
+    /**
+     * The first item of that share — the queue auto-opens its modal on
+     * it (1.0.59), so the destination is picked before any download.
+     * Cleared by the queue screen once the modal has opened, never by
+     * the navigation effect, or the screen would never see it.
+     */
+    private var pendingShareItemId by mutableStateOf<String?>(null)
+
     /** the launch update check found a newer (or below-floor) build — the NavHost opens the Update screen once it lands */
     private var pendingUpdate by mutableStateOf(false)
 
@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
                     AppRoot(
                         pendingShare = pendingShare,
                         onShareConsumed = { pendingShare = false },
+                        pendingShareItemId = pendingShareItemId,
+                        onShareItemConsumed = { pendingShareItemId = null },
                         pendingUpdate = pendingUpdate,
                         onUpdateConsumed = { pendingUpdate = false },
                     )
@@ -143,12 +145,15 @@ class MainActivity : ComponentActivity() {
      * the queue screen. The copy is the durable part — the content URI
      * permission dies with the share, so the queue holds its own file.
      *
-     * A shared reel / page LINK is extracted into a file right here and
-     * then WAITS in the queue like any other share (1.0.46): the user
-     * taps it, picks the destination (and the vault) in the modal, and
-     * only then does the upload start. The 1.0.41 direct-to-TeraBox
-     * upload is gone — a share must never upload before the user picks.
-     * Sequential on purpose: one invisible WebView at a time.
+     * A shared reel / page LINK is enqueued ONLY — nothing is extracted
+     * or downloaded here (1.0.59). The queue auto-opens the modal on
+     * the first new item, the user picks the destination (and the
+     * vault), and only then does the extraction + upload start, from
+     * the modal's Upload tap. The 1.0.46 behaviour — extract the link
+     * the moment it arrived, before any pick — is gone: a 37 MB reel
+     * downloaded before the user had chosen anything. The 1.0.41
+     * direct-to-TeraBox upload is gone too — a share must never upload
+     * before the user picks.
      */
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return
@@ -166,54 +171,10 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             if (queued.isEmpty()) return@launch
+            // The first new item is the modal's auto-open target; the
+            // rest wait in the queue as before (ACTION_SEND_MULTIPLE).
+            pendingShareItemId = queued.firstOrNull()?.id
             pendingShare = true
-            for (item in queued) {
-                if (!item.isLinkOnly) continue
-                extractLinkShare(item)
-            }
-        }
-    }
-
-    /**
-     * Extract one shared link into file(s) and leave them QUEUED — the
-     * modal asks where each goes. Starts NO upload: the user picks the
-     * destination (and the vault) by tapping the row. A photo post can
-     * yield several images: the first fills the link row, the rest
-     * become their own rows.
-     */
-    private suspend fun extractLinkShare(item: QueuedUpload) {
-        val queue = ServiceLocator.uploadQueue
-        queue.update(item.copy(status = UploadStatus.EXTRACTING, error = ""))
-        try {
-            val files = LinkMediaExtractor(this, ServiceLocator.http).extract(item)
-            // The user may have deleted the row mid-extraction — then
-            // there is nothing to upload and no row to resurrect.
-            val ready = queue.get(item.id) ?: run { files.forEach { it.delete() }; return }
-            val first = files.first()
-            val firstIsImage = isImageFileName(first.name)
-            queue.update(
-                completeLinkExtraction(
-                    ready,
-                    first,
-                    mimeType = if (firstIsImage) imageMimeForFile(first.name) else videoMimeForFile(first.name),
-                    defaultDestination = if (firstIsImage) UploadDestination.IMGBB else UploadDestination.TERABOX,
-                ),
-            )
-            for (extra in files.drop(1)) {
-                queue.addDownloadedFile(
-                    extra,
-                    item.sourceApp,
-                    item.sourceText,
-                    imageMimeForFile(extra.name),
-                    UploadDestination.IMGBB,
-                )
-            }
-            Log.d("ImgVault", "link share: ${files.size} file(s) extracted, waiting in the queue for the user to pick a destination")
-        } catch (e: Exception) {
-            val message = e.message ?: e::class.java.simpleName
-            Log.w("ImgVault", "link share: extraction failed: $message")
-            val current = queue.get(item.id) ?: return
-            queue.update(current.copy(status = UploadStatus.FAILED, error = message))
         }
     }
 }
@@ -249,6 +210,8 @@ object Routes {
 fun AppRoot(
     pendingShare: Boolean = false,
     onShareConsumed: () -> Unit = {},
+    pendingShareItemId: String? = null,
+    onShareItemConsumed: () -> Unit = {},
     pendingUpdate: Boolean = false,
     onUpdateConsumed: () -> Unit = {},
 ) {
@@ -328,7 +291,11 @@ fun AppRoot(
             TrashScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.QUEUE) {
-            QueueScreen(onBack = { navController.popBackStack() })
+            QueueScreen(
+                onBack = { navController.popBackStack() },
+                autoOpenItemId = pendingShareItemId,
+                onAutoOpenConsumed = onShareItemConsumed,
+            )
         }
         composable(Routes.VAULT) {
             VaultScreen(
