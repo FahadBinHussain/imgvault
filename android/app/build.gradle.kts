@@ -14,8 +14,8 @@ android {
         applicationId = "com.imgvault.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 59
-        versionName = "1.0.58"
+        versionCode = 60
+        versionName = "1.0.59"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // yt-dlp ships native .so per ABI; a universal APK would carry all
