@@ -132,8 +132,9 @@ class LinkMediaExtractor(
         val url = rewriteMirrorUrl(pageUrl)
         val host = hostOf(url)
         Log.d(tag, "link extraction: yt-dlp $url")
-        val (collected, syncedUsed) = cookiesForUrl(url)
+        val (collected, syncedAtStart) = cookiesForUrl(url)
         var cookies = collected
+        var syncedUsed = syncedAtStart
         if (syncedUsed?.stale == true) {
             Log.w(tag, "link extraction: ${CookieSync.STALE_NOTE}")
         }
