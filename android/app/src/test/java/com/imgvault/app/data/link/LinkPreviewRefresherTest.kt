@@ -307,8 +307,8 @@ class LinkPreviewRefresherTest {
             LinkPreviewRefreshResult.Updated("https://cdn.example/fresh.jpg"),
             refresher.refresh(item, force = true),
         )
-        // claimed by the forced run, but force goes again
-        assertEquals(LinkPreviewRefreshResult.AlreadyClaimed, refresher.refresh(item))
+        // still gated + claimed for automatic runs, but force goes again
+        assertEquals(LinkPreviewRefreshResult.AlreadyGated, refresher.refresh(item))
         assertTrue(refresher.refresh(item, force = true) is LinkPreviewRefreshResult.Updated)
         assertEquals(2, captured.size)
     }
