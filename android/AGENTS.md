@@ -1634,3 +1634,71 @@ counted headers, short last row keeps column width + singular
 "1 item", yesterday header text). CI is the verifier; live proof is
 the gallery matching the mockup on his phone, bottom nav switching
 tabs, and a share still opening the queue modal.
+
+## 1.0.63 — real icon in the header; TeraBox tile names its failure (2026-12-17)
+
+**Icon:** 1.0.62's header bolt was the mockup's generic Material
+`FlashOn` glyph on a gradient tile — a redraw, not his icon. The
+header now draws the REAL asset: `nextgen-extension/public/icons/1.png`
+copied byte-identical to `res/drawable-nodpi/imgvault_icon.png`
+(sha256 `f24baa43…` both sides). The launcher icon was already the
+real artwork (adaptive foreground + mipmaps derived from the same
+512px source, #370278 + white bolt) and is untouched. Rule: brand
+marks in the UI come from the canonical asset file, never a vector
+redraw.
+
+**TeraBox tile failure:** the Dec 15 tile said "TeraBox refresh
+failed" + Retry, while TeraBox UPLOAD from the app worked fine the
+same day — session/cookie alive, NOT auth expiry, NOT a daily-cookie
+problem. The divergence was heal-vs-upload: upload refreshes the
+page context first (QueueScreen, when stale >11h or bdstoken
+missing) and mints by KNOWN PATH (`fileLinks` filemetas, no listing);
+the tile heal refreshed nothing (it raced the gallery-open refresh)
+and ignored the item's stored `teraboxPath`, depending on the root
+listing containing the fs_id. Root cause of the generic label: the
+mint calls
+(`resolveThumbnail` / `resolveDlink`) returned `String?`, so every
+failure — no cookie, dead session (errno -6), security-verification
+gate (errno 4000023, stale jsToken), file gone (errno -9 / not in the
+root listing), network drop — collapsed into the same null. The tile
+heal also never ran the page-context refresh itself: it raced the
+gallery-open refresh (tiles mint before the headless WebView lands)
+and the client's old 4000023 retry used the plain-HTTP token scrape,
+which is dead (simple-verify gate).
+
+**Cookie lifecycle (his question: new cookie every day? NO):** the
+session cookie (`ndus`/`bduss`) is durable for days; only the jsToken
+(~12h, with bdstoken/dp-logid page context) is perishable, and
+`TeraBoxSessionRefresher` renews it by itself in a headless WebView
+(gallery open when stale >11h, upload modal, trash, and now the tile
+heal). Auth is both: WebView login captures cookie + token into the
+secure store, a pasted cookie is the other way in; either way the
+refresher keeps the token fresh while the cookie lives. A new login
+is needed only when the cookie itself dies (errno -6) or TeraBox
+gates the session (4000023 that a refresh cannot clear).
+
+**Fix:** the tile heal mints by known path first
+(`mintByPathDetailed`, one filemetas call — the upload shape), with
+the root-listing fs_id lookup as the labelled second method only
+when the path is gone (errno -9, renamed/moved) or never stored; on
+a verify/login failure it runs the page-context refresh and retries
+once, exactly like the upload path. Mints return `TeraBoxMintOutcome` (Success(url) /
+Failed(message, errno, needsLogin, needsVerify)) from
+`core/terabox/TeraBoxMintOutcome.kt`; errno mapping is pure and
+unit-tested (-6 login expired, 4000023 verification required, -9
+file no longer on TeraBox, anything else keeps errno + server
+errmsg; no-cookie / no-token / gone / HTTP / network each name
+themselves). `listRootDetailed` carries the reason instead of an
+empty list (strict delete mode still throws, now with the real
+message). The tile heal, on a needsVerify/needsLogin failure, runs
+the page-context refresh and retries the mint once before showing
+anything; a still-dead session shows the reason plus a "Log in" tap
+target to Settings next to Retry. The refresher is mutex-guarded so
+a gallery of stale tiles spawns one WebView, not one per tile (the
+dedupe checks bdstoken too, so the upload path's refresh-for-bdstoken
+is not skipped).
+
+**Tests:** `TeraBoxMintOutcomeTest` (8 new — every errno class, the
+no-cookie/no-token/gone messages, failure picking). CI is the
+verifier; live proof is the Dec 15 tile either showing its photo
+after the self-heal or naming the exact reason it cannot.

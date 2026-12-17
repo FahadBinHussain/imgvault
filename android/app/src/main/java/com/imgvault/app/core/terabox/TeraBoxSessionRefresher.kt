@@ -16,6 +16,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,6 +52,10 @@ class TeraBoxSessionRefresher(
 ) {
     private val tag = "ImgVault"
 
+    /** one headless WebView at a time — a gallery full of stale tiles
+     *  must not spawn a refresh per tile (1.0.63) */
+    private val refreshMutex = Mutex()
+
     companion object {
         private const val HOMEPAGE = "https://www.terabox.com/"
         private const val TIMEOUT_MS = 30_000L
@@ -67,7 +73,16 @@ class TeraBoxSessionRefresher(
      * logcat, never silent.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    suspend fun refresh(context: Context): Boolean {
+    suspend fun refresh(context: Context): Boolean = refreshMutex.withLock {
+        // A tile that queued behind another tile's refresh finds the
+        // page context already fresh — no second WebView load needed.
+        // (bdstoken counts: the upload path refreshes for it even when
+        // the jsToken is fresh, so a fresh token alone must not skip.)
+        if (!needsPageContext(11L * 60 * 60 * 1000)) return@withLock true
+        refreshLocked(context)
+    }
+
+    private suspend fun refreshLocked(context: Context): Boolean {
         val cookie = settings.teraboxCookie?.trim().orEmpty()
         if (cookie.isEmpty() || !cookie.contains("ndus=")) {
             Log.w(tag, "terabox session refresh: no stored cookie, cannot refresh")

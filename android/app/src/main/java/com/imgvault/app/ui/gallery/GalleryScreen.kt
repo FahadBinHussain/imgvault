@@ -3,6 +3,7 @@
 package com.imgvault.app.ui.gallery
 
 import android.util.Log
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,7 +82,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.SubcomposeAsyncImage
 import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
+import com.imgvault.app.R
 import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.core.terabox.TeraBoxMintOutcome
+import com.imgvault.app.core.terabox.pickMintFailure
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.core.time.isoDayOf
 import com.imgvault.app.data.link.LinkPreviewRefreshResult
@@ -219,22 +223,17 @@ fun GalleryScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+                // his REAL icon (nextgen-extension/public/icons/1.png,
+                // copied byte-identical into drawable-nodpi) — never a
+                // redrawn bolt (1.0.63: the mockup's generic FlashOn
+                // glyph shipped in 1.0.62 and he called it out)
+                Image(
+                    painter = painterResource(R.drawable.imgvault_icon),
+                    contentDescription = null,
                     modifier = Modifier
                         .size(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(
-                            Brush.linearGradient(listOf(BrandColors.Violet, BrandColors.DeepPurple)),
-                        ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FlashOn,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                        .clip(RoundedCornerShape(13.dp)),
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "ImgVault",
@@ -480,6 +479,7 @@ fun GalleryScreen(
                             selectionMode = true
                             selectedIds = selectedIds + item.id
                         },
+                        onOpenSettings = onOpenSettings,
                     )
                 }
             }
@@ -694,6 +694,7 @@ private fun PhotoFeed(
     onOpenItem: (MediaItem) -> Unit,
     onToggleSelect: (MediaItem) -> Unit,
     onLongPress: (MediaItem) -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     JustifiedGrid(
         items = items,
@@ -712,6 +713,7 @@ private fun PhotoFeed(
                 if (selectionMode) onToggleSelect(item) else onOpenItem(item)
             },
             onLongPress = { onLongPress(item) },
+            onOpenSettings = onOpenSettings,
         )
     }
 }
@@ -728,6 +730,7 @@ private fun PhotoTile(
     selectionMode: Boolean,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     // The candidate chain (1.0.61): the tile used to try exactly ONE
     // url, so one dead thumbnail — or an item whose only copy sits on a
@@ -762,11 +765,14 @@ private fun PhotoTile(
     var diskThumbFailed by remember(item.id) { mutableStateOf(false) }
     var triedFresh by remember(item.id, baseCandidates) { mutableStateOf(false) }
     var refreshNote by remember(item.id, baseCandidates) { mutableStateOf<String?>(null) }
+    var refreshNeedsLogin by remember(item.id, baseCandidates) { mutableStateOf(false) }
+    val tileContext = LocalContext.current
     var linkFaviconFailed by remember(item.id) { mutableStateOf(false) }
     val candidates = (baseCandidates + freshCandidates).distinct()
     val currentCandidate = candidates.getOrNull(candidateIndex)
     val exhausted = currentCandidate == null
     val fsId = item.teraboxFsId
+    val teraboxPath = item.teraboxPath
     // a video with no thumbnail URL at all: a real frame from the
     // video's direct URL is the thumbnail instead — the frame decoder
     // reads it without downloading the whole video.
@@ -811,27 +817,113 @@ private fun PhotoTile(
                     refreshNote = "Preview failed to load"
                 null -> refreshNote = "Preview refresh failed"
             }
-        } else if (fsId.isNotEmpty()) {
+        } else if (fsId.isNotEmpty() || teraboxPath.isNotEmpty()) {
             triedFresh = true
-            val freshThumb = runCatching {
-                ServiceLocator.teraBoxClient.resolveThumbnail(fsId)
-            }.getOrNull()
-            val freshDirect = if (item.isVideo) {
-                null
-            } else {
-                runCatching {
-                    ServiceLocator.teraBoxClient.resolveDlink(fsId, item.title)
-                }.getOrNull()
+            // Mint with the REAL failure reason attached (1.0.63). The
+            // old null-or-url mint collapsed a dead session, TeraBox's
+            // security-verification gate (errno 4000023, stale jsToken)
+            // and a gone file into one generic "TeraBox refresh
+            // failed". A verify/login failure first runs the headless
+            // WebView page-context refresh — the same one the upload
+            // path runs — and retries the mint once: the session
+            // cookie (ndus) is durable for days, only the jsToken
+            // (~12h) is perishable, so this self-heals with no new
+            // cookie and no login as long as the session is alive.
+            // Tiles minting before the gallery-open refresh lands are
+            // healed by this same retry instead of dying on the race.
+            suspend fun mintOnce(): List<TeraBoxMintOutcome> {
+                // Known path first — the exact filemetas-by-path mint
+                // the working upload path makes. The heal used to
+                // ignore the stored teraboxPath and depend on the
+                // root listing containing the fs_id, so this tile
+                // broke while uploads kept working (1.0.63).
+                if (teraboxPath.isNotEmpty()) {
+                    val byPath = ServiceLocator.teraBoxClient
+                        .mintByPathDetailed(teraboxPath)
+                    val pathFailure = byPath
+                        .filterIsInstance<TeraBoxMintOutcome.Failed>()
+                        .firstOrNull()
+                    val pathMinted = byPath.any {
+                        it is TeraBoxMintOutcome.Success
+                    }
+                    // stored path gone (renamed/moved on TeraBox):
+                    // labelled second method — root-listing fs_id
+                    // lookup, the fs_id being the stable id
+                    if (!pathMinted && pathFailure?.errno == -9 &&
+                        fsId.isNotEmpty()
+                    ) {
+                        Log.w(
+                            "ImgVault",
+                            "terabox tile heal: path $teraboxPath gone " +
+                                "(errno -9) — second method: fs_id lookup",
+                        )
+                    } else {
+                        if (item.isVideo) return listOf(byPath.first())
+                        return byPath
+                    }
+                }
+                val thumb = ServiceLocator.teraBoxClient
+                    .resolveThumbnailDetailed(fsId)
+                if (item.isVideo) return listOf(thumb)
+                val direct = ServiceLocator.teraBoxClient
+                    .resolveDlinkDetailed(fsId, item.title)
+                return listOf(thumb, direct)
             }
-            val minted = listOfNotNull(freshThumb, freshDirect)
+            var outcomes = runCatching { mintOnce() }.getOrElse {
+                listOf(
+                    TeraBoxMintOutcome.Failed(
+                        "TeraBox refresh crashed: ${it.message ?: "unknown error"} — tap Retry",
+                    ),
+                )
+            }
+            val firstFailure = pickMintFailure(
+                outcomes.filterIsInstance<TeraBoxMintOutcome.Failed>(),
+            )
+            val anyMinted = outcomes.any { it is TeraBoxMintOutcome.Success }
+            if (!anyMinted && firstFailure != null &&
+                (firstFailure.needsVerify || firstFailure.needsLogin)
+            ) {
+                Log.i(
+                    "ImgVault",
+                    "terabox tile heal: ${firstFailure.message} — " +
+                        "refreshing page context and retrying once",
+                )
+                refreshNote = "Refreshing TeraBox session…"
+                val refreshed = runCatching {
+                    ServiceLocator.teraBoxSessionRefresher.refresh(tileContext)
+                }.getOrDefault(false)
+                if (refreshed) {
+                    outcomes = runCatching { mintOnce() }.getOrElse {
+                        listOf(
+                            TeraBoxMintOutcome.Failed(
+                                "TeraBox refresh crashed: ${it.message ?: "unknown error"} — tap Retry",
+                            ),
+                        )
+                    }
+                }
+            }
+            val minted = outcomes
+                .filterIsInstance<TeraBoxMintOutcome.Success>()
+                .map { it.url }
                 .filter { it.isNotEmpty() && it !in candidates }
             if (minted.isNotEmpty()) {
                 Log.i("ImgVault", "terabox fresh image url for $fsId")
+                refreshNote = null
+                refreshNeedsLogin = false
                 freshCandidates = freshCandidates + minted
                 candidateIndex = candidates.size
             } else {
-                Log.w("ImgVault", "terabox image refresh failed for $fsId")
-                refreshNote = "TeraBox refresh failed"
+                val failure = pickMintFailure(
+                    outcomes.filterIsInstance<TeraBoxMintOutcome.Failed>(),
+                )
+                Log.w(
+                    "ImgVault",
+                    "terabox image refresh failed for $fsId: ${failure?.message}",
+                )
+                refreshNote = failure?.message
+                    ?: "TeraBox returned no fresh image url — tap Retry"
+                refreshNeedsLogin = failure?.needsLogin == true ||
+                    failure?.needsVerify == true
             }
         }
     }
@@ -839,14 +931,32 @@ private fun PhotoTile(
     // dlink is as stale as the thumbnail, so mint a fresh one when the
     // tile falls through to the decoder.
     LaunchedEffect(showVideoFrame) {
-        if (showVideoFrame && videoUrl.isNotEmpty() && !triedFreshVideo && fsId.isNotEmpty()) {
+        if (showVideoFrame && videoUrl.isNotEmpty() && !triedFreshVideo &&
+            (fsId.isNotEmpty() || teraboxPath.isNotEmpty())
+        ) {
             triedFreshVideo = true
-            val fresh = runCatching { ServiceLocator.teraBoxClient.resolveDlink(fsId, item.title) }.getOrNull()
+            val outcome = runCatching {
+                ServiceLocator.teraBoxClient.resolveDlinkDetailed(
+                    fsId,
+                    item.title,
+                    knownPath = teraboxPath,
+                )
+            }.getOrNull()
+            val fresh = (outcome as? TeraBoxMintOutcome.Success)?.url
             if (!fresh.isNullOrEmpty() && fresh != videoUrl) {
                 Log.i("ImgVault", "terabox fresh dlink for $fsId")
                 freshVideo = fresh
             } else {
-                Log.w("ImgVault", "terabox dlink refresh failed for $fsId — decoding stored url")
+                val failure = outcome as? TeraBoxMintOutcome.Failed
+                Log.w(
+                    "ImgVault",
+                    "terabox dlink refresh failed for $fsId: " +
+                        "${failure?.message} — decoding stored url",
+                )
+                if (failure != null) {
+                    refreshNote = failure.message
+                    refreshNeedsLogin = failure.needsLogin || failure.needsVerify
+                }
             }
         }
     }
@@ -963,14 +1073,27 @@ private fun PhotoTile(
         // re-tries every candidate and re-runs the heal, instead of
         // sitting broken until the app restarts.
         if (exhausted && !showDiskThumb && !showVideoFrame &&
-            (candidates.isNotEmpty() || isLink || fsId.isNotEmpty())
+            (candidates.isNotEmpty() || isLink || fsId.isNotEmpty() ||
+                teraboxPath.isNotEmpty())
         ) {
+            if (refreshNeedsLogin) {
+                // dead session: the fix is signing in again, so the
+                // tile itself carries the tap target to Settings
+                // (TeraBox login lives there)
+                TextButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                ) {
+                    Text("Log in")
+                }
+            }
             TextButton(
                 onClick = {
                     candidateIndex = 0
                     freshCandidates = emptyList()
                     triedFresh = false
                     refreshNote = null
+                    refreshNeedsLogin = false
                     videoFrameFailed = false
                 },
                 modifier = Modifier.align(Alignment.BottomEnd),

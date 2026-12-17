@@ -214,51 +214,88 @@ class TeraBoxClient(
         return "$API_BASE$pathname?$qp"
     }
 
-    private suspend fun apiGet(url: String, cookie: String): JsonObject? = withContext(Dispatchers.IO) {
-        return@withContext try {
-            val req = Request.Builder()
-                .url(url)
-                .header("Cookie", cookie)
-                .header("Accept", "application/json, text/plain, */*")
-                .header("Referer", "$API_BASE/")
-                .header("User-Agent", USER_AGENT)
-                .header("X-Requested-With", "XMLHttpRequest")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    Log.w(tag, "terabox api HTTP ${resp.code}: ${body.take(120)}")
-                    return@withContext null
+    /** an API GET either answered JSON or failed with the real reason */
+    private sealed interface ApiResult {
+        data class Json(val obj: JsonObject) : ApiResult
+        data class Failed(val failure: TeraBoxMintOutcome.Failed) : ApiResult
+    }
+
+    private suspend fun apiGetDetailed(url: String, cookie: String): ApiResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Cookie", cookie)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Referer", "$API_BASE/")
+                    .header("User-Agent", USER_AGENT)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        Log.w(tag, "terabox api HTTP ${resp.code}: ${body.take(120)}")
+                        return@withContext ApiResult.Failed(
+                            TeraBoxMintOutcome.Failed(
+                                "TeraBox answered HTTP ${resp.code} — tap Retry",
+                            ),
+                        )
+                    }
+                    val obj = runCatching {
+                        json.parseToJsonElement(body).jsonObject
+                    }.getOrNull()
+                    if (obj == null) {
+                        Log.w(tag, "terabox api answered non-JSON: ${body.take(120)}")
+                        return@withContext ApiResult.Failed(
+                            TeraBoxMintOutcome.Failed(
+                                "TeraBox answered something unreadable — tap Retry",
+                            ),
+                        )
+                    }
+                    ApiResult.Json(obj)
                 }
-                runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            } catch (e: Exception) {
+                Log.w(tag, "terabox api call failed: ${e.message}")
+                ApiResult.Failed(
+                    TeraBoxMintOutcome.Failed(
+                        "TeraBox unreachable (${e.message ?: "network error"}) — tap Retry",
+                    ),
+                )
             }
-        } catch (e: Exception) {
-            Log.w(tag, "terabox api call failed: ${e.message}")
-            null
         }
+
+    private suspend fun apiGet(url: String, cookie: String): JsonObject? =
+        (apiGetDetailed(url, cookie) as? ApiResult.Json)?.obj
+
+    /** a root listing either succeeded or failed with the real reason */
+    private sealed interface ListingResult {
+        data class Ok(val files: List<TeraBoxFile>) : ListingResult
+        data class Failed(val failure: TeraBoxMintOutcome.Failed) : ListingResult
     }
 
     /**
-     * List the root folder (paginated past the 100-per-page cap). Cached 60s.
-     * Returns an empty list on failure — the caller logs the errno.
+     * List the root folder (paginated past the 100-per-page cap), cached
+     * 60s, with the failure REASON attached. The old shape returned an
+     * empty list for every failure, so "session dead", "security
+     * verification required" and "file gone" were indistinguishable —
+     * the tile could only say "TeraBox refresh failed".
      *
-     * Strict mode is for deletes: a listing failure THROWS instead of
-     * returning an empty list, so a delete never reads "file already gone"
-     * out of a broken listing and orphans the blob (same rule as the
-     * extension's `resolveTeraBoxFilePath` fallback).
+     * errno 4000023 is NOT retried here with a forced plain-HTTP token
+     * scrape (that scrape is dead — simple-verify gate). It surfaces as
+     * needsVerify so the caller runs the headless-WebView page-context
+     * refresh (TeraBoxSessionRefresher) and retries the mint once.
      */
-    private suspend fun listRoot(forceFresh: Boolean = false, strict: Boolean = false): List<TeraBoxFile> {
-        fun fail(message: String): List<TeraBoxFile> {
-            Log.w(tag, message)
-            if (strict) throw ImgVaultException(message)
-            return emptyList()
+    private suspend fun listRootDetailed(forceFresh: Boolean = false): ListingResult {
+        fun fail(failure: TeraBoxMintOutcome.Failed): ListingResult {
+            Log.w(tag, "terabox /api/list: ${failure.message}")
+            return ListingResult.Failed(failure)
         }
-        val cookie = cookie() ?: return fail("terabox /api/list: no cookie set — paste the TeraBox cookie in Settings")
+        val cookie = cookie() ?: return fail(teraBoxNoCookieFailure())
         val now = System.currentTimeMillis()
         if (!forceFresh && cachedListing != null && now - listingAtMs < LISTING_TTL_MS) {
-            return cachedListing.orEmpty()
+            return ListingResult.Ok(cachedListing.orEmpty())
         }
-        val token = jsToken(forceFresh) ?: return fail("terabox /api/list: no jsToken")
+        val token = jsToken(forceFresh) ?: return fail(teraBoxNoTokenFailure())
         val all = mutableListOf<TeraBoxFile>()
         var page = 1
         while (page <= MAX_PAGES) {
@@ -271,36 +308,18 @@ class TeraBoxClient(
                 "num" to PAGE_SIZE.toString(),
                 "page" to page.toString(),
             ))
-            val obj = apiGet(url, cookie)
-            if (obj == null) {
-                return fail("terabox /api/list page $page: no response")
+            val obj = when (val result = apiGetDetailed(url, cookie)) {
+                is ApiResult.Json -> result.obj
+                is ApiResult.Failed -> return fail(result.failure)
             }
             val errno = obj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
-            if (errno == ERRNO_NEED_VERIFY && !forceFresh) {
-                // stale token — one forced refresh, then retry this page once.
-                val fresh = jsToken(forceFresh = true) ?: return fail("terabox /api/list page $page: no jsToken after refresh")
-                val retryUrl = apiUrl("/api/list", fresh, mapOf(
-                    "dir" to "/",
-                    "order" to "time",
-                    "desc" to "1",
-                    "showempty" to "0",
-                    "web_tt" to "1",
-                    "num" to PAGE_SIZE.toString(),
-                    "page" to page.toString(),
-                ))
-                val retryObj = apiGet(retryUrl, cookie) ?: return fail("terabox /api/list page $page: no response after refresh")
-                val retryErrno = retryObj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
-                if (retryErrno != 0) {
-                    return fail("terabox /api/list page $page after token refresh: errno=$retryErrno")
-                }
-                val list = retryObj["list"]?.jsonArray.orEmpty()
-                list.forEach { el -> parseFile(el.jsonObject)?.let { all.add(it) } }
-                if (list.size < PAGE_SIZE) break
-                page += 1
-                continue
-            }
             if (errno != 0) {
-                return fail("terabox /api/list page $page: errno=$errno")
+                return fail(
+                    teraBoxErrnoFailure(
+                        errno,
+                        obj["errmsg"]?.jsonPrimitive?.content,
+                    ),
+                )
             }
             val list = obj["list"]?.jsonArray.orEmpty()
             list.forEach { el -> parseFile(el.jsonObject)?.let { all.add(it) } }
@@ -309,7 +328,26 @@ class TeraBoxClient(
         }
         cachedListing = all
         listingAtMs = now
-        return all
+        return ListingResult.Ok(all)
+    }
+
+    /**
+     * List the root folder (paginated past the 100-per-page cap). Cached 60s.
+     * Returns an empty list on failure — the caller logs the errno.
+     *
+     * Strict mode is for deletes: a listing failure THROWS instead of
+     * returning an empty list, so a delete never reads "file already gone"
+     * out of a broken listing and orphans the blob (same rule as the
+     * extension's `resolveTeraBoxFilePath` fallback).
+     */
+    private suspend fun listRoot(forceFresh: Boolean = false, strict: Boolean = false): List<TeraBoxFile> {
+        return when (val result = listRootDetailed(forceFresh)) {
+            is ListingResult.Ok -> result.files
+            is ListingResult.Failed -> {
+                if (strict) throw ImgVaultException(result.failure.message)
+                emptyList()
+            }
+        }
     }
 
     private fun parseFile(obj: JsonObject): TeraBoxFile? {
@@ -429,56 +467,205 @@ class TeraBoxClient(
         outcome
     }
 
-    /**
-     * A fresh thumbnail URL for a TeraBox file id, or null when the file is
-     * not on the account, the cookie is missing, or the API refused.
-     */
-    suspend fun resolveThumbnail(fsId: String): String? {
-        val target = fsId.trim()
-        if (target.isEmpty()) return null
-        if (cookie() == null) {
-            Log.w(tag, "terabox thumbnail: no cookie set — paste the TeraBox cookie in Settings")
-            return null
-        }
-        val entries = listRoot()
-        val hit = entries.firstOrNull { it.fsId == target }
-        if (hit == null) {
-            Log.w(tag, "terabox thumbnail: fs_id $target not in root listing")
-            return null
-        }
-        return hit.bestThumb.ifEmpty { null }
+    /** one /api/filemetas answer: the info object, or the real failure */
+    private sealed interface MetasResult {
+        data class Ok(val info: JsonObject?) : MetasResult
+        data class Failed(val failure: TeraBoxMintOutcome.Failed) : MetasResult
     }
 
     /**
-     * A fresh, currently-valid download link (dlink) for a TeraBox file, or
-     * null when unavailable. Stored dlinks carry an 8h expiry — this is the
-     * refresh the video player and the frame decoder need.
+     * /api/filemetas for a KNOWN path — the exact call the working
+     * upload path makes in finishUpload/fileLinks right after create.
+     * No root-listing lookup, no fs_id match: the path alone mints a
+     * fresh dlink + thumbnail. The tile heal used to ignore the
+     * item's stored teraboxPath and depend on the root listing
+     * containing the fs_id, so a listing failure (stale jsToken ->
+     * errno 4000023), a moved file, or a wrong stored fs_id broke the
+     * tile while uploads — path-based, page context refreshed first —
+     * kept working (1.0.63).
      */
-    suspend fun resolveDlink(fsId: String, fileName: String = ""): String? {
-        if (cookie() == null) {
-            Log.w(tag, "terabox dlink: no cookie set — paste the TeraBox cookie in Settings")
-            return null
-        }
-        val path = filePath(fsId, fileName) ?: run {
-            Log.w(tag, "terabox dlink: no path for fs_id=$fsId name=$fileName")
-            return null
-        }
-        val cookie = cookie() ?: return null
-        val token = jsToken() ?: return null
+    private suspend fun fileMetasDetailed(path: String): MetasResult {
+        val cookie = cookie() ?: return MetasResult.Failed(teraBoxNoCookieFailure())
+        val token = jsToken() ?: return MetasResult.Failed(teraBoxNoTokenFailure())
         val url = apiUrl("/api/filemetas", token, mapOf(
             "target" to "[\"$path\"]",
             "dlink" to "1",
             "origin" to "dlna",
         ))
-        val obj = apiGet(url, cookie) ?: return null
+        val obj = when (val result = apiGetDetailed(url, cookie)) {
+            is ApiResult.Json -> result.obj
+            is ApiResult.Failed -> return MetasResult.Failed(result.failure)
+        }
         val errno = obj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
         if (errno != 0) {
             Log.w(tag, "terabox /api/filemetas errno=$errno for $path")
-            return null
+            return MetasResult.Failed(
+                teraBoxErrnoFailure(errno, obj["errmsg"]?.jsonPrimitive?.content),
+            )
         }
-        val info = obj["info"]?.jsonArray?.firstOrNull()?.jsonObject
-        return info?.get("dlink")?.jsonPrimitive?.content?.ifEmpty { null }
+        return MetasResult.Ok(obj["info"]?.jsonArray?.firstOrNull()?.jsonObject)
     }
+
+    private fun thumbFromInfo(info: JsonObject?): String {
+        val thumbs = info?.get("thumbs")?.jsonObject
+        return thumbs?.get("url3")?.jsonPrimitive?.content.orEmpty()
+            .ifEmpty { thumbs?.get("url2")?.jsonPrimitive?.content.orEmpty() }
+            .ifEmpty { thumbs?.get("url1")?.jsonPrimitive?.content.orEmpty() }
+            .ifEmpty { thumbs?.get("icon")?.jsonPrimitive?.content.orEmpty() }
+    }
+
+    /**
+     * Mint BOTH a fresh thumbnail and a fresh dlink for a known path
+     * in one filemetas call, each with its real failure reason. This
+     * is the tile heal's primary path when the item carries a stored
+     * teraboxPath — the same shape the uploader proves works.
+     */
+    suspend fun mintByPathDetailed(path: String): List<TeraBoxMintOutcome> {
+        val target = path.trim()
+        if (target.isEmpty()) {
+            return listOf(
+                TeraBoxMintOutcome.Failed("No TeraBox path saved for this item"),
+            )
+        }
+        return when (val metas = fileMetasDetailed(target)) {
+            is MetasResult.Failed -> listOf(metas.failure)
+            is MetasResult.Ok -> {
+                val thumb = thumbFromInfo(metas.info)
+                val dlink = metas.info?.get("dlink")
+                    ?.jsonPrimitive?.content.orEmpty()
+                listOf(
+                    if (thumb.isNotEmpty()) {
+                        TeraBoxMintOutcome.Success(thumb)
+                    } else {
+                        TeraBoxMintOutcome.Failed(
+                            "TeraBox has no thumbnail for this file",
+                        )
+                    },
+                    if (dlink.isNotEmpty()) {
+                        TeraBoxMintOutcome.Success(dlink)
+                    } else {
+                        TeraBoxMintOutcome.Failed(
+                            "TeraBox returned no download link for this file",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * A fresh thumbnail URL, with the real failure reason attached
+     * (see [TeraBoxMintOutcome]). A known [knownPath] mints by path
+     * (the upload path's shape); the root-listing fs_id lookup is the
+     * labelled second method when there is no path, or the path is
+     * gone (renamed/moved on TeraBox — the fs_id is the stable id).
+     */
+    suspend fun resolveThumbnailDetailed(
+        fsId: String,
+        knownPath: String = "",
+    ): TeraBoxMintOutcome {
+        if (knownPath.isNotBlank()) {
+            val byPath = mintByPathDetailed(knownPath).first()
+            if (byPath is TeraBoxMintOutcome.Success) return byPath
+            val failure = byPath as TeraBoxMintOutcome.Failed
+            if (failure.errno != -9) return failure
+            Log.w(
+                tag,
+                "terabox thumbnail: path $knownPath gone (errno -9) — " +
+                    "second method: root-listing fs_id lookup",
+            )
+        }
+        val target = fsId.trim()
+        if (target.isEmpty()) {
+            return TeraBoxMintOutcome.Failed("No TeraBox file id saved for this item")
+        }
+        val entries = when (val listing = listRootDetailed()) {
+            is ListingResult.Ok -> listing.files
+            is ListingResult.Failed -> return listing.failure
+        }
+        val hit = entries.firstOrNull { it.fsId == target }
+            ?: return teraBoxFileGoneFailure()
+        val thumb = hit.bestThumb
+        if (thumb.isEmpty()) {
+            return TeraBoxMintOutcome.Failed(
+                "TeraBox has no thumbnail for this file",
+            )
+        }
+        return TeraBoxMintOutcome.Success(thumb)
+    }
+
+    /**
+     * A fresh thumbnail URL for a TeraBox file id, or null when the file is
+     * not on the account, the cookie is missing, or the API refused.
+     * Callers that can show a reason use [resolveThumbnailDetailed].
+     */
+    suspend fun resolveThumbnail(fsId: String): String? =
+        when (val outcome = resolveThumbnailDetailed(fsId)) {
+            is TeraBoxMintOutcome.Success -> outcome.url
+            is TeraBoxMintOutcome.Failed -> {
+                Log.w(tag, "terabox thumbnail: ${outcome.message}")
+                null
+            }
+        }
+
+    /**
+     * A fresh, currently-valid download link (dlink), with the real
+     * failure reason attached. Stored dlinks carry an 8h expiry —
+     * this is the refresh the video player, the frame decoder and
+     * the still-image tile need. Known path first (upload shape),
+     * root-listing fs_id lookup as the labelled second method.
+     */
+    suspend fun resolveDlinkDetailed(
+        fsId: String,
+        fileName: String = "",
+        knownPath: String = "",
+    ): TeraBoxMintOutcome {
+        if (knownPath.isNotBlank()) {
+            val byPath = mintByPathDetailed(knownPath).last()
+            if (byPath is TeraBoxMintOutcome.Success) return byPath
+            val failure = byPath as TeraBoxMintOutcome.Failed
+            if (failure.errno != -9) return failure
+            Log.w(
+                tag,
+                "terabox dlink: path $knownPath gone (errno -9) — " +
+                    "second method: root-listing fs_id lookup",
+            )
+        }
+        val entries = when (val listing = listRootDetailed()) {
+            is ListingResult.Ok -> listing.files
+            is ListingResult.Failed -> return listing.failure
+        }
+        val path = findInRoot(entries, fsId, fileName)
+            ?: return teraBoxFileGoneFailure()
+        return when (val metas = fileMetasDetailed(path)) {
+            is MetasResult.Failed -> metas.failure
+            is MetasResult.Ok -> {
+                val dlink = metas.info?.get("dlink")
+                    ?.jsonPrimitive?.content.orEmpty()
+                if (dlink.isEmpty()) {
+                    TeraBoxMintOutcome.Failed(
+                        "TeraBox returned no download link for this file",
+                    )
+                } else {
+                    TeraBoxMintOutcome.Success(dlink)
+                }
+            }
+        }
+    }
+
+    /**
+     * A fresh, currently-valid download link (dlink) for a TeraBox file, or
+     * null when unavailable. Callers that can show a reason use
+     * [resolveDlinkDetailed].
+     */
+    suspend fun resolveDlink(fsId: String, fileName: String = ""): String? =
+        when (val outcome = resolveDlinkDetailed(fsId, fileName)) {
+            is TeraBoxMintOutcome.Success -> outcome.url
+            is TeraBoxMintOutcome.Failed -> {
+                Log.w(tag, "terabox dlink: ${outcome.message}")
+                null
+            }
+        }
 
     /**
      * The dlink + best thumbnail for a file at a KNOWN path, in one
@@ -490,31 +677,17 @@ class TeraBoxClient(
      * refuses, and the caller logs it loudly.
      */
     suspend fun fileLinks(path: String): Pair<String, String> {
-        if (cookie() == null) {
-            Log.w(tag, "terabox fileLinks: no cookie set")
-            return "" to ""
+        return when (val metas = fileMetasDetailed(path)) {
+            is MetasResult.Failed -> {
+                Log.w(tag, "terabox fileLinks: ${metas.failure.message}")
+                "" to ""
+            }
+            is MetasResult.Ok -> {
+                val dlink = metas.info?.get("dlink")
+                    ?.jsonPrimitive?.content.orEmpty()
+                dlink to thumbFromInfo(metas.info)
+            }
         }
-        val cookie = cookie() ?: return "" to ""
-        val token = jsToken() ?: return "" to ""
-        val url = apiUrl("/api/filemetas", token, mapOf(
-            "target" to "[\"$path\"]",
-            "dlink" to "1",
-            "origin" to "dlna",
-        ))
-        val obj = apiGet(url, cookie) ?: return "" to ""
-        val errno = obj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
-        if (errno != 0) {
-            Log.w(tag, "terabox /api/filemetas errno=$errno for $path")
-            return "" to ""
-        }
-        val info = obj["info"]?.jsonArray?.firstOrNull()?.jsonObject
-        val dlink = info?.get("dlink")?.jsonPrimitive?.content.orEmpty()
-        val thumbs = info?.get("thumbs")?.jsonObject
-        val thumb = thumbs?.get("url3")?.jsonPrimitive?.content.orEmpty()
-            .ifEmpty { thumbs?.get("url2")?.jsonPrimitive?.content.orEmpty() }
-            .ifEmpty { thumbs?.get("url1")?.jsonPrimitive?.content.orEmpty() }
-            .ifEmpty { thumbs?.get("icon")?.jsonPrimitive?.content.orEmpty() }
-        return dlink to thumb
     }
 
     companion object {
@@ -526,7 +699,6 @@ class TeraBoxClient(
         private const val LISTING_TTL_MS = 60L * 1000
         private const val PAGE_SIZE = 100
         private const val MAX_PAGES = 100
-        private const val ERRNO_NEED_VERIFY = 4000023
 
         /** fn("<token>") in the homepage HTML — the jsToken the extension scrapes from a tab */
         private val JS_TOKEN_RE = Regex("""fn\("([A-Za-z0-9]{10,})"\)""")
