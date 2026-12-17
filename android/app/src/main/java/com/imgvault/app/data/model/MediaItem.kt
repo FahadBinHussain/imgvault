@@ -238,6 +238,63 @@ data class MediaItem(
             .ifEmpty { ogImage }
             .ifEmpty { thumbnailUrl }
 
+    /**
+     * Every image URL the grid tile may try, best first (1.0.61).
+     *
+     * The tile used to try exactly ONE url — the first host thumbnail —
+     * so a dead thumbnail (or an item whose only copy sits on a host
+     * [thumbnail] never looks at) rendered as a mute broken-image
+     * placeholder forever, even when the full image, another host, or
+     * the source image would have loaded. The web gallery's chain
+     * (`getGalleryImageUrl`: host url → host thumbnail → sourceImageUrl)
+     * never had that hole. This is that chain, thumbnail-first for
+     * bandwidth: host thumbnails, host full images, the video host's
+     * poster, a TeraBox-only image's direct link, and the source image
+     * last. A Telegram post page is HTML, not an image, so it is never
+     * a candidate; a video's TeraBox direct link is the mp4 itself, so
+     * it is a candidate only for still images.
+     */
+    fun tileImageCandidates(preferredProvider: String): List<String> {
+        val links = imageHosts
+        val preferred = preferredProvider.trim().lowercase()
+        val order = listOf(preferred) + links.keys.filter { it != preferred }
+        val candidates = mutableListOf<String>()
+        for (key in order) {
+            links[key]?.thumbnailUrl?.let { candidates += it }
+        }
+        for (key in order) {
+            val link = links[key] ?: continue
+            candidates += link.url
+            candidates += link.displayUrl
+            candidates += link.directUrl
+        }
+        candidates += videoThumbnailUrl
+        if (!isVideo) {
+            candidates += videoHosts["terabox"]?.directUrl.orEmpty()
+        }
+        candidates += sourceImageUrl
+        return candidates
+            .map { it.trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .filter { !isTelegramPostPageUrl(it) }
+            .distinct()
+    }
+
+    /**
+     * Every preview URL a link tile may try, best first (1.0.61): the
+     * stored preview chain, then the same host/source chain a photo
+     * tile uses — the web's `getLinkPreviewImage`
+     * (linkPreviewImageUrl → gallery image url). A link whose stored
+     * og:image rotted but whose source image still lives shows the
+     * source image instead of a mute placeholder.
+     */
+    fun linkPreviewCandidates(preferredProvider: String): List<String> =
+        (listOf(linkPreviewImageUrl, previewImageUrl, ogImage, thumbnailUrl) +
+            tileImageCandidates(preferredProvider))
+            .map { it.trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .distinct()
+
     /** the extra_metadata mirrors of the preview chain (no columns exist) */
     val previewImageUrl: String
         get() = extra["previewImageUrl"].asTextOrEmpty()

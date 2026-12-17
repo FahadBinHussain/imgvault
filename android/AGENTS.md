@@ -1551,3 +1551,39 @@ the fixed path.
 status name, failure text carries name + installer message). CI is the
 verifier; the live proof is the next in-app update showing the system
 prompt and installing.
+
+## 1.0.61 — broken gallery tile: one dead url meant a mute placeholder (2026-12-17)
+
+**Symptom:** one Dec 15 tile (a Reddit-titled photo) rendered as a bare
+broken-image icon + title while every other tile loaded; the app-bar
+title wrapped as Img/Vau/.. beside seven action icons.
+
+**Root cause:** `PhotoTile` tried exactly ONE url — the first host
+thumbnail from `MediaItem.thumbnail()`. A dead thumbnail, an item whose
+only copy is on TeraBox (which `thumbnail()` never looks at), or an item
+with only a `sourceImageUrl` (the web gallery's last fallback,
+`getGalleryImageUrl`) all landed on the same mute placeholder, forever:
+the TeraBox fresh-thumbnail heal was gated on `isVideo`, the link
+preview heal only fired after a stored preview FAILED (an empty preview
+never healed, and a healed url never retried because the failed flag was
+remembered by item id alone), and no tile ever said why it was blank.
+
+**Fix:** tiles walk a candidate chain — `MediaItem.tileImageCandidates`
+(host thumbnails → host full images → video poster → TeraBox-only still
+direct link → source image; Telegram post pages and a video's mp4 direct
+link are never candidates) and `linkPreviewCandidates` (stored preview
+chain → the same host/source chain, mirroring the web). Each failure is
+logged and advances the chain; when every candidate is exhausted the
+tile heals (link: re-scrape via `LinkPreviewRefresher`, including the
+empty-preview case, and the healed url is tried immediately from the
+result, not after the next sync; TeraBox: fresh thumbnail + fresh direct
+link for stills too) and only then shows the placeholder WITH the reason
+and an in-place Retry. `TileFallback`/`VideoPlaceholder` take a `reason`.
+App bar: title `maxLines=1, softWrap=false`, four actions visible
+(sort/queue/vault/settings), update/trash/collections in the overflow
+menu — seven 48dp actions left the title ~36dp.
+
+**Tests:** `MediaItemSourcesTest` (6 new — candidate order, source-only,
+TeraBox-only still vs video, Telegram post page excluded, link chain
+fall-through, dedupe/non-http dropped). CI is the verifier; live proof
+is the Dec 15 tile showing its photo, or naming why it cannot.

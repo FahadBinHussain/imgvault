@@ -40,7 +40,12 @@ import androidx.compose.ui.unit.dp
  * and the file name, so the grid is never a row of empty squares.
  */
 @Composable
-fun TileFallback(title: String, isVideo: Boolean, loading: Boolean = false) {
+fun TileFallback(
+    title: String,
+    isVideo: Boolean,
+    loading: Boolean = false,
+    reason: String? = null,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -66,6 +71,19 @@ fun TileFallback(title: String, isVideo: Boolean, loading: Boolean = false) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
         )
+        // a tile that cannot show its picture says WHY (1.0.61) — a bare
+        // broken-image icon over a title is a silent failure, and the
+        // user cannot tell a dead host from a missing preview from it.
+        if (!reason.isNullOrEmpty()) {
+            Text(
+                text = reason,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }
 
@@ -77,25 +95,37 @@ fun TileFallback(title: String, isVideo: Boolean, loading: Boolean = false) {
  * video it has no frame for.
  */
 @Composable
-fun VideoPlaceholder() {
+fun VideoPlaceholder(reason: String? = null) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF232323)),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            color = Color.White.copy(alpha = 0.22f),
-            contentColor = Color.White,
-            shape = CircleShape,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.PlayArrow,
-                contentDescription = "Video",
-                modifier = Modifier
-                    .padding(10.dp)
-                    .size(28.dp),
-            )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Surface(
+                color = Color.White.copy(alpha = 0.22f),
+                contentColor = Color.White,
+                shape = CircleShape,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = "Video",
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .size(28.dp),
+                )
+            }
+            if (!reason.isNullOrEmpty()) {
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.75f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp),
+                )
+            }
         }
     }
 }

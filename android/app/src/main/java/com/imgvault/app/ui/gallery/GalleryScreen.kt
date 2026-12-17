@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -71,6 +72,7 @@ import coil.decode.VideoFrameDecoder
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.core.time.isoDayOf
+import com.imgvault.app.data.link.LinkPreviewRefreshResult
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.ui.grid.JustifiedGrid
 import com.imgvault.app.ui.grid.TileFallback
@@ -174,12 +176,18 @@ fun GalleryScreen(
     }
 
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text("ImgVault") },
+                // one line, never wrapped: with seven 48dp actions the
+                // title slot shrank to ~36dp and "ImgVault" wrapped as
+                // Img/Vau/.. (Dec 17 screenshot). Four actions stay
+                // visible, the rest move to the overflow menu, and the
+                // title itself refuses to wrap.
+                title = { Text("ImgVault", maxLines = 1, softWrap = false) },
                 actions = {
                     // the sort lives HERE now, not only in Settings: the
                     // extension's gallery has the same dropdown, and
@@ -209,23 +217,54 @@ fun GalleryScreen(
                             }
                         }
                     }
-                    IconButton(onClick = onOpenUpdate) {
-                        Icon(Icons.Filled.SystemUpdate, contentDescription = "App update")
-                    }
                     IconButton(onClick = onOpenQueue) {
                         Icon(Icons.Filled.CloudUpload, contentDescription = "Upload queue")
-                    }
-                    IconButton(onClick = onOpenTrash) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Trash")
-                    }
-                    IconButton(onClick = onOpenCollections) {
-                        Icon(Icons.Filled.Folder, contentDescription = "Collections")
                     }
                     IconButton(onClick = onOpenVault) {
                         Icon(Icons.Filled.Lock, contentDescription = "Vault")
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                    }
+                    Box {
+                        IconButton(onClick = { overflowOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "More actions")
+                        }
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("App update") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.SystemUpdate, contentDescription = null)
+                                },
+                                onClick = {
+                                    overflowOpen = false
+                                    onOpenUpdate()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Trash") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Delete, contentDescription = null)
+                                },
+                                onClick = {
+                                    overflowOpen = false
+                                    onOpenTrash()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Collections") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Folder, contentDescription = null)
+                                },
+                                onClick = {
+                                    overflowOpen = false
+                                    onOpenCollections()
+                                },
+                            )
+                        }
                     }
                 },
             )
@@ -382,42 +421,17 @@ private fun PhotoTile(
     heightDp: Float,
     onOpen: () -> Unit,
 ) {
-    val url = item.thumbnail(provider).ifEmpty { item.videoThumbnailUrl }
-    // a video with no thumbnail URL at all: the built-in video hosts carry no
-    // thumbnailUrl, so the tile would be an empty placeholder. A real frame
-    // from the video's direct URL is the thumbnail instead — the frame
-    // decoder reads it without downloading the whole video.
-    val videoUrl = if (item.isVideo) item.displayVideo(provider)?.url.orEmpty() else ""
-    // a thumbnail URL that EXISTS but no longer loads (a TeraBox dlink past
-    // its 8h expiry) is resolved FRESH from TeraBox itself — the app mints a
-    // new thumbnail via /api/list (and a new dlink via /api/filemetas for the
-    // frame decoder) with the user's cookie, no extension needed. Only when
-    // that also fails does the tile fall through to the frame decoder, and
-    // only when the decoder has no working URL does it show a placeholder.
-    val fsId = item.teraboxFsId
-    var freshThumb by remember(url, fsId) { mutableStateOf<String?>(null) }
-    var triedFreshThumb by remember(url, fsId) { mutableStateOf(false) }
-    var thumbFailed by remember(url, fsId) { mutableStateOf(false) }
-    var freshVideo by remember(videoUrl, fsId) { mutableStateOf<String?>(null) }
-    var triedFreshVideo by remember(videoUrl, fsId) { mutableStateOf(false) }
-    // a link item shows its preview image (the chain:
-    // linkPreviewImageUrl → previewImageUrl → ogImage → thumbnailUrl),
-    // never a stretched favicon — and a failed preview triggers one
-    // self-healing refresh (7-day gate, session claim).
+    // The candidate chain (1.0.61): the tile used to try exactly ONE
+    // url, so one dead thumbnail — or an item whose only copy sits on a
+    // host the old lookup never checked, or only as a source image —
+    // rendered as a mute broken-image placeholder forever. Now the
+    // tile walks every candidate the web gallery would try
+    // (MediaItem.tileImageCandidates / linkPreviewCandidates), each
+    // failure logged, and only when every candidate has failed does it
+    // say so, with the reason and a retry.
     val isLink = item.isLink
-    val linkPreview = if (isLink) item.linkPreviewImage() else ""
-    var linkPreviewFailed by remember(item.id) { mutableStateOf(false) }
-    var linkFaviconFailed by remember(item.id) { mutableStateOf(false) }
-    // a failed preview triggers one self-healing refresh (7-day gate,
-    // session claim) — in an effect, not in the error slot itself
-    LaunchedEffect(linkPreviewFailed) {
-        if (linkPreviewFailed && linkPreview.isNotEmpty()) {
-            runCatching {
-                ServiceLocator.linkPreviewRefresher.refresh(item, linkPreview)
-            }.onFailure {
-                Log.w("ImgVault", "link preview refresh failed for ${item.id}: ${it.message}")
-            }
-        }
+    val baseCandidates = remember(item, provider) {
+        if (isLink) item.linkPreviewCandidates(provider) else item.tileImageCandidates(provider)
     }
     // a frame fetched once lives on disk (filesDir/thumbs/<id>.jpg) — the
     // tile shows the file, instantly, instead of re-decoding a frame over
@@ -431,29 +445,93 @@ private fun PhotoTile(
             diskThumb = runCatching { thumbStore.fetchAndStore(item, provider) }.getOrNull()
         }
     }
-    // the disk file wins over any URL — it is already on the phone.
-    val thumbModel: Any? = diskThumb ?: (freshThumb ?: url).ifEmpty { null }
-    val showThumb = thumbModel != null && !thumbFailed
+    // fresh urls minted after the stored ones failed: a TeraBox
+    // thumbnail/dlink (8h expiry — for images too, not only videos;
+    // the old refresh was gated on isVideo, so an expired TeraBox
+    // image thumbnail never healed) or a re-scraped link preview.
+    var freshCandidates by remember(item.id) { mutableStateOf<List<String>>(emptyList()) }
+    var candidateIndex by remember(item.id, baseCandidates) { mutableStateOf(0) }
+    var diskThumbFailed by remember(item.id) { mutableStateOf(false) }
+    var triedFresh by remember(item.id, baseCandidates) { mutableStateOf(false) }
+    var refreshNote by remember(item.id, baseCandidates) { mutableStateOf<String?>(null) }
+    var linkFaviconFailed by remember(item.id) { mutableStateOf(false) }
+    val candidates = (baseCandidates + freshCandidates).distinct()
+    val currentCandidate = candidates.getOrNull(candidateIndex)
+    val exhausted = currentCandidate == null
+    val fsId = item.teraboxFsId
+    // a video with no thumbnail URL at all: a real frame from the
+    // video's direct URL is the thumbnail instead — the frame decoder
+    // reads it without downloading the whole video.
+    val videoUrl = if (item.isVideo) item.displayVideo(provider)?.url.orEmpty() else ""
+    var freshVideo by remember(videoUrl, fsId) { mutableStateOf<String?>(null) }
+    var triedFreshVideo by remember(videoUrl, fsId) { mutableStateOf(false) }
+    var videoFrameFailed by remember(item.id) { mutableStateOf(false) }
     val effectiveVideo = freshVideo ?: videoUrl
-    // once the stored thumbnail fails, mint a fresh one from TeraBox.
-    LaunchedEffect(thumbFailed) {
-        if (thumbFailed && !triedFreshThumb && item.isVideo && fsId.isNotEmpty()) {
-            triedFreshThumb = true
-            val fresh = runCatching { ServiceLocator.teraBoxClient.resolveThumbnail(fsId) }.getOrNull()
-            if (!fresh.isNullOrEmpty() && fresh != url) {
-                Log.i("ImgVault", "terabox fresh thumbnail for $fsId")
-                freshThumb = fresh
-                thumbFailed = false
+    val showDiskThumb = diskThumb != null && !diskThumbFailed
+    val showCandidate = !showDiskThumb && currentCandidate != null
+    val showVideoFrame = !showDiskThumb && exhausted && item.isVideo &&
+        effectiveVideo.isNotEmpty() && !videoFrameFailed
+
+    // every stored candidate failed (or there never was one): heal.
+    // A link re-scrapes its page for a fresh preview — including when
+    // NO preview was ever stored, which the old failure-only trigger
+    // never healed. Anything on TeraBox mints a fresh thumbnail (and,
+    // for a still image, a fresh direct link). The refresher's own
+    // claim + 7-day gate keep this to one scrape per item per session.
+    LaunchedEffect(exhausted, triedFresh) {
+        if (!exhausted || triedFresh || showDiskThumb) return@LaunchedEffect
+        if (isLink) {
+            triedFresh = true
+            refreshNote = "Refreshing preview…"
+            val result = runCatching {
+                ServiceLocator.linkPreviewRefresher.refresh(item, baseCandidates.firstOrNull().orEmpty())
+            }.onFailure {
+                Log.w("ImgVault", "link preview refresh failed for ${item.id}: ${it.message}")
+            }.getOrNull()
+            when (result) {
+                is LinkPreviewRefreshResult.Updated -> {
+                    Log.i("ImgVault", "link preview healed for ${item.id}")
+                    refreshNote = null
+                    freshCandidates = freshCandidates + result.url
+                    candidateIndex = candidates.size
+                }
+                is LinkPreviewRefreshResult.Gated ->
+                    refreshNote = "No preview image found on the page"
+                is LinkPreviewRefreshResult.AlreadyGated ->
+                    refreshNote = "No preview image found on the page"
+                is LinkPreviewRefreshResult.AlreadyClaimed ->
+                    refreshNote = "Preview failed to load"
+                null -> refreshNote = "Preview refresh failed"
+            }
+        } else if (fsId.isNotEmpty()) {
+            triedFresh = true
+            val freshThumb = runCatching {
+                ServiceLocator.teraBoxClient.resolveThumbnail(fsId)
+            }.getOrNull()
+            val freshDirect = if (item.isVideo) {
+                null
             } else {
-                Log.w("ImgVault", "terabox thumbnail refresh failed for $fsId — using video frame")
+                runCatching {
+                    ServiceLocator.teraBoxClient.resolveDlink(fsId, item.title)
+                }.getOrNull()
+            }
+            val minted = listOfNotNull(freshThumb, freshDirect)
+                .filter { it.isNotEmpty() && it !in candidates }
+            if (minted.isNotEmpty()) {
+                Log.i("ImgVault", "terabox fresh image url for $fsId")
+                freshCandidates = freshCandidates + minted
+                candidateIndex = candidates.size
+            } else {
+                Log.w("ImgVault", "terabox image refresh failed for $fsId")
+                refreshNote = "TeraBox refresh failed"
             }
         }
     }
-    // the frame decoder needs a working video URL; a stored TeraBox dlink is
-    // as stale as the thumbnail, so mint a fresh one when the tile falls
-    // through to the decoder.
-    LaunchedEffect(showThumb) {
-        if (!showThumb && item.isVideo && videoUrl.isNotEmpty() && !triedFreshVideo && fsId.isNotEmpty()) {
+    // the frame decoder needs a working video URL; a stored TeraBox
+    // dlink is as stale as the thumbnail, so mint a fresh one when the
+    // tile falls through to the decoder.
+    LaunchedEffect(showVideoFrame) {
+        if (showVideoFrame && videoUrl.isNotEmpty() && !triedFreshVideo && fsId.isNotEmpty()) {
             triedFreshVideo = true
             val fresh = runCatching { ServiceLocator.teraBoxClient.resolveDlink(fsId, item.title) }.getOrNull()
             if (!fresh.isNullOrEmpty() && fresh != videoUrl) {
@@ -464,6 +542,17 @@ private fun PhotoTile(
             }
         }
     }
+
+    val failureReason = when {
+        refreshNote != null -> refreshNote
+        isLink && baseCandidates.isEmpty() -> "No preview image saved for this link"
+        isLink -> "Preview failed to load"
+        item.isVideo && videoFrameFailed -> "Video frame failed to load"
+        item.isVideo -> "No thumbnail for this video"
+        baseCandidates.isEmpty() -> "No image link saved for this item"
+        else -> "Image failed to load from every host"
+    }
+
     Box(
         modifier = Modifier
             .width(widthDp.dp)
@@ -472,23 +561,59 @@ private fun PhotoTile(
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable { onOpen() },
     ) {
+        when {
+            showDiskThumb -> SubcomposeAsyncImage(
+                model = diskThumb,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = { TileFallback(item.title, isVideo = true, loading = true) },
+                error = {
+                    Log.w("ImgVault", "disk thumb failed: $diskThumb")
+                    diskThumbFailed = true
+                    TileFallback(item.title, isVideo = true, loading = true)
+                },
+            )
+
+            showCandidate -> SubcomposeAsyncImage(
+                model = currentCandidate,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = { TileFallback(item.title, isVideo = item.isVideo, loading = true) },
+                error = {
+                    Log.w(
+                        "ImgVault",
+                        "tile image failed (${candidateIndex + 1}/${candidates.size}): $currentCandidate",
+                    )
+                    candidateIndex += 1
+                    TileFallback(item.title, isVideo = item.isVideo, loading = true)
+                },
+            )
+
+            showVideoFrame -> SubcomposeAsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(effectiveVideo)
+                    .decoderFactory(VideoFrameDecoder.Factory())
+                    .build(),
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = { TileFallback(item.title, isVideo = true, loading = true) },
+                error = {
+                    Log.w("ImgVault", "video frame failed: $effectiveVideo")
+                    videoFrameFailed = true
+                    VideoPlaceholder(reason = "Video frame failed to load")
+                },
+            )
+
+            isLink -> LinkPlaceholder(title = item.title, reason = failureReason)
+
+            item.isVideo -> VideoPlaceholder(reason = failureReason)
+
+            else -> TileFallback(item.title, isVideo = false, reason = failureReason)
+        }
         if (isLink) {
-            if (linkPreview.isNotEmpty() && !linkPreviewFailed) {
-                SubcomposeAsyncImage(
-                    model = linkPreview,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = { TileFallback(item.title, isVideo = false, loading = true) },
-                    error = {
-                        Log.w("ImgVault", "link preview failed: $linkPreview")
-                        linkPreviewFailed = true
-                        TileFallback(item.title, isVideo = false)
-                    },
-                )
-            } else {
-                LinkPlaceholder(title = item.title)
-            }
             if (item.faviconUrl.isNotEmpty() && !linkFaviconFailed) {
                 SubcomposeAsyncImage(
                     model = item.faviconUrl,
@@ -501,49 +626,34 @@ private fun PhotoTile(
                 )
             }
             LinkBadge(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
-        } else if (showThumb) {
-            SubcomposeAsyncImage(
-                model = thumbModel,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = { TileFallback(item.title, isVideo = item.isVideo, loading = true) },
-                error = {
-                    Log.w("ImgVault", "image failed: $thumbModel")
-                    thumbFailed = true
-                    TileFallback(item.title, isVideo = item.isVideo)
-                },
-            )
-        } else if (item.isVideo && effectiveVideo.isNotEmpty()) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(effectiveVideo)
-                    .decoderFactory(VideoFrameDecoder.Factory())
-                    .build(),
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = { TileFallback(item.title, isVideo = true, loading = true) },
-                error = {
-                    Log.w("ImgVault", "video frame failed: $effectiveVideo")
-                    VideoPlaceholder()
-                },
-            )
-        } else if (item.isVideo) {
-            Log.i("ImgVault", "no thumbnail url for ${item.id}")
-            VideoPlaceholder()
-        } else {
-            Log.i("ImgVault", "no thumbnail url for ${item.id}")
-            TileFallback(item.title, isVideo = false)
         }
         if (item.isVideo) {
             VideoBadge(
                 duration = item.durationLabel,
-                withPlayIcon = thumbModel != null || effectiveVideo.isNotEmpty(),
+                withPlayIcon = showDiskThumb || showCandidate || effectiveVideo.isNotEmpty(),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(6.dp),
             )
+        }
+        // a failed tile offers a retry in place — resetting the chain
+        // re-tries every candidate and re-runs the heal, instead of
+        // sitting broken until the app restarts.
+        if (exhausted && !showDiskThumb && !showVideoFrame &&
+            (candidates.isNotEmpty() || isLink || fsId.isNotEmpty())
+        ) {
+            TextButton(
+                onClick = {
+                    candidateIndex = 0
+                    freshCandidates = emptyList()
+                    triedFresh = false
+                    refreshNote = null
+                    videoFrameFailed = false
+                },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            ) {
+                Text("Retry")
+            }
         }
     }
 }
@@ -554,7 +664,7 @@ private fun PhotoTile(
  * placeholder) — never a stretched 16px favicon.
  */
 @Composable
-private fun LinkPlaceholder(title: String) {
+private fun LinkPlaceholder(title: String, reason: String? = null) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -576,6 +686,16 @@ private fun LinkPlaceholder(title: String) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
         )
+        if (!reason.isNullOrEmpty()) {
+            Text(
+                text = reason,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }
 

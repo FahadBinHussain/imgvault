@@ -121,6 +121,85 @@ class MediaItemSourcesTest {
         assertEquals("", MediaItem(id = "x").linkTargetUrl)
     }
 
+    // --- tile image candidates (1.0.61) ----------------------------------------
+
+    @Test
+    fun `tile candidates walk thumbs then full images then source`() {
+        val item = MediaItem(
+            id = "x",
+            imgbbUrl = "https://imgbb.example/full.jpg",
+            imgbbThumbUrl = "https://imgbb.example/thumb.jpg",
+            sourceImageUrl = "https://reddit.example/source.jpg",
+            extra = Json.parseToJsonElement(
+                """{"imageHosts":{"pixvid":{"url":"https://pixvid.example/full.jpg","thumbnailUrl":"https://pixvid.example/thumb.jpg"}}}""",
+            ).jsonObject,
+        )
+        assertEquals(
+            listOf(
+                "https://imgbb.example/thumb.jpg",
+                "https://pixvid.example/thumb.jpg",
+                "https://imgbb.example/full.jpg",
+                "https://pixvid.example/full.jpg",
+                "https://reddit.example/source.jpg",
+            ),
+            item.tileImageCandidates("imgbb"),
+        )
+    }
+
+    @Test
+    fun `a source-only image still has a tile candidate`() {
+        val item = MediaItem(id = "x", sourceImageUrl = "https://reddit.example/source.jpg")
+        assertEquals(listOf("https://reddit.example/source.jpg"), item.tileImageCandidates("imgbb"))
+        assertEquals("", item.thumbnail("imgbb"))
+    }
+
+    @Test
+    fun `a terabox-only still image is a tile candidate but a video direct link is not`() {
+        val extra = Json.parseToJsonElement(
+            """{"videoHosts":{"terabox":{"directUrl":"https://dm-d.terabox.com/file/abc"}}}""",
+        ).jsonObject
+        val image = MediaItem(id = "x", extra = extra)
+        assertEquals(listOf("https://dm-d.terabox.com/file/abc"), image.tileImageCandidates("imgbb"))
+        val video = MediaItem(id = "x", isVideo = true, extra = extra)
+        assertTrue(video.tileImageCandidates("imgbb").isEmpty())
+    }
+
+    @Test
+    fun `a telegram post page is never a tile candidate`() {
+        val item = MediaItem(
+            id = "x",
+            extra = Json.parseToJsonElement(
+                """{"imageHosts":{"telegram":{"url":"https://t.me/c/123456/789"}}}""",
+            ).jsonObject,
+        )
+        assertTrue(item.tileImageCandidates("telegram").isEmpty())
+    }
+
+    @Test
+    fun `link preview candidates fall through to host and source images`() {
+        val item = MediaItem(
+            id = "x",
+            isLink = true,
+            linkPreviewImageUrl = "https://a.example/dead-preview.jpg",
+            sourceImageUrl = "https://reddit.example/source.jpg",
+        )
+        assertEquals(
+            listOf("https://a.example/dead-preview.jpg", "https://reddit.example/source.jpg"),
+            item.linkPreviewCandidates("imgbb"),
+        )
+    }
+
+    @Test
+    fun `duplicate and non-http candidates are dropped`() {
+        val item = MediaItem(
+            id = "x",
+            imgbbUrl = "https://imgbb.example/full.jpg",
+            imgbbThumbUrl = "https://imgbb.example/full.jpg",
+            sourceImageUrl = "data:image/png;base64,AAAA",
+        )
+        assertEquals(listOf("https://imgbb.example/full.jpg"), item.tileImageCandidates("imgbb"))
+    }
+
     // --- host labels ------------------------------------------------------------
 
     @Test
