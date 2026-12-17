@@ -216,6 +216,7 @@ private fun UnlockedPane(
                 items = items,
                 ratioOf = { it.aspectRatio },
                 dayKeyOf = { it.dayKey },
+                bottomPaddingDp = 104f,
             ) { item, widthDp, heightDp ->
                 VaultTile(
                     item = item,
@@ -250,7 +251,7 @@ private fun VaultTile(
         modifier = Modifier
             .width(widthDp.dp)
             .height(heightDp.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable { onOpen() },
     ) {

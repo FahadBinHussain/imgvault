@@ -36,12 +36,18 @@ data class GridRow<out T>(
 
 /** the feed is a list of date headers and tile rows */
 sealed interface GridEntry<out T> {
-    data class Header(val label: String) : GridEntry<Nothing>
+    data class Header(val label: String, val detail: String = "") : GridEntry<Nothing>
     data class Photos<T>(val row: GridRow<T>) : GridEntry<T>
 }
 
-/** the gaps Google Photos leaves between photos */
-const val GRID_GAP_DP = 3f
+/** the gaps between tiles in the approved uniform grid */
+const val GRID_GAP_DP = 4f
+
+/** the approved gallery grid: three square columns */
+const val GRID_COLUMNS = 3
+
+/** horizontal room the feed leaves at both edges */
+const val GRID_EDGE_PADDING_DP = 14f
 
 /** how many screen widths of photos a full row holds */
 const val GRID_TARGET_RATIO = 2.9f
@@ -154,9 +160,8 @@ fun <T> layoutRow(
  *
  * @param dayKey the ISO day ("2026-11-26"), null when it is unknown
  */
-fun dayLabel(dayKey: String?): String {
+fun dayLabel(dayKey: String?, today: LocalDate = LocalDate.now()): String {
     val date = parseIsoDay(dayKey) ?: return "Earlier"
-    val today = LocalDate.now()
     if (date == today) return "Today"
     if (date == today.minusDays(1)) return "Yesterday"
     val weekday = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
@@ -165,5 +170,69 @@ fun dayLabel(dayKey: String?): String {
         "$weekday, $month ${date.dayOfMonth}"
     } else {
         "$weekday, $month ${date.dayOfMonth}, ${date.year}"
+    }
+}
+
+/**
+ * The approved 1.0.62 feed geometry: uniform square tiles in a fixed
+ * number of columns (three by default), grouped under date headers
+ * that carry the day's item count. A day never shares a row with
+ * another day, and the last row of a day keeps the column width — a
+ * single item never balloons across the screen. The pinch gesture
+ * changes [columns]; the geometry stays this one function, shared by
+ * the gallery and the vault.
+ */
+fun <T> buildUniformGrid(
+    items: List<T>,
+    dayKeyOf: (T) -> String?,
+    containerWidthDp: Float,
+    columns: Int = GRID_COLUMNS,
+    gapDp: Float = GRID_GAP_DP,
+    edgePaddingDp: Float = GRID_EDGE_PADDING_DP,
+    today: LocalDate = LocalDate.now(),
+): List<GridEntry<T>> {
+    val cols = columns.coerceIn(1, 8)
+    val usable = (containerWidthDp - edgePaddingDp * 2 - gapDp * (cols - 1)).coerceAtLeast(0f)
+    val tileDp = if (cols == 0) 0f else usable / cols
+    val entries = mutableListOf<GridEntry<T>>()
+    var index = 0
+    while (index < items.size) {
+        val dayKey = dayKeyOf(items[index])
+        val label = dayLabel(dayKey, today)
+        var end = index
+        while (end < items.size && dayLabel(dayKeyOf(items[end]), today) == label) end++
+        val dayItems = items.subList(index, end)
+        val (headerLabel, headerDetail) = gridHeaderText(dayKey, dayItems.size, today)
+        entries += GridEntry.Header(headerLabel, headerDetail)
+        dayItems.chunked(cols).forEach { chunk ->
+            entries += GridEntry.Photos(
+                GridRow(chunk.map { GridTile(it, tileDp) }, tileDp),
+            )
+        }
+        index = end
+    }
+    return entries
+}
+
+/**
+ * The date header's two parts, the mockup's way: "Today" with
+ * "Thu, Dec 17 · 6 items" beside it, older days spelled out
+ * ("Tuesday, December 15") with just the count. One item is "1 item",
+ * never "1 items".
+ */
+fun gridHeaderText(
+    dayKey: String?,
+    count: Int,
+    today: LocalDate = LocalDate.now(),
+): Pair<String, String> {
+    val countText = if (count == 1) "1 item" else "$count items"
+    val date = parseIsoDay(dayKey) ?: return "Earlier" to countText
+    return when (date) {
+        today, today.minusDays(1) -> {
+            val weekday = date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+            val month = date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+            dayLabel(dayKey, today) to "$weekday, $month ${date.dayOfMonth} · $countText"
+        }
+        else -> dayLabel(dayKey, today) to countText
     }
 }

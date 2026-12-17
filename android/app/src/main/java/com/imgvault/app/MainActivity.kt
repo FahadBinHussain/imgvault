@@ -8,20 +8,52 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.imgvault.app.core.ServiceLocator
@@ -34,12 +66,14 @@ import com.imgvault.app.ui.gallery.GalleryScreen
 import com.imgvault.app.ui.gallery.openExternalUrl
 import com.imgvault.app.ui.settings.SettingsScreen
 import com.imgvault.app.ui.terabox.TeraBoxLoginScreen
+import com.imgvault.app.ui.theme.BrandColors
 import com.imgvault.app.ui.theme.ImgVaultTheme
 import com.imgvault.app.ui.trash.TrashScreen
 import com.imgvault.app.ui.update.UpdateScreen
 import com.imgvault.app.ui.upload.QueueScreen
 import com.imgvault.app.ui.vault.VaultDetailScreen
 import com.imgvault.app.ui.vault.VaultScreen
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -232,9 +266,21 @@ fun AppRoot(
         }
     }
 
+    // the four bottom-navigation tabs; tapping one switches tab
+    // instead of stacking another copy of the screen
+    val openTab: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     LaunchedEffect(pendingShare) {
         if (pendingShare) {
-            navController.navigate(Routes.QUEUE)
+            openTab(Routes.QUEUE)
             onShareConsumed()
         }
     }
@@ -246,13 +292,22 @@ fun AppRoot(
         }
     }
 
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val queueHasItems by remember {
+        ServiceLocator.uploadQueue.items.map { it.isNotEmpty() }
+    }.collectAsState(initial = false)
+    val showBottomNav = currentRoute in BOTTOM_NAV_ROUTES ||
+        currentRoute == Routes.GALLERY_COLLECTION
+
+    Box(modifier = Modifier.fillMaxSize()) {
     NavHost(navController = navController, startDestination = Routes.GALLERY) {
         composable(Routes.GALLERY) {
             GalleryScreen(
-                onOpenVault = { navController.navigate(Routes.VAULT) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onOpenVault = { openTab(Routes.VAULT) },
+                onOpenSettings = { openTab(Routes.SETTINGS) },
                 onOpenUpdate = { navController.navigate(Routes.UPDATE) },
-                onOpenQueue = { navController.navigate(Routes.QUEUE) },
+                onOpenQueue = { openTab(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
                 onOpenItem = openItem,
@@ -276,10 +331,10 @@ fun AppRoot(
             ),
         ) { entry ->
             GalleryScreen(
-                onOpenVault = { navController.navigate(Routes.VAULT) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onOpenVault = { openTab(Routes.VAULT) },
+                onOpenSettings = { openTab(Routes.SETTINGS) },
                 onOpenUpdate = { navController.navigate(Routes.UPDATE) },
-                onOpenQueue = { navController.navigate(Routes.QUEUE) },
+                onOpenQueue = { openTab(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
                 onOpenItem = openItem,
@@ -339,4 +394,122 @@ fun AppRoot(
             )
         }
     }
+    if (showBottomNav) {
+        // the scrim the floating bar sits on, so tiles fade under it
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(118.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, BrandColors.BackgroundDeep.copy(alpha = 0.92f)),
+                    ),
+                ),
+        )
+        BottomNavBar(
+            currentRoute = currentRoute,
+            queueHasItems = queueHasItems,
+            onOpenTab = openTab,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+    }
 }
+
+/** the routes that show the floating bottom navigation */
+private val BOTTOM_NAV_ROUTES = setOf(
+    Routes.GALLERY,
+    Routes.VAULT,
+    Routes.QUEUE,
+    Routes.SETTINGS,
+)
+
+private data class BottomTab(
+    val route: String,
+    val label: String,
+    val icon: ImageVector,
+)
+
+/**
+ * The approved floating pill navigation: Gallery / Vault / Queue /
+ * Settings, the current tab lit, a pink dot on Queue while anything
+ * waits in it.
+ */
+@Composable
+private fun BottomNavBar(
+    currentRoute: String?,
+    queueHasItems: Boolean,
+    onOpenTab: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tabs = listOf(
+        BottomTab(Routes.GALLERY, "Gallery", Icons.Filled.GridView),
+        BottomTab(Routes.VAULT, "Vault", Icons.Filled.Lock),
+        BottomTab(Routes.QUEUE, "Queue", Icons.Filled.CloudUpload),
+        BottomTab(Routes.SETTINGS, "Settings", Icons.Filled.Tune),
+    )
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0xFF1E1034).copy(alpha = 0.97f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+        shadowElevation = 16.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 14.dp, end = 14.dp, bottom = 16.dp)
+            .height(68.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            tabs.forEach { tab ->
+                val selected = currentRoute == tab.route ||
+                    (tab.route == Routes.GALLERY && currentRoute == Routes.GALLERY_COLLECTION)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(
+                            if (selected) {
+                                BrandColors.Accent.copy(alpha = 0.22f)
+                            } else {
+                                Color.Transparent
+                            },
+                        )
+                        .clickable { onOpenTab(tab.route) },
+                ) {
+                    Box {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (selected) BrandColors.AccentSoft else BrandColors.Faint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        if (tab.route == Routes.QUEUE && queueHasItems) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(7.dp)
+                                    .background(BrandColors.Dot, CircleShape)
+                                    .padding(0.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = tab.label,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (selected) Color.White else BrandColors.Faint,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+

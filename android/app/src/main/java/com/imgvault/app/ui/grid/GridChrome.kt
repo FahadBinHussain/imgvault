@@ -130,41 +130,56 @@ fun VideoPlaceholder(reason: String? = null) {
     }
 }
 
-/** the play badge and the length of a video, on the tile */
+/** the play badge and the length of a video, one dark pill on the tile */
 @Composable
 fun VideoBadge(duration: String, withPlayIcon: Boolean, modifier: Modifier = Modifier) {
-    Row(
+    Surface(
+        color = Color(0xFF0C0518).copy(alpha = 0.62f),
+        contentColor = Color.White,
+        shape = RoundedCornerShape(20.dp),
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (withPlayIcon) {
-            Surface(
-                color = MaterialTheme.colorScheme.scrim,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = CircleShape,
-            ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 6.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+        ) {
+            if (withPlayIcon) {
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = "Video",
-                    modifier = Modifier
-                        .padding(3.dp)
-                        .size(16.dp),
+                    modifier = Modifier.size(11.dp),
                 )
             }
-        }
-        if (duration.isNotEmpty()) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.6f),
-                contentColor = Color.White,
-                shape = RoundedCornerShape(6.dp),
-            ) {
+            if (duration.isNotEmpty()) {
                 Text(
                     text = duration,
                     style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
+        }
+    }
+}
+
+/** the small kind mark in a tile's top-right corner (link, audio, scene) */
+@Composable
+fun KindBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = Color(0xFF0C0518).copy(alpha = 0.55f),
+        contentColor = Color.White,
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.size(24.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                modifier = Modifier.size(13.dp),
+            )
         }
     }
 }

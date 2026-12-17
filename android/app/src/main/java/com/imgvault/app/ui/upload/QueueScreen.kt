@@ -228,6 +228,7 @@ fun QueueScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp),
             ) {
                 items(items, key = { it.id }) { item ->
                     QueueRow(

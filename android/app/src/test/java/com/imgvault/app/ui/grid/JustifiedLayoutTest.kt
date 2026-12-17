@@ -153,4 +153,62 @@ class JustifiedLayoutTest {
         assertEquals(items.size, inRows.size)
         assertEquals(items.map { it.id }.toSet(), inRows.toSet())
     }
+    @Test
+    fun `the uniform grid is three square columns under counted headers`() {
+        val today = LocalDate.of(2026, 12, 17)
+        val items = (1..6).map { item("t$it", day = "2026-12-17") } +
+            (1..9).map { item("d$it", day = "2026-12-15") }
+        val entries = buildUniformGrid(
+            items = items,
+            dayKeyOf = { it.day },
+            containerWidthDp = 390f,
+            today = today,
+        )
+        val headers = entries.filterIsInstance<GridEntry.Header>()
+        assertEquals(2, headers.size)
+        assertEquals("Today", headers[0].label)
+        assertTrue("today carries its date and count: ${headers[0].detail}",
+            headers[0].detail.endsWith("· 6 items"))
+        assertTrue("the older day is spelled out: ${headers[1].label}",
+            headers[1].label.contains("15"))
+        assertEquals("9 items", headers[1].detail)
+        val rows = entries.filterIsInstance<GridEntry.Photos<Tile>>()
+        // 6 today = 2 rows of 3, 9 older = 3 rows of 3
+        assertEquals(5, rows.size)
+        rows.forEach { row ->
+            assertEquals(3, row.row.tiles.size)
+            // square: tile width equals row height, and 3 tiles + gaps
+            // + edge padding fill the container exactly
+            val tile = row.row.tiles[0].widthDp
+            assertEquals(tile, row.row.heightDp, 0.01f)
+            val total = tile * 3 + GRID_GAP_DP * 2 + GRID_EDGE_PADDING_DP * 2
+            assertEquals(390f, total, 0.5f)
+        }
+    }
+
+    @Test
+    fun `a short last row keeps the column width and one item is singular`() {
+        val today = LocalDate.of(2026, 12, 17)
+        val entries = buildUniformGrid(
+            items = listOf(item("only", day = "2026-12-17")),
+            dayKeyOf = { it.day },
+            containerWidthDp = 390f,
+            today = today,
+        )
+        val header = entries.filterIsInstance<GridEntry.Header>().single()
+        assertTrue("singular count: ${header.detail}", header.detail.endsWith("· 1 item"))
+        val row = entries.filterIsInstance<GridEntry.Photos<Tile>>().single().row
+        assertEquals(1, row.tiles.size)
+        assertTrue("the tile does not balloon: ${row.tiles[0].widthDp}",
+            row.tiles[0].widthDp < 130f)
+    }
+
+    @Test
+    fun `header text names yesterday with its date and count`() {
+        val today = LocalDate.of(2026, 12, 17)
+        val (label, detail) = gridHeaderText("2026-12-16", 2, today)
+        assertEquals("Yesterday", label)
+        assertTrue("detail carries count: $detail", detail.endsWith("· 2 items"))
+        assertEquals("Earlier" to "3 items", gridHeaderText(null, 3, today))
+    }
 }

@@ -44,6 +44,10 @@ class GalleryViewModel : ViewModel() {
     private val _items = MutableStateFlow<List<MediaItem>>(emptyList())
     val items: StateFlow<List<MediaItem>> = _items.asStateFlow()
 
+    /** everything the cache holds, before search/filter — the header count */
+    private val _totalCount = MutableStateFlow(0)
+    val totalCount: StateFlow<Int> = _totalCount.asStateFlow()
+
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
@@ -98,6 +102,7 @@ class GalleryViewModel : ViewModel() {
         viewModelScope.launch {
             galleryCache.observeAll().collect { cached ->
                 _loaded.value = cached
+                _totalCount.value = cached.size
                 if (cached.isNotEmpty()) _loading.value = false
                 recompute()
             }
