@@ -107,7 +107,11 @@ fun GridDateHeader(label: String, detail: String = "") {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .background(BrandColors.Background.copy(alpha = 0.92f))
+            // OPAQUE, always: the header sticks while the previous
+            // day's rows scroll under it, and at 0.92 alpha those
+            // tiles ghosted through the header text (Dec 17
+            // screenshot — "Sunday, December 6" over tile tops).
+            .background(BrandColors.Background)
             .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
     ) {
         Text(

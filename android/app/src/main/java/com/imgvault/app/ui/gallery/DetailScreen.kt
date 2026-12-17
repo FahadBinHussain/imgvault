@@ -79,6 +79,7 @@ import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.data.collections.Collection
 import com.imgvault.app.data.link.LinkPreviewRefreshResult
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.data.model.hostLabel
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -1025,6 +1026,42 @@ private fun LinkPane(
     var refreshNote by remember(item.id) { mutableStateOf<String?>(null) }
     var openError by remember(item.id) { mutableStateOf<String?>(null) }
 
+    // One self-healing refresh (7-day gate, session claim): plain
+    // fetch first, rendered page as the labelled second method
+    // (1.0.65) — a plain fetch sees a JS/login shell on sites like
+    // Facebook, so plain-only healing gated those links forever.
+    fun healPreview(failedUrl: String) {
+        scope.launch {
+            runCatching {
+                ServiceLocator.linkPreviewRefresher.refresh(
+                    item,
+                    failedUrl,
+                    renderedScrape = { pageUrl ->
+                        LinkMediaExtractor(context, ServiceLocator.http)
+                            .scrapeRenderedPreview(pageUrl)
+                    },
+                )
+            }.onSuccess { result ->
+                when (result) {
+                    is LinkPreviewRefreshResult.Updated -> onReload()
+                    is LinkPreviewRefreshResult.Gated ->
+                        refreshNote = "${result.reason} — retry paused for 7 days."
+                    is LinkPreviewRefreshResult.Failed ->
+                        refreshNote = result.reason
+                    else -> Unit
+                }
+            }.onFailure { error ->
+                refreshNote = "Preview refresh crashed: ${error.message}"
+            }
+        }
+    }
+
+    // No preview was ever stored: heal on open, same as the gallery
+    // tile — the old failure-only trigger never touched these.
+    LaunchedEffect(item.id) {
+        if (previewUrl.isEmpty() && targetUrl.isNotEmpty()) healPreview("")
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1068,23 +1105,7 @@ private fun LinkPane(
                     .weight(1f, fill = false),
                 onError = {
                     previewFailed = true
-                    scope.launch {
-                        runCatching {
-                            ServiceLocator.linkPreviewRefresher.refresh(item, previewUrl)
-                        }.onSuccess { result ->
-                            when (result) {
-                                is LinkPreviewRefreshResult.Updated -> onReload()
-                                is LinkPreviewRefreshResult.Gated ->
-                                    refreshNote = "No new preview image found — retry paused for 7 days."
-                                else -> Unit
-                            }
-                        }.onFailure { error ->
-                            // a fetch failure is not a no-image verdict:
-                            // nothing was written, no gate was set, so the
-                            // item can re-scrape next time — say so once
-                            refreshNote = "Preview refresh failed: ${error.message}"
-                        }
-                    }
+                    healPreview(previewUrl)
                 },
             )
         } else if (previewUrl.isEmpty()) {

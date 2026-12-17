@@ -7,7 +7,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import okhttp3.Request
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -65,7 +64,10 @@ class LinkPreviewRefresherTest {
         val result = refresher.refresh(item)
         val after = System.currentTimeMillis()
         assertTrue(result is LinkPreviewRefreshResult.Gated)
-        assertEquals("no-image", (result as LinkPreviewRefreshResult.Gated).reason)
+        assertEquals(
+            "no preview image in the page HTML",
+            (result as LinkPreviewRefreshResult.Gated).reason,
+        )
         assertTrue(updates.isEmpty())
         assertEquals(1, gates.size)
         assertTrue(gates[0].second in (before + LINK_PREVIEW_RETRY_MS)..(after + LINK_PREVIEW_RETRY_MS))
@@ -88,20 +90,27 @@ class LinkPreviewRefresherTest {
         )
         val result = refresher.refresh(item, "https://old.example/dead.jpg")
         assertTrue(result is LinkPreviewRefreshResult.Gated)
-        assertEquals("same-as-stored", (result as LinkPreviewRefreshResult.Gated).reason)
+        assertEquals(
+            "page still serves the preview image that failed to load",
+            (result as LinkPreviewRefreshResult.Gated).reason,
+        )
         assertTrue(updates.isEmpty())
         assertEquals(1, gates.size)
     }
 
     @Test
-    fun `a page fetch failure throws and writes nothing`() {
+    fun `a page fetch failure is a named failure and writes nothing`() = runBlocking {
         val updates = mutableListOf<Pair<String, String>>()
         val gates = mutableListOf<Pair<String, Long>>()
         val refresher = refresher(mutableListOf(), { 404 to "not found" }, updates, gates)
         val item = MediaItem(id = "abc", linkUrl = "https://example.com/post")
-        assertThrows(LinkPreviewRefreshException::class.java) {
-            runBlocking { refresher.refresh(item) }
-        }
+        val result = refresher.refresh(item)
+        assertEquals(
+            LinkPreviewRefreshResult.Failed(
+                "Preview refresh failed: page responded HTTP 404",
+            ),
+            result,
+        )
         assertTrue(updates.isEmpty())
         assertTrue(gates.isEmpty())
     }
@@ -138,15 +147,169 @@ class LinkPreviewRefresherTest {
     }
 
     @Test
-    fun `an item with no link url throws without fetching`() {
+    fun `an item with no link url fails by name without fetching`() = runBlocking {
         val captured = mutableListOf<Request>()
         val refresher = refresher(
             captured,
             { 200 to pageWithOgImage("https://cdn.example/fresh.jpg") },
         )
-        assertThrows(LinkPreviewRefreshException::class.java) {
-            runBlocking { refresher.refresh(MediaItem(id = "abc")) }
-        }
+        val result = refresher.refresh(MediaItem(id = "abc"))
+        assertEquals(
+            LinkPreviewRefreshResult.Failed("This link has no page URL to re-scrape"),
+            result,
+        )
         assertTrue(captured.isEmpty())
+    }
+
+    @Test
+    fun `plain fetch finds nothing, rendered page heals it`() = runBlocking {
+        val updates = mutableListOf<Pair<String, String>>()
+        val gates = mutableListOf<Pair<String, Long>>()
+        // the Facebook shape: plain fetch gets a JS shell, no og:image
+        val refresher = refresher(
+            mutableListOf(),
+            { 200 to "<html><head><title>login</title></head></html>" },
+            updates,
+            gates,
+        )
+        val item = MediaItem(id = "abc", linkUrl = "https://example.com/post")
+        val result = refresher.refresh(
+            item,
+            renderedScrape = {
+                RenderedPreviewOutcome.Found("https://cdn.example/rendered.jpg")
+            },
+        )
+        assertEquals(
+            LinkPreviewRefreshResult.Updated(
+                "https://cdn.example/rendered.jpg",
+                "rendered-page",
+            ),
+            result,
+        )
+        assertEquals(listOf("abc" to "https://cdn.example/rendered.jpg"), updates)
+        assertTrue(gates.isEmpty())
+    }
+
+    @Test
+    fun `plain fetch http error, rendered page still heals it`() = runBlocking {
+        val updates = mutableListOf<Pair<String, String>>()
+        val refresher = refresher(
+            mutableListOf(),
+            { 403 to "bot wall" },
+            updates,
+            mutableListOf(),
+        )
+        val item = MediaItem(id = "abc", linkUrl = "https://example.com/post")
+        val result = refresher.refresh(
+            item,
+            renderedScrape = {
+                RenderedPreviewOutcome.Found("https://cdn.example/rendered.jpg")
+            },
+        )
+        assertTrue(result is LinkPreviewRefreshResult.Updated)
+        assertEquals(1, updates.size)
+    }
+
+    @Test
+    fun `rendered page with no image gates with both failures named`() = runBlocking {
+        val gates = mutableListOf<Pair<String, Long>>()
+        val refresher = refresher(
+            mutableListOf(),
+            { 200 to "<html><head><title>no image</title></head></html>" },
+            mutableListOf(),
+            gates,
+        )
+        val item = MediaItem(id = "abc", linkUrl = "https://example.com/post")
+        val result = refresher.refresh(
+            item,
+            renderedScrape = { RenderedPreviewOutcome.NoImage },
+        )
+        assertTrue(result is LinkPreviewRefreshResult.Gated)
+        assertEquals(
+            "No preview image on the page, rendered either " +
+                "(plain fetch: no preview image in the page HTML)",
+            (result as LinkPreviewRefreshResult.Gated).reason,
+        )
+        assertEquals(1, gates.size)
+    }
+
+    @Test
+    fun `rendered scrape failure is not a verdict and sets no gate`() = runBlocking {
+        val gates = mutableListOf<Pair<String, Long>>()
+        val refresher = refresher(
+            mutableListOf(),
+            { 200 to "<html><head><title>no image</title></head></html>" },
+            mutableListOf(),
+            gates,
+        )
+        val item = MediaItem(id = "abc", linkUrl = "https://example.com/post")
+        val result = refresher.refresh(
+            item,
+            renderedScrape = {
+                RenderedPreviewOutcome.Failed("rendered page did not load (timeout or load error)")
+            },
+        )
+        assertEquals(
+            LinkPreviewRefreshResult.Failed(
+                "Preview scrape failed: rendered page did not load " +
+                    "(timeout or load error) " +
+                    "(plain fetch: no preview image in the page HTML)",
+            ),
+            result,
+        )
+        assertTrue(gates.isEmpty())
+    }
+
+    @Test
+    fun `rendered page serving the dead url gates instead of re-storing`() = runBlocking {
+        val updates = mutableListOf<Pair<String, String>>()
+        val gates = mutableListOf<Pair<String, Long>>()
+        val refresher = refresher(
+            mutableListOf(),
+            { 200 to "<html><head><title>shell</title></head></html>" },
+            updates,
+            gates,
+        )
+        val item = MediaItem(
+            id = "abc",
+            linkUrl = "https://example.com/post",
+            linkPreviewImageUrl = "https://old.example/dead.jpg",
+        )
+        val result = refresher.refresh(
+            item,
+            "https://old.example/dead.jpg",
+            renderedScrape = {
+                RenderedPreviewOutcome.Found("https://old.example/dead.jpg")
+            },
+        )
+        assertTrue(result is LinkPreviewRefreshResult.Gated)
+        assertTrue(updates.isEmpty())
+        assertEquals(1, gates.size)
+    }
+
+    @Test
+    fun `manual retry force bypasses claim and gate`() = runBlocking {
+        val captured = mutableListOf<Request>()
+        val refresher = refresher(
+            captured,
+            { 200 to pageWithOgImage("https://cdn.example/fresh.jpg") },
+        )
+        val extra = Json.parseToJsonElement(
+            "{\"linkPreviewRetryAt\":${System.currentTimeMillis() + 100000}}",
+        ).jsonObject
+        val item = MediaItem(
+            id = "abc",
+            linkUrl = "https://example.com/post",
+            extra = extra,
+        )
+        assertEquals(LinkPreviewRefreshResult.AlreadyGated, refresher.refresh(item))
+        assertEquals(
+            LinkPreviewRefreshResult.Updated("https://cdn.example/fresh.jpg"),
+            refresher.refresh(item, force = true),
+        )
+        // claimed by the forced run, but force goes again
+        assertEquals(LinkPreviewRefreshResult.AlreadyClaimed, refresher.refresh(item))
+        assertTrue(refresher.refresh(item, force = true) is LinkPreviewRefreshResult.Updated)
+        assertEquals(2, captured.size)
     }
 }

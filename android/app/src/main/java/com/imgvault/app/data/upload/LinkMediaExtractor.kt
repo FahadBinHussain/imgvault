@@ -12,6 +12,7 @@ import android.webkit.WebViewClient
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.data.ImgVaultException
+import com.imgvault.app.data.link.RenderedPreviewOutcome
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
@@ -131,22 +132,8 @@ class LinkMediaExtractor(
         val url = rewriteMirrorUrl(pageUrl)
         val host = hostOf(url)
         Log.d(tag, "link extraction: yt-dlp $url")
-        var cookies = collectCookies(url)
-        var syncedUsed: SyncedCookies? = null
-        // 0. No WebView cookies for this domain: try the synced ones
-        // (1.0.49) — the extension's real browser session, decrypted from
-        // the mailbox row. A corrupt blob throws loudly here (a wrong key
-        // must never read as "no sync"); no key / no row / no Neon just
-        // returns null and the download runs without cookies, as before.
-        if (cookies.isEmpty()) {
-            val synced = sync.fetchSyncedCookies()
-            val forUrl = synced?.let { syncedCookiesForUrl(it.cookies, url) }.orEmpty()
-            if (forUrl.isNotEmpty()) {
-                Log.d(tag, "link extraction: no WebView cookies for $host — using ${forUrl.size} synced cookie(s) from the extension")
-                cookies = forUrl
-                syncedUsed = synced
-            }
-        }
+        val (collected, syncedUsed) = cookiesForUrl(url)
+        var cookies = collected
         if (syncedUsed?.stale == true) {
             Log.w(tag, "link extraction: ${CookieSync.STALE_NOTE}")
         }
@@ -550,6 +537,62 @@ class LinkMediaExtractor(
         Log.d(tag, "link extraction: [rendered-image-resolve] ${candidates.size} image URL(s) from the rendered page")
         val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
         return downloadImages(candidates, pageUrl, cookieHeader, item, scraped.title)
+    }
+
+    /**
+     * Cookies for a page: the WebView jar first, the extension's
+     * synced desktop session when the jar has none for the domain
+     * (1.0.49). A corrupt sync blob throws loudly (a wrong key must
+     * never read as "no sync"); no key / no row / no Neon just
+     * returns the jar cookies, as before.
+     */
+    private suspend fun cookiesForUrl(
+        url: String,
+    ): Pair<List<BrowserCookie>, SyncedCookies?> {
+        val cookies = collectCookies(url)
+        if (cookies.isNotEmpty()) return cookies to null
+        val synced = sync.fetchSyncedCookies()
+        val forUrl = synced?.let { syncedCookiesForUrl(it.cookies, url) }.orEmpty()
+        if (forUrl.isEmpty()) return cookies to null
+        Log.d(
+            tag,
+            "link extraction: no WebView cookies for ${hostOf(url)} — " +
+                "using ${forUrl.size} synced cookie(s) from the extension",
+        )
+        return forUrl to synced
+    }
+
+    /**
+     * The link-preview second method (1.0.65): a preview image URL
+     * out of the RENDERED page, for the gallery tile heal. Same
+     * machinery as [renderedImageResolve] — invisible WebView seeded
+     * with the caller's cookies, meta images first, else the largest
+     * content <img> — but it returns the URL instead of downloading
+     * the file, and it names its failure class instead of collapsing
+     * to null: page never loaded vs scrape error vs rendered with no
+     * usable image are three different tile reasons.
+     */
+    suspend fun scrapeRenderedPreview(pageUrl: String): RenderedPreviewOutcome {
+        val (cookies, _) = cookiesForUrl(pageUrl)
+        val scraped = scrapeRenderedPage(pageUrl, cookies, wantImages = true)
+            ?: return RenderedPreviewOutcome.Failed(
+                "rendered page did not load (timeout or load error)",
+            )
+        val candidates = pickRenderedImageCandidates(scraped)
+        if (candidates.isNotEmpty()) {
+            Log.d(
+                tag,
+                "link preview: [rendered-page] ${candidates.size} " +
+                    "image URL(s) from the rendered page",
+            )
+            return RenderedPreviewOutcome.Found(candidates.first())
+        }
+        if (scraped.scrapeError.isNotEmpty()) {
+            return RenderedPreviewOutcome.Failed(
+                "rendered scrape error: ${scraped.scrapeError}",
+            )
+        }
+        return RenderedPreviewOutcome.NoImage
     }
 
     /**

@@ -94,6 +94,7 @@ import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.core.time.isoDayOf
 import com.imgvault.app.data.link.LinkPreviewRefreshResult
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.ui.grid.JustifiedGrid
 import com.imgvault.app.ui.grid.KindBadge
 import com.imgvault.app.ui.grid.TileFallback
@@ -808,25 +809,43 @@ private fun PhotoTile(
         if (isLink) {
             triedFresh = true
             refreshNote = "Refreshing preview…"
+            // Plain fetch first, rendered page as the labelled second
+            // method (1.0.65): a plain fetch sees a JS/login shell on
+            // sites like Facebook, so the old heal-only-plain chain
+            // gated those links as "no preview" forever. Manual
+            // Retry (healAttempt > 0) forces past the session claim
+            // and the 7-day gate — it really re-runs the chain.
             val result = runCatchingCancellable {
-                ServiceLocator.linkPreviewRefresher.refresh(item, baseCandidates.firstOrNull().orEmpty())
+                ServiceLocator.linkPreviewRefresher.refresh(
+                    item,
+                    baseCandidates.firstOrNull().orEmpty(),
+                    force = healAttempt > 0,
+                    renderedScrape = { pageUrl ->
+                        LinkMediaExtractor(tileContext, ServiceLocator.http)
+                            .scrapeRenderedPreview(pageUrl)
+                    },
+                )
             }.onFailure {
                 Log.w("ImgVault", "link preview refresh failed for ${item.id}: ${it.message}")
             }.getOrNull()
             when (result) {
                 is LinkPreviewRefreshResult.Updated -> {
-                    Log.i("ImgVault", "link preview healed for ${item.id}")
+                    Log.i(
+                        "ImgVault",
+                        "link preview healed for ${item.id} via ${result.method}",
+                    )
                     refreshNote = null
                     freshCandidates = freshCandidates + result.url
                     candidateIndex = candidates.size
                 }
-                is LinkPreviewRefreshResult.Gated ->
-                    refreshNote = "No preview image found on the page"
+                is LinkPreviewRefreshResult.Gated -> refreshNote = result.reason
+                is LinkPreviewRefreshResult.Failed -> refreshNote = result.reason
                 is LinkPreviewRefreshResult.AlreadyGated ->
-                    refreshNote = "No preview image found on the page"
+                    refreshNote =
+                        "No preview image found last check — tap Retry to re-scrape now"
                 is LinkPreviewRefreshResult.AlreadyClaimed ->
-                    refreshNote = "Preview failed to load"
-                null -> refreshNote = "Preview refresh failed"
+                    refreshNote = "Preview re-scrape already ran this session — tap Retry"
+                null -> refreshNote = "Preview refresh crashed — tap Retry"
             }
         } else if (fsId.isNotEmpty() || teraboxPath.isNotEmpty()) {
             triedFresh = true

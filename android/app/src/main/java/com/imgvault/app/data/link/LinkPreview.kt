@@ -52,6 +52,46 @@ sealed interface LinkPreviewPlan {
 }
 
 /**
+ * What the rendered-page second method found. The plain fetch sees a
+ * JS/login shell on sites like Facebook — no og:image in the HTML at
+ * all — while the rendered page (invisible WebView, seeded cookies,
+ * the 1.0.58 `scrapeRenderedPage` machinery) has the real image.
+ * The refresher runs this only when the plain fetch found nothing
+ * usable, and labels it in the log — never a silent fallback.
+ */
+sealed interface RenderedPreviewOutcome {
+    /** a usable preview image URL out of the rendered page */
+    data class Found(val url: String) : RenderedPreviewOutcome
+
+    /** the page rendered, but exposed no usable image */
+    data object NoImage : RenderedPreviewOutcome
+
+    /** the rendered page never loaded / the scrape itself failed */
+    data class Failed(val reason: String) : RenderedPreviewOutcome
+}
+
+/**
+ * The tile's failure note when no preview could be healed — specific
+ * per failure class, never one generic line. Pure — no I/O.
+ *
+ * [plainFailure] is why the plain fetch found nothing usable (HTTP
+ * error, unreachable, no image in the HTML, same dead URL served);
+ * [rendered] is the second method's outcome, null when it never ran.
+ */
+fun linkPreviewFailureNote(
+    plainFailure: String,
+    rendered: RenderedPreviewOutcome?,
+): String = when (rendered) {
+    is RenderedPreviewOutcome.Failed ->
+        "Preview scrape failed: ${rendered.reason} (plain fetch: $plainFailure)"
+    RenderedPreviewOutcome.NoImage ->
+        "No preview image on the page, rendered either (plain fetch: $plainFailure)"
+    is RenderedPreviewOutcome.Found ->
+        "Page still serves the same preview image that failed to load"
+    null -> plainFailure
+}
+
+/**
  * Decide what a re-scrape result means for an item. Pure — no I/O.
  *
  *   extractedUrl empty                    -> gate (page has no usable image)

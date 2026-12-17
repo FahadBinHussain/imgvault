@@ -150,4 +150,35 @@ class LinkPreviewTest {
         val html = "<html><head><title>nothing here</title></head><body>text</body></html>"
         assertEquals("", extractMetaImageFromHtml(html, "https://example.com/page"))
     }
+
+    @Test
+    fun `failure note names each class, never one generic line`() {
+        assertEquals(
+            "page responded HTTP 403",
+            linkPreviewFailureNote("page responded HTTP 403", null),
+        )
+        assertEquals(
+            "No preview image on the page, rendered either " +
+                "(plain fetch: page responded HTTP 403)",
+            linkPreviewFailureNote(
+                "page responded HTTP 403",
+                RenderedPreviewOutcome.NoImage,
+            ),
+        )
+        assertEquals(
+            "Preview scrape failed: rendered page did not load " +
+                "(plain fetch: no preview image in the page HTML)",
+            linkPreviewFailureNote(
+                "no preview image in the page HTML",
+                RenderedPreviewOutcome.Failed("rendered page did not load"),
+            ),
+        )
+        assertEquals(
+            "Page still serves the same preview image that failed to load",
+            linkPreviewFailureNote(
+                "no preview image in the page HTML",
+                RenderedPreviewOutcome.Found("https://old.example/dead.jpg"),
+            ),
+        )
+    }
 }

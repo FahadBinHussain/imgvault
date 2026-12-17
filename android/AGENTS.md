@@ -1757,3 +1757,46 @@ pinch density packing, narrow last row fits). CI is the verifier;
 live proof is the Dec 15 tile showing its photo (or an exact,
 readable reason with Retry clear of the text) and portrait/landscape
 tiles at their own shapes.
+
+## 1.0.65 — link previews: rendered page is the second method (2026-12-17)
+
+**Root cause:** the link-preview heal only ever ran the plain fetch
+(`LinkPreviewRefresher`: OkHttp GET + `extractMetaImageFromHtml`).
+On JS/login-shell sites (Facebook & friends) that HTML has no
+og:image at all, so the heal gated the item for 7 days as
+"No preview image found on the page" while the rendered page —
+which the app could already scrape since 1.0.58 — had the image.
+Manual Retry also did nothing: it re-ran into the session claim /
+7-day gate (`AlreadyClaimed`).
+
+**Chain now** (each step labelled in the log, never silent):
+stored preview chain → plain fetch og/twitter/meta/img extraction →
+**rendered page** (`LinkMediaExtractor.scrapeRenderedPreview`, the
+same invisible-WebView + seeded-cookies machinery as
+`renderedImageResolve`, meta images first else largest content
+`<img>` ≥200px, chrome excluded). The favicon is NOT a step: it
+already renders small in the tile corner, and stretching a 16px
+icon across the tile would look broken — the loud reason stays.
+A found URL persists through the same `saveLinkPreview` write.
+The 7-day gate is set only on a proven no-image verdict (page
+loaded plain or rendered, no usable image, or still serving the
+dead URL); fetch/scrape failures return a named `Failed(reason)`
+— HTTP code, unreachable, rendered page did not load, scrape
+error — each its own tile note via `linkPreviewFailureNote`.
+Manual Retry passes `force = true` and really re-runs the chain.
+Detail view heals on open when no preview was ever stored, same
+as the tile (it only healed on load failure before).
+
+**Header ghosting:** the sticky date header's background was
+`BrandColors.Background` at 0.92 alpha, so the previous day's
+tiles ghosted through the header text while scrolling (Dec 17
+screenshot). Opaque now — a sticky header background is never
+translucent.
+
+**Tests:** `LinkPreviewRefresherTest` +6 (plain-shell →
+rendered heals, plain HTTP 403 → rendered heals, rendered
+no-image gates with both failures named, rendered scrape failure
+sets no gate, rendered dead URL gates, force bypasses claim+gate;
+fetch-failure/no-URL now named `Failed` results, not throws),
+`LinkPreviewTest` +1 (failure-note classes). Live proof is the
+Dec 4 link tile showing its preview, or naming the exact reason.
