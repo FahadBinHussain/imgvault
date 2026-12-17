@@ -64,17 +64,28 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             InstallResultReceiver.results.collect { result ->
-                if (result.succeeded) {
-                    _state.value = UpdateState.Installed(_installed.value.versionName)
-                } else {
-                    // the numeric status names the failure: 6 is
-                    // STATUS_FAILURE_INCOMPATIBLE (the update was signed with a
-                    // different certificate), 2 is BLOCKED, 5 is STORAGE — a
-                    // bare "it did not install" hides which one it was
-                    _state.value = UpdateState.Failed(
-                        "The system installer did not install the update (status ${result.status})" +
-                            (result.message?.let { ": $it" } ?: "."),
-                    )
+                when {
+                    result.succeeded -> {
+                        _state.value = UpdateState.Installed(_installed.value.versionName)
+                    }
+                    result.pendingUserAction -> {
+                        // STATUS_PENDING_USER_ACTION (-1): the receiver has
+                        // launched the system confirmation prompt and the
+                        // final verdict arrives as another broadcast. This is
+                        // the normal path, not a failure — stay on Installing.
+                        // (Treating -1 as a failure was the 2026-12-17 bug:
+                        // the prompt never launched and the screen said
+                        // "did not go through (status -1)".)
+                    }
+                    else -> {
+                        // the failure names itself: STATUS_FAILURE_INCOMPATIBLE
+                        // (7) is a signature mismatch, BLOCKED (2), ABORTED (3)
+                        // is the user cancelling, INVALID (4), CONFLICT (5),
+                        // STORAGE (6) — plus the installer's own message
+                        _state.value = UpdateState.Failed(
+                            installFailureMessage(result.status, result.message),
+                        )
+                    }
                 }
             }
         }

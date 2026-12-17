@@ -478,9 +478,11 @@ but the user still has to turn on "Install unknown apps" for ImgVault, and
 the button gave no hint — `UpdateViewModel.install()` now checks
 `canRequestPackageInstalls()` first, fails loudly naming the setting, and
 opens that exact settings page (`ACTION_MANAGE_UNKNOWN_APP_SOURCES`). The
-install-result failure now carries the numeric status code ("(status 6)" is
-`STATUS_FAILURE_INCOMPATIBLE`, a signature mismatch), so the next failure
-is diagnosable instead of a bare "it did not install".
+install-result failure now carries the status NAME plus the installer's
+message (7 is `STATUS_FAILURE_INCOMPATIBLE`, a signature mismatch; -1 is
+`STATUS_PENDING_USER_ACTION`, the confirmation prompt — see the 1.0.60
+section), so the next failure is diagnosable instead of a bare "it did
+not install".
 2. **Launcher icon.** The hand-drawn white frame+mountains vector on solid
 `#3D5AFE` is gone. The icon is now the project's real shield
 (`nextgen-extension/public/icon128.png`, teal/blue gradient, cloud + padlock
@@ -1511,3 +1513,41 @@ refresh are all still owed on the phone.
 **Tests:** `UploadDestinationsTest` (2 new — unknown kind offers all six hosts in order with no cap rejection; missing keys disable with reasons) + `QueueModalGatingTest` (5 new — fresh link extracts + can upload, failed link shows the error + can retry, extracting link has no Upload button, file rows never extract, an extracted link row is a file row). No local run — no JDK/Gradle on this VM; CI (`:app:testDebugUnitTest`) is the verifier at merge. The "enqueue starts no extraction" half is structural, not a JVM test: `extractLinkShare` has exactly one call site (the modal's Upload tap) and `enqueueShare` never extracted — no Robolectric in the test deps, and MainActivity cannot run in a JVM test.
 
 **Not verified here:** no CI run (unpushed, pushing needs his go), no phone test — the live proof is sharing a reel link and watching the modal open before any download, picking TeraBox, and seeing the file extract then upload; plus dismissing the modal and confirming nothing downloaded.
+
+## 1.0.60 — OTA install: the confirmation prompt was never launched (2026-12-17)
+
+**Symptom (first real in-app OTA attempt, 1.0.58 → 1.0.59):** the update
+screen said "The update did not go through. The system installer did not
+install the update (status -1)." No system prompt ever appeared. Every
+earlier build reached the phone by adb, so this path had never run live.
+
+**Root cause:** `STATUS_PENDING_USER_ACTION` is **-1**. Committing a
+`PackageInstaller` session does not show a prompt by itself — the installer
+answers -1 with the confirmation prompt in `Intent.EXTRA_INTENT`, and the
+APP must launch it. `InstallResultReceiver` ignored that intent entirely,
+and `UpdateViewModel` treated every non-success status as a failure, so the
+normal "waiting for your confirmation" step was reported as the failure and
+the prompt was dropped on the floor. Download, hash verify, signing cert,
+and the install permission were all fine — the flow died at the hand-off.
+
+**Fix:** the receiver launches the `EXTRA_INTENT` confirmation prompt
+(`FLAG_ACTIVITY_NEW_TASK`, typed `getParcelableExtra` on API 33+), fails
+loudly if a pending-action broadcast carries no prompt, and logs every
+installer verdict (`ImgVaultUpdate` tag). The ViewModel stays on
+`Installing` for -1; the final verdict arrives as a second broadcast.
+Failure text now carries the status NAME plus `EXTRA_STATUS_MESSAGE`
+(`installFailureMessage`) — never a bare number again. Status map, for the
+record (the old note here had it wrong): 0 SUCCESS, -1 PENDING_USER_ACTION,
+1 FAILURE, 2 FAILURE_BLOCKED, 3 FAILURE_ABORTED (user cancelled),
+4 FAILURE_INVALID, 5 FAILURE_CONFLICT, 6 FAILURE_STORAGE,
+7 FAILURE_INCOMPATIBLE (signature mismatch).
+
+**Consequence:** the installer code that runs during an update is the OLD
+app's, so 1.0.58 → 1.0.60 in-app still hits the -1 bug. Getting onto 1.0.60
+takes ONE manual APK install; every update FROM 1.0.60 onward goes through
+the fixed path.
+
+**Tests:** `InstallResultTest` (5 new — -1 is pending not failure, every
+status name, failure text carries name + installer message). CI is the
+verifier; the live proof is the next in-app update showing the system
+prompt and installing.
