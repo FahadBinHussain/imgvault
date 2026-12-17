@@ -25,9 +25,11 @@ The release keystore is a PKCS#12 blob in the GitHub secret
 CI job fails loudly when the secret is missing instead of shipping a
 debug-signed APK that no phone could ever update.
 
-The local copy (for re-signing a build by hand) is outside the repo:
-`C:\Users\Admin\Downloads\imgvault-secrets\imgvault-android.p12` with the
-password in `imgvault-android-password.txt` next to it.
+The only readable copy lives in the vault (item
+`github.com/FahadBinHussain/imgvault / android/imgvault-android.p12`:
+keystore base64 + alias + store/key passwords). The old local folder
+`Downloads\imgvault-secrets\` was deleted 2026-12-12 — secrets live in
+the vault only; the GitHub secret is write-only, not a recovery copy.
 
 ## The update rules (do not "simplify" these away)
 
@@ -449,11 +451,11 @@ GitHub secret, which rotated again after 1.0.9 (the CI build then signed
 with a fourth cert, `c22109fc…`), and the local `.p12` turned out to be a
 FIFTH cert (`bda52264…`, CN=ImgVault Android, alias `imgvault`) that had
 never signed any release. So 02874b1c cannot be restored from anywhere.
-**The stable keystore is the local `.p12`** (`C:\Users\Admin\Downloads\
-imgvault-secrets\imgvault-android.p12`, cert `bda52264…`): on 2026-11-27
+**The stable keystore is that `.p12`** (cert `bda52264…`, then at
+`Downloads\imgvault-secrets\imgvault-android.p12`): on 2026-11-27
 the GitHub secrets were set from that file (`IMGVAULT_KEYSTORE_BASE64` +
-`IMGVAULT_KEY_ALIAS=imgvault` + both passwords from
-`imgvault-android-password.txt`), and `android/signing-cert-sha256.txt`
+`IMGVAULT_KEY_ALIAS=imgvault` + both passwords), and
+`android/signing-cert-sha256.txt`
 now pins `bda52264…`. The CI step "Pin the signing certificate" reads the
 built APK's signing certificate with **apksigner** (`verify --print-certs`,
 the same tool Android uses) and FAILS the build when it differs. The
@@ -463,10 +465,12 @@ the same APK is signed with the pinned `bda52264…` — the build had been
 signing correctly all along and the pin's parser was the bug, not the
 keystore, the secret, or any cache (config cache, build cache and stale
 APK were all ruled out the hard way). Never bring back a hand-rolled
-signing-block parser for the pin; apksigner is the authority. **The local
-`.p12` is the canonical copy — never regenerate it, never replace it, and
-keep it in the vault; the GitHub secret is set FROM it, never the other way
-round.** If the secret ever drifts again the pin fails the build instead of
+signing-block parser for the pin; apksigner is the authority. **The vault
+copy is the canonical copy — never regenerate it, never replace it; the
+GitHub secret is set FROM it, never the other way round. (The local
+`imgvault-secrets` folder was deleted 2026-12-12; the vault item holds
+keystore + alias + both passwords.)** If the secret ever drifts again the
+pin fails the build instead of
 shipping an update no phone can install.
 
 1. **Install button.** Two gaps: the app declares `REQUEST_INSTALL_PACKAGES`
