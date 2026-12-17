@@ -13,6 +13,7 @@ import com.imgvault.app.core.neon.asTextOrEmpty
 import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.core.time.isoDayOf
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.model.tileAspectRatio
 import com.imgvault.app.data.model.durationLabelOf
 import com.imgvault.app.data.model.toMediaItem
 import javax.crypto.SecretKey
@@ -58,12 +59,7 @@ data class VaultItem(
      * square.
      */
     val aspectRatio: Float
-        get() {
-            val w = width ?: return 1f
-            val h = height ?: return 1f
-            if (w <= 0 || h <= 0) return 1f
-            return (w.toFloat() / h.toFloat()).coerceIn(0.55f, 2.2f)
-        }
+        get() = tileAspectRatio(width, height)
 
     /** what the tile shows when there is no picture */
     val title: String get() = fileName.ifBlank { "unnamed file" }

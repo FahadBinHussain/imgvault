@@ -7,6 +7,7 @@ import com.imgvault.app.data.trash.TeraBoxDeleteOutcome
 import com.imgvault.app.data.trash.TrashLogic
 import java.net.URLDecoder
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -181,6 +182,8 @@ class TeraBoxClient(
                 }
                 resp.body?.string().orEmpty()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(tag, "terabox homepage fetch failed: ${e.message}")
             return@withContext null
@@ -254,6 +257,8 @@ class TeraBoxClient(
                     }
                     ApiResult.Json(obj)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(tag, "terabox api call failed: ${e.message}")
                 ApiResult.Failed(
@@ -445,6 +450,8 @@ class TeraBoxClient(
                 }
                 text
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(tag, "terabox filemanager delete failed: ${e.message}")
             return@withContext TeraBoxDeleteOutcome.Failed(

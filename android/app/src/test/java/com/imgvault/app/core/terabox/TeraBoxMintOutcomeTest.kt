@@ -89,4 +89,13 @@ class TeraBoxMintOutcomeTest {
         assertEquals(gone, pickMintFailure(listOf(gone)))
         assertNull(pickMintFailure(emptyList()))
     }
+
+    @Test
+    fun `a thrown mint names the exception class`() {
+        val failure = teraBoxMintCrashFailure(
+            IllegalStateException("Element is not a JsonObject"),
+        )
+        assertTrue(failure.message.contains("IllegalStateException"))
+        assertTrue(failure.message.contains("Element is not a JsonObject"))
+    }
 }

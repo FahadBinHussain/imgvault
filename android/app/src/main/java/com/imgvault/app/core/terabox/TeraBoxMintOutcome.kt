@@ -110,3 +110,16 @@ fun pickMintFailure(
     failures.firstOrNull { it.needsLogin || it.needsVerify }
         ?: failures.firstOrNull { it.errno == -9 || it.message.startsWith("File no longer") }
         ?: failures.firstOrNull()
+
+/**
+ * A mint that threw instead of answering. The exception class rides
+ * along — "crashed: The composition…" named nothing; the class is
+ * what tells a cancellation apart from a parse failure at a glance.
+ * Cancellation itself never reaches here: callers use
+ * runCatchingCancellable, which rethrows it.
+ */
+fun teraBoxMintCrashFailure(error: Throwable): TeraBoxMintOutcome.Failed =
+    TeraBoxMintOutcome.Failed(
+        message = "TeraBox refresh crashed (${error.javaClass.simpleName}): " +
+            "${error.message ?: "unknown error"} — tap Retry",
+    )

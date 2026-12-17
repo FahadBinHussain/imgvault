@@ -40,30 +40,43 @@ sealed interface GridEntry<out T> {
     data class Photos<T>(val row: GridRow<T>) : GridEntry<T>
 }
 
-/** the gaps between tiles in the approved uniform grid */
+/** the gaps between tiles */
 const val GRID_GAP_DP = 4f
 
-/** the approved gallery grid: three square columns */
+/** the default pinch density: about three photos per row */
 const val GRID_COLUMNS = 3
 
 /** horizontal room the feed leaves at both edges */
 const val GRID_EDGE_PADDING_DP = 14f
 
-/** how many screen widths of photos a full row holds */
-const val GRID_TARGET_RATIO = 2.9f
+/** how many screen widths of photos a full row holds by default */
+const val GRID_TARGET_RATIO = 3f
 
 /**
- * Pack the feed into rows.
+ * A ratio the layout can trust. Stored dimensions can be missing or
+ * nonsense; those items get a square tile instead of collapsing the
+ * row, and a real ratio is only clamped at extremes no feed row can
+ * hold (a 1:10 strip, a 10:1 banner) — ordinary portrait, landscape
+ * and panorama shapes keep their original aspect.
+ */
+fun sanitizedTileRatio(ratio: Float): Float =
+    if (ratio.isFinite() && ratio > 0f) ratio.coerceIn(0.4f, 3f) else 1f
+
+/**
+ * Pack the feed into justified rows under counted date headers.
  *
- * A row keeps filling until its items add up to [targetRatio] screen widths,
- * then the row is closed. Every item in a row ends up with the same height;
- * the widths follow from the items' own aspect ratio, so a panorama gets a
- * wide tile and a portrait a narrow one.
+ * A row keeps filling until its items' aspect ratios add up to
+ * [targetRatio] (the pinch density: about that many photos per row),
+ * then the row is closed and solved to fill the width exactly. Every
+ * item keeps its ORIGINAL aspect — a portrait gets a narrow tile, a
+ * panorama a wide one, nothing is cropped into a square (the 1.0.62
+ * uniform grid did that; the user rejected it the same week).
  *
- * A day never shares a row with another day — the date header sits between
- * them, the way Google Photos groups a feed by day.
+ * A day never shares a row with another day — the date header, with
+ * the day's item count, sits between them.
  *
- * @param ratioOf how wide the item is compared to its height
+ * @param ratioOf how wide the item is compared to its height, from
+ *   its stored width/height; missing dimensions arrive as 1f
  * @param dayKeyOf the day the item belongs to ("2026-11-26"), null when unknown
  */
 fun <T> buildGrid(
@@ -73,33 +86,48 @@ fun <T> buildGrid(
     containerWidthDp: Float,
     gapDp: Float = GRID_GAP_DP,
     targetRatio: Float = GRID_TARGET_RATIO,
+    edgePaddingDp: Float = GRID_EDGE_PADDING_DP,
+    today: LocalDate = LocalDate.now(),
 ): List<GridEntry<T>> {
     val entries = mutableListOf<GridEntry<T>>()
+    val target = targetRatio.coerceIn(1f, 8f)
     var index = 0
-    var lastLabel: String? = null
     while (index < items.size) {
-        val label = dayLabel(dayKeyOf(items[index]))
-        if (label != lastLabel) {
-            entries += GridEntry.Header(label)
-            lastLabel = label
-        }
-        val rowItems = mutableListOf<T>()
-        var sum = 0f
-        var closedByTarget = false
-        while (index < items.size) {
-            val item = items[index]
-            if (rowItems.isNotEmpty() && dayLabel(dayKeyOf(item)) != label) break
-            rowItems += item
-            sum += ratioOf(item)
-            index++
-            if (sum >= targetRatio) {
-                closedByTarget = true
-                break
+        val dayKey = dayKeyOf(items[index])
+        val label = dayLabel(dayKey, today)
+        var end = index
+        while (end < items.size && dayLabel(dayKeyOf(items[end]), today) == label) end++
+        val dayItems = items.subList(index, end)
+        val (headerLabel, headerDetail) = gridHeaderText(dayKey, dayItems.size, today)
+        entries += GridEntry.Header(headerLabel, headerDetail)
+        var dayIndex = 0
+        while (dayIndex < dayItems.size) {
+            val rowItems = mutableListOf<T>()
+            var sum = 0f
+            var closedByTarget = false
+            while (dayIndex < dayItems.size) {
+                val item = dayItems[dayIndex]
+                rowItems += item
+                sum += sanitizedTileRatio(ratioOf(item))
+                dayIndex++
+                if (sum >= target) {
+                    closedByTarget = true
+                    break
+                }
             }
+            entries += GridEntry.Photos(
+                layoutRow(
+                    rowItems,
+                    ratioOf,
+                    containerWidthDp,
+                    gapDp,
+                    target,
+                    stretch = closedByTarget,
+                    edgePaddingDp = edgePaddingDp,
+                ),
+            )
         }
-        entries += GridEntry.Photos(
-            layoutRow(rowItems, ratioOf, containerWidthDp, gapDp, targetRatio, stretch = closedByTarget),
-        )
+        index = end
     }
     return entries
 }
@@ -122,28 +150,30 @@ fun <T> layoutRow(
     gapDp: Float = GRID_GAP_DP,
     targetRatio: Float = GRID_TARGET_RATIO,
     stretch: Boolean = true,
+    edgePaddingDp: Float = 0f,
 ): GridRow<T> {
     if (rowItems.isEmpty()) return GridRow(emptyList(), 0f)
     if (containerWidthDp <= 0f) {
         return GridRow(rowItems.map { GridTile(it, 0f) }, 0f)
     }
 
+    val ratios = rowItems.map { sanitizedTileRatio(ratioOf(it)) }
     val gaps = gapDp * (rowItems.size - 1)
-    val usable = containerWidthDp - gaps
-    val sum = rowItems.sumOf { ratioOf(it).toDouble() }.toFloat().coerceAtLeast(0.01f)
-    val targetHeight = containerWidthDp / targetRatio.coerceAtLeast(0.1f)
+    val usable = (containerWidthDp - edgePaddingDp * 2 - gaps).coerceAtLeast(0f)
+    val sum = ratios.sum().coerceAtLeast(0.01f)
+    val targetHeight = (containerWidthDp - edgePaddingDp * 2) /
+        targetRatio.coerceAtLeast(0.1f)
 
-    val height: Float
-    val widths: List<Float>
-    if (stretch) {
-        // a full row: the height is solved so the row fills the width exactly
-        height = usable / sum
-        widths = rowItems.map { ratioOf(it) * height }
+    // A full row is solved to fill the width exactly. The last row
+    // of a day keeps the target height and stays left — but never so
+    // tall that its tiles plus gaps overflow the screen (a row of
+    // many narrow portraits at a high pinch density would).
+    val height = if (stretch) {
+        usable / sum
     } else {
-        // the last row of a day: the target height, not stretched
-        height = targetHeight
-        widths = rowItems.map { ratioOf(it) * targetHeight }
+        minOf(targetHeight, usable / sum)
     }
+    val widths = ratios.map { it * height }
 
     return GridRow(
         tiles = rowItems.mapIndexed { index, item -> GridTile(item, widths[index]) },
@@ -171,47 +201,6 @@ fun dayLabel(dayKey: String?, today: LocalDate = LocalDate.now()): String {
     } else {
         "$weekday, $month ${date.dayOfMonth}, ${date.year}"
     }
-}
-
-/**
- * The approved 1.0.62 feed geometry: uniform square tiles in a fixed
- * number of columns (three by default), grouped under date headers
- * that carry the day's item count. A day never shares a row with
- * another day, and the last row of a day keeps the column width — a
- * single item never balloons across the screen. The pinch gesture
- * changes [columns]; the geometry stays this one function, shared by
- * the gallery and the vault.
- */
-fun <T> buildUniformGrid(
-    items: List<T>,
-    dayKeyOf: (T) -> String?,
-    containerWidthDp: Float,
-    columns: Int = GRID_COLUMNS,
-    gapDp: Float = GRID_GAP_DP,
-    edgePaddingDp: Float = GRID_EDGE_PADDING_DP,
-    today: LocalDate = LocalDate.now(),
-): List<GridEntry<T>> {
-    val cols = columns.coerceIn(1, 8)
-    val usable = (containerWidthDp - edgePaddingDp * 2 - gapDp * (cols - 1)).coerceAtLeast(0f)
-    val tileDp = if (cols == 0) 0f else usable / cols
-    val entries = mutableListOf<GridEntry<T>>()
-    var index = 0
-    while (index < items.size) {
-        val dayKey = dayKeyOf(items[index])
-        val label = dayLabel(dayKey, today)
-        var end = index
-        while (end < items.size && dayLabel(dayKeyOf(items[end]), today) == label) end++
-        val dayItems = items.subList(index, end)
-        val (headerLabel, headerDetail) = gridHeaderText(dayKey, dayItems.size, today)
-        entries += GridEntry.Header(headerLabel, headerDetail)
-        dayItems.chunked(cols).forEach { chunk ->
-            entries += GridEntry.Photos(
-                GridRow(chunk.map { GridTile(it, tileDp) }, tileDp),
-            )
-        }
-        index = end
-    }
-    return entries
 }
 
 /**

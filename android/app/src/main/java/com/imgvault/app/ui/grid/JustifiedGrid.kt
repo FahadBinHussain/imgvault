@@ -34,13 +34,13 @@ import kotlin.math.roundToInt
 /**
  * The feed itself: date headers with the rows under them.
  *
- * The shared drawing of the approved uniform grid — the gallery AND
- * the vault use it, so both look and behave the same: square tiles in
- * three columns (the geometry is [buildUniformGrid]), the date header
- * sticks to the top while its day is on screen, and a pinch changes
- * the column count between two and five. [ratioOf] is kept in the
- * signature for the callers that already pass it; square tiles crop,
- * so the ratio no longer shapes the row.
+ * The shared drawing of the justified grid — the gallery AND the
+ * vault use it, so both look and behave the same: every tile keeps
+ * its item's ORIGINAL aspect ratio (the geometry is [buildGrid];
+ * the 1.0.62 uniform square crop was rejected by the user), rows
+ * share one height and fill the width, the date header sticks to
+ * the top while its day is on screen, and a pinch changes the row
+ * density between about two and about five photos per row.
  *
  * The caller only says what a tile looks like.
  */
@@ -54,8 +54,8 @@ fun <T> JustifiedGrid(
     bottomPaddingDp: Float = 0f,
     tile: @Composable (item: T, widthDp: Float, heightDp: Float) -> Unit,
 ) {
-    // pinch density around the approved three columns: zooming out
-    // packs more columns in, zooming in drops to two big tiles
+    // pinch density around three photos per row: zooming out packs
+    // more, smaller tiles in, zooming in drops to two big ones
     var density by remember { mutableFloatStateOf(1f) }
     val transformableState = rememberTransformableState { zoomChange, _, _ ->
         density = (density * zoomChange).coerceIn(0.55f, 1.8f)
@@ -64,17 +64,17 @@ fun <T> JustifiedGrid(
     // the lambdas change with every recomposition - the grid must not be
     // rebuilt because of that, but it must never use a stale one either
     val dayState = rememberUpdatedState(dayKeyOf)
-    @Suppress("UNUSED_EXPRESSION")
-    ratioOf
+    val ratioState = rememberUpdatedState(ratioOf)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val widthDp = maxWidth.value
         val entries = remember(items, widthDp, columns) {
-            buildUniformGrid(
+            buildGrid(
                 items = items,
+                ratioOf = { ratioState.value(it) },
                 dayKeyOf = { dayState.value(it) },
                 containerWidthDp = widthDp,
-                columns = columns,
+                targetRatio = columns.toFloat(),
             )
         }
         LazyColumn(
@@ -127,7 +127,7 @@ fun GridDateHeader(label: String, detail: String = "") {
     }
 }
 
-/** one row of square tiles */
+/** one justified row: tiles share the height, widths keep each aspect */
 @Composable
 private fun <T> GridRowView(
     row: GridRow<T>,

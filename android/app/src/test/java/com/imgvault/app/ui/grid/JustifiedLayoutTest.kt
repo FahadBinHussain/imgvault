@@ -9,6 +9,7 @@
 package com.imgvault.app.ui.grid
 
 import com.imgvault.app.core.time.isoDayOf
+import com.imgvault.app.data.model.tileAspectRatio
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -77,7 +78,7 @@ class JustifiedLayoutTest {
     @Test
     fun `the last row of a day is not stretched across the screen`() {
         val row = layout(listOf(item("tall", width = 50, height = 200)), 100f, stretch = false)
-        val target = 100f / 2.9f
+        val target = 100f / GRID_TARGET_RATIO
         assertEquals("the row keeps the target height", target, row.heightDp, 0.01f)
         assertTrue("the photo does not fill the screen: ${row.tiles[0].widthDp}", row.tiles[0].widthDp < 100f)
     }
@@ -154,12 +155,17 @@ class JustifiedLayoutTest {
         assertEquals(items.map { it.id }.toSet(), inRows.toSet())
     }
     @Test
-    fun `the uniform grid is three square columns under counted headers`() {
+    fun `tiles keep their original aspect under counted headers`() {
         val today = LocalDate.of(2026, 12, 17)
-        val items = (1..6).map { item("t$it", day = "2026-12-17") } +
-            (1..9).map { item("d$it", day = "2026-12-15") }
-        val entries = buildUniformGrid(
+        val items = listOf(
+            item("wide", width = 1920, height = 1080, day = "2026-12-17"),
+            item("square", day = "2026-12-17"),
+            item("tall", width = 1080, height = 1920, day = "2026-12-17"),
+            item("older", day = "2026-12-15"),
+        )
+        val entries = buildGrid(
             items = items,
+            ratioOf = { it.ratio },
             dayKeyOf = { it.day },
             containerWidthDp = 390f,
             today = today,
@@ -168,39 +174,87 @@ class JustifiedLayoutTest {
         assertEquals(2, headers.size)
         assertEquals("Today", headers[0].label)
         assertTrue("today carries its date and count: ${headers[0].detail}",
-            headers[0].detail.endsWith("· 6 items"))
-        assertTrue("the older day is spelled out: ${headers[1].label}",
-            headers[1].label.contains("15"))
-        assertEquals("9 items", headers[1].detail)
-        val rows = entries.filterIsInstance<GridEntry.Photos<Tile>>()
-        // 6 today = 2 rows of 3, 9 older = 3 rows of 3
-        assertEquals(5, rows.size)
-        rows.forEach { row ->
-            assertEquals(3, row.row.tiles.size)
-            // square: tile width equals row height, and 3 tiles + gaps
-            // + edge padding fill the container exactly
-            val tile = row.row.tiles[0].widthDp
-            assertEquals(tile, row.row.heightDp, 0.01f)
-            val total = tile * 3 + GRID_GAP_DP * 2 + GRID_EDGE_PADDING_DP * 2
-            assertEquals(390f, total, 0.5f)
+            headers[0].detail.endsWith("· 3 items"))
+        assertEquals("1 item", headers[1].detail)
+        val row = entries.filterIsInstance<GridEntry.Photos<Tile>>().first().row
+        assertEquals(3, row.tiles.size)
+        // width / height of every tile IS the item's own aspect —
+        // wide, square and tall are three different shapes, and the
+        // row plus gaps plus edge padding fills the container
+        row.tiles.forEachIndexed { index, tile ->
+            assertEquals(items[index].ratio, tile.widthDp / row.heightDp, 0.01f)
         }
+        val total = row.tiles.sumOf { it.widthDp.toDouble() }.toFloat() +
+            GRID_GAP_DP * 2 + GRID_EDGE_PADDING_DP * 2
+        assertEquals(390f, total, 0.5f)
     }
 
     @Test
-    fun `a short last row keeps the column width and one item is singular`() {
-        val today = LocalDate.of(2026, 12, 17)
-        val entries = buildUniformGrid(
-            items = listOf(item("only", day = "2026-12-17")),
+    fun `missing dimensions get a square tile, never a collapsed one`() {
+        assertEquals(1f, tileAspectRatio(null, null), 0.001f)
+        assertEquals(1f, tileAspectRatio(0, 1080), 0.001f)
+        assertEquals(1f, tileAspectRatio(1920, 0), 0.001f)
+        assertEquals(1080f / 1920f, tileAspectRatio(1080, 1920), 0.001f)
+        assertEquals(16f / 9f, tileAspectRatio(1920, 1080), 0.001f)
+        // extremes clamp, ordinary shapes do not
+        assertEquals(0.4f, tileAspectRatio(100, 1000), 0.001f)
+        assertEquals(3f, tileAspectRatio(3000, 100), 0.001f)
+        // nonsense ratios handed to the layout itself sanitize too
+        assertEquals(1f, sanitizedTileRatio(0f), 0.001f)
+        assertEquals(1f, sanitizedTileRatio(Float.NaN), 0.001f)
+        assertEquals(1f, sanitizedTileRatio(Float.POSITIVE_INFINITY), 0.001f)
+        val row = layoutRow(
+            listOf(Tile("unknown", ratio = 0f)),
+            ratioOf = { it.ratio },
+            containerWidthDp = 390f,
+            stretch = false,
+            edgePaddingDp = GRID_EDGE_PADDING_DP,
+        )
+        assertTrue("the tile has real size", row.tiles[0].widthDp > 50f)
+        assertEquals(row.heightDp, row.tiles[0].widthDp, 0.01f)
+    }
+
+    @Test
+    fun `pinch density changes how many photos a row holds`() {
+        val items = (1..12).map { item("i$it", day = "2026-12-17") }
+        fun rowsAt(target: Float) = buildGrid(
+            items = items,
+            ratioOf = { it.ratio },
             dayKeyOf = { it.day },
             containerWidthDp = 390f,
-            today = today,
+            targetRatio = target,
+            today = LocalDate.of(2026, 12, 17),
+        ).filterIsInstance<GridEntry.Photos<Tile>>()
+        // square photos: density 2 -> rows of 2, density 5 -> rows of 5
+        assertEquals(6, rowsAt(2f).size)
+        assertEquals(3, rowsAt(5f).size)
+        assertTrue("denser rows are shorter",
+            rowsAt(5f).first().row.heightDp < rowsAt(2f).first().row.heightDp)
+    }
+
+    @Test
+    fun `a last row of many narrow tiles never overflows the screen`() {
+        // twelve narrow portraits at density 5 never reach the
+        // target sum, so this is a last row: the un-stretched target
+        // height would push tiles + gaps past the edge, and the row
+        // must solve down to fit instead
+        val items = (1..12).map {
+            item("p$it", width = 400, height = 1000, day = "2026-12-17")
+        }
+        val entries = buildGrid(
+            items = items,
+            ratioOf = { it.ratio },
+            dayKeyOf = { it.day },
+            containerWidthDp = 390f,
+            targetRatio = 5f,
+            today = LocalDate.of(2026, 12, 17),
         )
-        val header = entries.filterIsInstance<GridEntry.Header>().single()
-        assertTrue("singular count: ${header.detail}", header.detail.endsWith("· 1 item"))
-        val row = entries.filterIsInstance<GridEntry.Photos<Tile>>().single().row
-        assertEquals(1, row.tiles.size)
-        assertTrue("the tile does not balloon: ${row.tiles[0].widthDp}",
-            row.tiles[0].widthDp < 130f)
+        entries.filterIsInstance<GridEntry.Photos<Tile>>().forEach { entry ->
+            val row = entry.row
+            val total = row.tiles.sumOf { it.widthDp.toDouble() }.toFloat() +
+                GRID_GAP_DP * (row.tiles.size - 1) + GRID_EDGE_PADDING_DP * 2
+            assertTrue("row fits: $total", total <= 390.5f)
+        }
     }
 
     @Test

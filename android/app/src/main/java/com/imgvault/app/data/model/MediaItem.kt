@@ -386,12 +386,7 @@ data class MediaItem(
      * square. A file without a size falls back to a square.
      */
     val aspectRatio: Float
-        get() {
-            val w = width ?: return DEFAULT_ASPECT_RATIO
-            val h = height ?: return DEFAULT_ASPECT_RATIO
-            if (w <= 0 || h <= 0) return DEFAULT_ASPECT_RATIO
-            return (w.toFloat() / h.toFloat()).coerceIn(MIN_ASPECT_RATIO, MAX_ASPECT_RATIO)
-        }
+        get() = tileAspectRatio(width, height)
 
     /** how long the video runs, for the badge on the tile */
     val durationLabel: String
@@ -439,9 +434,24 @@ data class MediaItem(
 
     companion object {
         const val DEFAULT_ASPECT_RATIO = 1f
-        const val MIN_ASPECT_RATIO = 0.55f
-        const val MAX_ASPECT_RATIO = 2.2f
+        const val MIN_ASPECT_RATIO = 0.4f
+        const val MAX_ASPECT_RATIO = 3f
     }
+}
+
+/**
+ * The tile shape for stored dimensions, shared by the gallery and
+ * the vault so both feeds shape a tile the same way. Missing or
+ * nonsense dimensions get a square tile (never a collapsed one);
+ * a real ratio is kept as-is and only clamped at extremes no feed
+ * row can hold, so ordinary media shows in its original dimension.
+ */
+fun tileAspectRatio(width: Int?, height: Int?): Float {
+    val w = width ?: return MediaItem.DEFAULT_ASPECT_RATIO
+    val h = height ?: return MediaItem.DEFAULT_ASPECT_RATIO
+    if (w <= 0 || h <= 0) return MediaItem.DEFAULT_ASPECT_RATIO
+    return (w.toFloat() / h.toFloat())
+        .coerceIn(MediaItem.MIN_ASPECT_RATIO, MediaItem.MAX_ASPECT_RATIO)
 }
 
 /** one host's link bundle */

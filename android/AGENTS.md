@@ -1702,3 +1702,58 @@ is not skipped).
 no-cookie/no-token/gone messages, failure picking). CI is the
 verifier; live proof is the Dec 15 tile either showing its photo
 after the self-heal or naming the exact reason it cannot.
+
+## 1.0.64 — tile heal cancelled itself; tiles back to original aspect (2026-12-17)
+
+**Crash symptom:** the Dec 15 tile read "TeraBox refresh crashed:
+The coro…" with Retry printed over the reason text. The exception
+was Compose's `LeftCompositionCancellationException` ("The coroutine
+scope left the composition") — the heal was cancelling ITSELF.
+`PhotoTile`'s heal ran in `LaunchedEffect(exhausted, triedFresh)`
+and its first step was `triedFresh = true`: changing an effect key
+cancels the running effect coroutine and relaunches it (the new run
+returned immediately on the triedFresh guard). The mint's first
+suspension point threw the cancellation, plain `runCatching`
+swallowed it into a fake `Failed` outcome, and the cancelled
+coroutine kept writing tile state. Uploads were unaffected — only
+the tile effect had the self-cancelling key.
+
+**Fix:** `triedFresh` is never an effect key; Retry bumps a
+`healAttempt` counter key instead. Every suspending call in the
+tile (and the gallery-open refresh, bulk trash) goes through
+`runCatchingCancellable` (`core/coroutines/CancellableResult.kt`),
+which rethrows `CancellationException` — cancellation is control
+flow, never a failure outcome. `TeraBoxClient`'s catch blocks
+rethrow it too. A mint that genuinely throws now names the
+exception class (`teraBoxMintCrashFailure`) and logs the throwable.
+
+**Overlap:** Retry/Log in floated over the tile corner while the
+fallback centred its reason text, so a long reason ran underneath
+the button. Actions now render in flow at the bottom of the
+fallback column (`TileFallback`/`VideoPlaceholder` take an
+`actions` slot), the photo scrim and duration badge no longer draw
+over a fallback, and the fallback adapts to tile height: short
+tiles drop icon+title and give the height to reason+actions, tall
+tiles give the reason up to six lines so the errno is not the part
+that gets cut.
+
+**Original aspect:** the 1.0.62 uniform square grid is gone. The
+shared grid is justified rows again (`buildGrid` in
+`ui/grid/JustifiedLayout.kt`, gallery AND vault): rows share one
+height, tile widths follow each item's stored width/height
+(`tileAspectRatio`, shared by `MediaItem` and `VaultItem`; missing
+dimensions get a square, ratios clamp only at 0.4–3.0 extremes),
+date headers keep their counts, and pinch changes the row density
+(target ratio ~2–5 photos per row) instead of a column count. A
+last row of many narrow tiles solves down so tiles+gaps never
+overflow the screen. `buildUniformGrid` was deleted, not kept as a
+second path.
+
+**Tests:** `CancellableResultTest` (3 — cancellation propagates,
+ordinary failure captured, success passes), `TeraBoxMintOutcomeTest`
++1 (crash names the class), `JustifiedLayoutTest` reworked
+(original aspect under counted headers, missing-dimension square,
+pinch density packing, narrow last row fits). CI is the verifier;
+live proof is the Dec 15 tile showing its photo (or an exact,
+readable reason with Retry clear of the text) and portrait/landscape
+tiles at their own shapes.
