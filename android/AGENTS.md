@@ -1587,3 +1587,50 @@ menu — seven 48dp actions left the title ~36dp.
 TeraBox-only still vs video, Telegram post page excluded, link chain
 fall-through, dedupe/non-http dropped). CI is the verifier; live proof
 is the Dec 15 tile showing its photo, or naming why it cannot.
+
+## 1.0.62 — gallery redesign: brand purple, bottom navigation, uniform grid (2026-12-17)
+
+**Problem, in his words:** "UI টা currently shit" — mockup approved
+same day ("এইভাবেই বানাও"), built exactly as mocked. The brown
+Material dynamic colours are gone: `ui/theme/Theme.kt` is a FIXED
+deep-purple dark scheme around the launcher bolt's #370278
+(`BrandColors`), so every screen looks like ImgVault on every phone.
+No dynamic-colour toggle — it needs a stored preference + Settings
+row + theme plumbing, not a cheap add; revisit only if he asks.
+
+**Navigation mapping (old seven-icon top bar → new homes, nothing
+lost):** sort → header icon (same 7-mode menu); vault / upload queue
+/ settings → floating pill bottom navigation in `MainActivity`
+(Gallery / Vault / Queue / Settings, pink dot on Queue while
+anything waits, tab switches use popUpTo-start + save/restoreState
+so screens are not stacked twice); collections / trash / app update
+→ header overflow menu (the search pill's tune icon opens the same
+menu). The bar shows only on the four tab routes (+ collection
+gallery); detail/trash/collections/login/update screens keep their
+back arrows and no bar. Share intents still land on the Queue tab
+with the destination modal auto-opened; the launch update check
+still opens the Update screen. Tab screens carry ~104dp bottom
+padding so content clears the floating bar.
+
+**Gallery:** bolt tile + "ImgVault" + "<total> items · backed up"
+(total from the Room cache, `GalleryViewModel.totalCount`), search
+pill ("Search photos, hosts, tags…"), kind chips with counts
+(selected = light pill), sort row ("Newest added · all hosts" +
+Select). Select mode is NEW (there was no gallery multi-select):
+Select or long-press enters it, tiles get a check ring, the floating
+selection bar offers bulk move-to-trash with a confirm dialog and a
+loud failure count. The grid is the approved UNIFORM three-column
+square grid — `buildUniformGrid` in `ui/grid/JustifiedLayout.kt`,
+date headers carry counts ("Today · Thu, Dec 17 · 6 items"), tiles
+rounded 14dp, video badge is one dark pill bottom-left, link/audio
+kind badge top-right. The vault draws the same grid (one grid rule
+kept); pinch still changes density, now 2–5 columns. The old
+justified geometry (`buildGrid`) stays for its tests but no screen
+draws it. The 1.0.61 tile candidate-walking/heal/retry behaviour is
+untouched — the redesign only re-skins around it.
+
+**Tests:** `JustifiedLayoutTest` +3 (uniform 3-column geometry +
+counted headers, short last row keeps column width + singular
+"1 item", yesterday header text). CI is the verifier; live proof is
+the gallery matching the mockup on his phone, bottom nav switching
+tabs, and a share still opening the queue modal.
