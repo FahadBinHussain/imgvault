@@ -253,7 +253,9 @@ fun withHostUnsupportedDismissed(
     if (dismissed) {
         flag["dismissedAt"] = JsonPrimitive(nowIso)
     } else {
-        flag["dismissedAt"] = kotlinx.serialization.json.JsonNull
+        // clear only the dismissal stamp; the flag itself (reason
+        // and all) stays, so the mirror cannot resurrect a dismissal
+        flag.remove("dismissedAt")
     }
     map[destination.hostKey] = JsonObject(flag)
     val merged = extra.toMutableMap()
@@ -641,6 +643,12 @@ internal fun collectHostRefs(
     if (pendingName.isNotEmpty()) refs.names += pendingName
 
     val path = if (destination == UploadDestination.TERABOX) item.teraboxPath else ""
+    if (path.isNotEmpty()) {
+        // the stored path's basename is a name-only claim: without it
+        // a path-referenced file reads as an orphan
+        val base = path.substringAfterLast('/')
+        if (base.isNotEmpty()) refs.names += base
+    }
     return refs.copy(path = path)
 }
 
@@ -892,7 +900,8 @@ internal fun orphanEntries(
         val mates = textures.filter { texture ->
             if (texture.key in usedTextures) return@filter false
             val texStem = stemOf(texture.name)
-            val mate = texStem == stem || texStem == core ||
+            val texBase = texStem.removeSuffix("_texture").removeSuffix("-texture")
+            val mate = texStem == stem || texStem == core || texBase == stem ||
                 stem.endsWith("_$texStem") || stem.endsWith("-$texStem") ||
                 texStem.endsWith("_$core")
             if (mate) usedTextures += texture.key

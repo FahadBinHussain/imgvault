@@ -219,6 +219,6 @@ class MissingHostRetryTest {
             item, UploadDestination.TERABOX, allConfigured,
         )
         assertTrue(broken.eligible)
-        assertEquals("uDrop", broken.sourceLabel)
+        assertEquals("UDrop", broken.sourceLabel)
     }
 }

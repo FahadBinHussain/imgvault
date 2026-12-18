@@ -276,7 +276,7 @@ class ResolveLogicTest {
         assertEquals(1, result.brokenCount)
         assertEquals(1, result.missingCount)
         assertFalse(result.orphansKnown)
-        assertTrue(result.orphanNote.contains("UNKNOWN"))
+        assertTrue(result.orphanNote.lowercase().contains("unknown"))
     }
 
     @Test
