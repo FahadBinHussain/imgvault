@@ -2564,3 +2564,15 @@ Upload tap starts the full extracted set (`extractedBatchRows`).
 Extracted image kind-default destination is TeraBox like video
 (was ImgBB); audio keeps uDrop. Pick-before-download unchanged —
 "auto" means after the one tap everything uploads.
+
+## 1.0.79 — backup export hardening (2026-12-18)
+
+Audit follow-up on 1.0.78, same day: the backup query now
+excludes system rows in SQL (`left(id, 11) <> '__imgvault_'` and
+`systemType <> 'secretVaultConfig'` — note the older
+`left(id, 9)` filters elsewhere never match the 11-char prefix),
+the pure export builder drops system rows again, and the
+recursive scrub also removes `wrappedMasterKey`, `salt`,
+`kdfSalt`, `kdfIterations`, `vaultVersion`. The vault-config row
+(wrapped key + salts + pass hash = offline passcode brute-force
+material) can no longer ride in a backup file. Suite 763 @Test.

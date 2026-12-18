@@ -54,6 +54,11 @@ private val BACKUP_SECRET_KEYS = setOf(
     "password",
     "passhash",
     "wrappedkey",
+    "wrappedmasterkey",
+    "salt",
+    "kdfsalt",
+    "kdfiterations",
+    "vaultversion",
     "apikey",
     "cookie",
     "jstoken",
@@ -110,6 +115,14 @@ fun backupCellValue(key: String, value: JsonElement): JsonElement {
         key in BACKUP_DOUBLE_KEYS -> text.toDoubleOrNull()?.let { JsonPrimitive(it) } ?: primitive
         else -> primitive
     }
+}
+
+/** system rows (vault config) never export, whatever they carry */
+fun isBackupSystemRow(row: JsonObject): Boolean {
+    val id = (row["id"] as? JsonPrimitive)?.content.orEmpty()
+    if (id.startsWith("__imgvault_")) return true
+    val extraText = (row["extra_metadata"] as? JsonPrimitive)?.content.orEmpty()
+    return extraText.contains("secretVaultConfig")
 }
 
 fun sanitizeBackupRow(row: JsonObject): JsonObject =
@@ -184,7 +197,10 @@ fun buildBackupExport(
         "collections",
         JsonArray(
             listOf(
-                backupCollection("media_items", mediaItems),
+                backupCollection(
+                    "media_items",
+                    mediaItems.filterNot(::isBackupSystemRow),
+                ),
                 backupCollection("collections", collections),
                 backupCollection("share_links", shareLinks),
             ),
@@ -209,7 +225,10 @@ class BackupExportRepository(
         val startedAt = Instant.now().toString()
         val mediaItems = queryTable(
             "media_items",
-            "select * from public.media_items order by internal_added_timestamp desc",
+            "select * from public.media_items " +
+                "where left(id, 11) <> '__imgvault_' " +
+                "and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig' " +
+                "order by internal_added_timestamp desc",
         )
         val collections = queryTable(
             "collections",
@@ -232,7 +251,7 @@ class BackupExportRepository(
             .toByteArray(Charsets.UTF_8)
         output.use { it.write(bytes) }
         BackupExportResult(
-            mediaItems = mediaItems.size,
+            mediaItems = mediaItems.count { !isBackupSystemRow(it) },
             collections = collections.size,
             shareLinks = shareLinks.size,
             bytes = bytes.size.toLong(),

@@ -82,4 +82,24 @@ class BackupExportTest {
     fun `backup filename is timestamped json`() {
         assertTrue(backupFileName(0).matches(Regex("^imgvault-backup-\\d{8}-\\d{6}\\.json$")))
     }
+
+    @Test
+    fun `vault config system row never exports`() {
+        val payload = buildBackupExport(
+            mediaItems = listOf(
+                row(
+                    """{"id":"__imgvault_secret_vault_config","extra_metadata":"{\"systemType\":\"secretVaultConfig\",\"salt\":\"salt-secret\",\"wrappedMasterKey\":\"wrapped-secret\"}"}""",
+                ),
+                row("""{"id":"a","page_title":"Photo"}"""),
+            ),
+            collections = emptyList(),
+            shareLinks = emptyList(),
+            startedAt = "2026-12-18T00:00:00Z",
+            exportedAt = "2026-12-18T00:00:01Z",
+        ).toString()
+        assertTrue(payload.contains("Photo"))
+        assertFalse(payload.contains("salt-secret"))
+        assertFalse(payload.contains("wrapped-secret"))
+        assertFalse(payload.contains("secretVaultConfig"))
+    }
 }
