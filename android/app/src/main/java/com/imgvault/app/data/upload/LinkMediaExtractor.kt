@@ -1352,8 +1352,12 @@ fun urlExpectsVideo(url: String): Boolean {
 }
 
 /** A direct media URL that is really a video stream, not a poster image. */
-fun isDirectVideoUrl(url: String): Boolean =
-    Regex("""\.(mp4|m3u8|mov|webm|mkv)(\?|#|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url)
+fun isDirectVideoUrl(url: String): Boolean {
+    // extension must be in the path — a poster.jpg?x=.mp4 query
+    // trick must not read as a video
+    val path = url.substringBefore('?').substringBefore('#').lowercase()
+    return listOf(".mp4", ".m3u8", ".mov", ".webm", ".mkv").any { path.endsWith(it) }
+}
 
 /**
  * The loud failure for a video link whose video could not be
