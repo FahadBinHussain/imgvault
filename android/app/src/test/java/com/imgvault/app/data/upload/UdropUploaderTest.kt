@@ -180,4 +180,32 @@ class UdropUploaderTest {
         }
         assertTrue(captured.isEmpty())
     }
+
+    @Test
+    fun `delete authorizes then posts the file id`() = runTest {
+        val captured = mutableListOf<Request>()
+        val client = fakeHttpClient(captured) { request ->
+            when {
+                request.url.encodedPath.endsWith("/authorize") ->
+                    200 to """{"_status":"success","data":{"access_token":"tok","account_id":"42"}}"""
+                else -> 200 to """{"_status":"success"}"""
+            }
+        }
+        UDropUploader(client, "key-one", "key-two").deleteFile("777")
+        assertEquals(2, captured.size)
+        assertTrue(captured[1].url.encodedPath.endsWith("/file/delete"))
+        val body = captured[1].bodyText()
+        assertTrue(body.contains("file_id=777"))
+        assertTrue(body.contains("account_id=42"))
+    }
+
+    @Test
+    fun `delete rejection throws with the server message`() {
+        try {
+            parseUdropDeleteResponse("""{"_status":"error","response":"file not found"}""")
+            fail("expected ImgVaultException")
+        } catch (e: ImgVaultException) {
+            assertEquals("uDrop delete failed: file not found", e.message)
+        }
+    }
 }

@@ -32,9 +32,15 @@ sealed interface TeraBoxDeleteOutcome {
  *   `vaultedAt` stamp) — the same four signals as `restoreFromTrashNeon`
  * - ImgBB delete must confirm or the row stays (fail-closed); Pixvid is
  *   best-effort and never blocks the row delete
- * - Filemoon / uDrop have no delete call in the trash flow on either side,
- *   so the user deletes those copies by hand — the plan says so LOUDLY
- *   instead of pretending they are gone
+ * - Filemoon / uDrop delete by API, the shared plan's rules
+ *   (`packages/shared/galleryHostDeletes.js`, parity #10/#11): a copy
+ *   WITH an id (Filemoon filecode = stored fileId, else parsed from
+ *   the /d/ or /e/ URL; uDrop fileId = stored fileId only — its URLs
+ *   carry no id) deletes fail-closed, missing credentials included;
+ *   a copy with NO identifiable id warns LOUDLY and the row delete
+ *   proceeds — the copy cannot be located, and trapping the row
+ *   forever helps nobody (a gallery copy is a mirror; the vault-blob
+ *   rule below throws instead, the blob is the only encrypted copy)
  * - TeraBox is the one place Android goes further than the extension: the
  *   extension's trash flow never calls `deleteTeraBoxFiles`, so a
  *   permanently-deleted gallery item silently orphans its TeraBox copy.
@@ -71,7 +77,11 @@ object TrashLogic {
         val imgbbDeleteUrl: String?,
         /** Pixvid delete URL — best-effort, never blocks */
         val pixvidDeleteUrl: String?,
-        /** copies the user must delete by hand (Filemoon / uDrop) */
+        /** Filemoon filecode to delete by API — null = no copy, or no id (warned) */
+        val filemoonFilecode: String? = null,
+        /** uDrop file id to delete by API — null = no copy, or no id (warned) */
+        val udropFileId: String? = null,
+        /** copies no delete call can reach — named, never silent */
         val manualWarnings: List<String>,
         /** the vault blob's host (`terabox` / `telegram` / `udrop`) */
         val vaultBlobHost: String?,
@@ -88,15 +98,55 @@ object TrashLogic {
         val vaultBlobCopies: List<VaultBlobCopy> = emptyList(),
     )
 
+    /**
+     * Filemoon filecode from a /d/<code> or /e/<code> URL — twin of
+     * `filemoonFilecodeFromUrls` in the shared plan. Empty when the
+     * URLs carry no code.
+     */
+    fun filemoonFilecodeFromUrls(watchUrl: String, directUrl: String): String {
+        for (url in listOf(watchUrl, directUrl)) {
+            if (url.isEmpty()) continue
+            val match = Regex("""filemoon\.sx/(?:d|e)/([a-zA-Z0-9]+)""", RegexOption.IGNORE_CASE)
+                .find(url)
+            if (match != null) return match.groupValues[1]
+        }
+        return ""
+    }
+
     fun hostPlan(item: MediaItem): HostPlan {
         val warnings = mutableListOf<String>()
-        if (item.filemoonWatchUrl.isNotEmpty() || item.filemoonDirectUrl.isNotEmpty()) {
-            warnings += "Filemoon copy — delete it by hand from the Filemoon dashboard; " +
-                "the trash flow has no Filemoon delete call."
+        // Filemoon: stored fileId first, else the /d/ or /e/ URL code.
+        val filemoon = item.videoHosts["filemoon"]
+        val hasFilemoonCopy = item.filemoonWatchUrl.isNotEmpty() ||
+            item.filemoonDirectUrl.isNotEmpty() ||
+            !filemoon?.fileId.isNullOrEmpty()
+        val filemoonFilecode = if (!hasFilemoonCopy) {
+            null
+        } else {
+            filemoon?.fileId.orEmpty().trim().ifEmpty {
+                filemoonFilecodeFromUrls(
+                    filemoon?.url.orEmpty().ifEmpty { item.filemoonWatchUrl },
+                    filemoon?.directUrl.orEmpty().ifEmpty { item.filemoonDirectUrl },
+                )
+            }.ifEmpty { null }
         }
-        if (item.udropWatchUrl.isNotEmpty() || item.udropDirectUrl.isNotEmpty()) {
-            warnings += "uDrop copy — delete it by hand from the uDrop dashboard; " +
-                "the trash flow has no uDrop delete call."
+        if (hasFilemoonCopy && filemoonFilecode == null) {
+            warnings += "Filemoon copy (${item.fileName.ifEmpty { "unnamed" }}) has no " +
+                "filecode stored — delete it manually from the Filemoon dashboard."
+        }
+        // uDrop: the stored fileId only — the watch/direct URL has no id.
+        val udrop = item.videoHosts["udrop"]
+        val hasUdropCopy = item.udropWatchUrl.isNotEmpty() ||
+            item.udropDirectUrl.isNotEmpty() ||
+            !udrop?.fileId.isNullOrEmpty()
+        val udropFileId = if (!hasUdropCopy) {
+            null
+        } else {
+            udrop?.fileId.orEmpty().trim().ifEmpty { null }
+        }
+        if (hasUdropCopy && udropFileId == null) {
+            warnings += "uDrop copy (${item.fileName.ifEmpty { "unnamed" }}) has no " +
+                "file id stored — delete it manually from the uDrop dashboard."
         }
         val teraboxPath = item.teraboxPath.takeIf { it.isNotEmpty() }
         val teraboxFsId = item.teraboxFsId.takeIf { it.isNotEmpty() }
@@ -122,6 +172,8 @@ object TrashLogic {
             telegramMessageIds = item.telegramMessageIds,
             imgbbDeleteUrl = item.imgbbDeleteUrl.takeIf { it.isNotEmpty() },
             pixvidDeleteUrl = item.pixvidDeleteUrl.takeIf { it.isNotEmpty() },
+            filemoonFilecode = filemoonFilecode,
+            udropFileId = udropFileId,
             manualWarnings = warnings,
             vaultBlobHost = blobHost,
             vaultBlobFsId = item.encryptedBlobFileId.takeIf { it.isNotEmpty() },

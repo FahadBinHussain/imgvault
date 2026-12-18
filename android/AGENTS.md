@@ -1914,3 +1914,72 @@ video/audio/3D greying, capability lines), `CollectionsLogicTest`
 +1 (cover grouping). CI is the verifier; live proof is each page
 matching its mockup on his phone, a video share greying ImgBB in
 the sheet, and the vault count reading real.
+
+## 1.0.68 — parity batch 1: host deletes, detail heal, pull-refresh, density, clear key/cache (2026-12-18)
+
+**What:** the seven quick wins from `~/workspace/imgvault-parity-gaps.md`
+(#10, #11, #34, #35, #20, #21, #43), so Android matches
+extension/web on these.
+
+**#10/#11 Filemoon + uDrop delete.** The shared plan's rules
+(`packages/shared/galleryHostDeletes.js`) now run on Android:
+`TrashLogic.hostPlan` carries `filemoonFilecode` (stored fileId
+first, else parsed from the /d/ or /e/ URL) and `udropFileId`
+(stored fileId only — uDrop URLs carry no id). A copy WITH an id
+deletes fail-closed (missing key throws, row stays; API failure
+throws with the server's message); a copy with NO id warns loudly
+and the row delete proceeds — the manual-dashboard warning only
+survives for unidentifiable copies. Calls: Filemoon
+`GET api.byse.sx/file/delete?key&file_code` (status 200), uDrop
+authorize → `POST /api/v2/file/delete`. uDrop VAULT blobs delete
+through the same call by `encryptedBlobFileId` (missing id/keys
+throw — vault rule); the old "Android stores no uDrop keys"
+message was stale and is gone. Enabler: `HostLink.fileId` — the
+mapper used to drop the stored fileId/fs_id, so no copy was even
+addressable. No per-host delete row exists in detail, so nothing
+was wired there.
+
+**#34 Detail heal chain.** The tile's candidate chain + heal moved
+into `ui/gallery/HealedImage.kt` (`rememberHealedImage` /
+`HealedImageState`) — ONE machinery, tile and detail both draw it.
+Detail image: full-size display URL first, then host
+thumb/full/poster/source, then the TeraBox mint; link pane: stored
+preview chain → host/source → plain→rendered re-scrape. Exhaustion
+names the reason with Retry (login-needed names Settings →
+TeraBox). The tile keeps only its disk-thumb + video-frame paths.
+
+**#35 Open + copy.** Host-copy rows and Source rows: open (failure
+named, was silent) + copy-to-clipboard with named feedback
+(`copyToClipboard` in `ExternalLinks.kt`); link pane gets Copy
+link beside Open link.
+
+**#20 Pull-to-refresh.** Gallery: `PullToRefreshBox` → real delta
+sync; manual failure shows a dismissible banner with Retry over
+the cached grid (background failures stay log-only). Vault:
+re-reads rows staying unlocked; failure named, items stay, never
+re-locks.
+
+**#21 Density persistence.** `AppSettings.gridDensity` (DataStore),
+one value for gallery + vault (same grid). `JustifiedGrid` is
+density-controlled now; callers persist when photos-per-row
+changes. Read path normalizes (null/NaN → 1f, clamp 0.55–1.8);
+`AppSettings.gridColumnsFor` is the mapping, pinned by
+`GridDensityTest`.
+
+**#43 Clear key / clear cache.** Every secret editor: "Clear
+stored value" → confirm dialog → deleted, draft dropped, result
+named (`SecretField` enum + `clearSecret`); empty-field-keeps-old
+stays and the field says so. Clearing the TeraBox session clears
+cookie + jsToken + bdstoken + dp-logid together. New Settings →
+Storage: measured cache size (Coil image cache + video thumbs,
+`data/cache/AppCache.kt`), Clear frees and names real freed
+bytes; upload queue / gallery cache / settings / secrets are data,
+untouched. Also fixed: Settings home Pixvid subtitle still said
+"Video host" (1.0.67 fixed only the editor) — "Image host" now.
+
+**Tests:** TrashLogicTest reworked +5 (plan legs, filecode parse),
+Filemoon/Udrop delete request+parser tests +5, GridDensityTest +4.
+CI is the verifier; live proof is a Filemoon/uDrop permanent
+delete cleaning the host copy, a dead detail image healing or
+naming its reason, pull-refresh on both grids, density surviving
+restart, and a cleared key reading "Not set yet".

@@ -1,5 +1,7 @@
 package com.imgvault.app.ui.gallery
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -31,6 +33,26 @@ fun openExternalUrl(context: Context, url: String): Boolean {
         true
     } catch (error: Exception) {
         Log.w("ImgVault", "no app can open $target: ${error.message}")
+        false
+    }
+}
+
+/**
+ * Copy a URL to the clipboard (parity #35) — detail host/source rows
+ * offer open AND copy, like the extension. Returns false when the
+ * clipboard refuses (no service, blank text) so the caller can say
+ * so out loud instead of looking like it worked.
+ */
+fun copyToClipboard(context: Context, label: String, text: String): Boolean {
+    val value = text.trim()
+    if (value.isEmpty()) return false
+    return try {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return false
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
+        true
+    } catch (error: Exception) {
+        Log.w("ImgVault", "clipboard copy failed: ${error.message}")
         false
     }
 }

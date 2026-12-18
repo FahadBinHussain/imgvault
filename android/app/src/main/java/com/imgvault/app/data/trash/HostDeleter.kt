@@ -4,7 +4,9 @@ import android.util.Log
 import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.upload.FilemoonUploader
 import com.imgvault.app.data.upload.TelegramUploader
+import com.imgvault.app.data.upload.UDropUploader
 import com.imgvault.app.data.upload.VaultBlobCopy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,14 +25,16 @@ class HostDeleteException(message: String) : Exception(message)
  *
  * Order mirrors the extension's `permanentlyDeleteItem` (`background.js`):
  * vault blobs first, then the Telegram posts, then ImgBB (fail-closed),
- * then Pixvid (best-effort), then the TeraBox gallery copy — which the
- * extension's trash flow skips entirely (audit P0 #3) and Android does
- * not. A failure THROWS, so the row (and its host ids) survive in trash
- * and the user can retry after fixing the host or credentials — a blob is
- * never orphaned silently. The only things that do NOT throw are the
- * copies no delete call can reach (Filemoon / uDrop gallery copies, a
- * TeraBox copy with no stored path or file id): those come back as
- * warnings the trash screen shows, and the row delete still goes ahead —
+ * then Pixvid (best-effort), then the Filemoon / uDrop gallery copies
+ * by API (parity #10/#11 — the shared plan in
+ * `packages/shared/galleryHostDeletes.js`), then the TeraBox gallery
+ * copy — which the extension's trash flow skips entirely (audit P0 #3)
+ * and Android does not. A failure THROWS, so the row (and its host ids)
+ * survive in trash and the user can retry after fixing the host or
+ * credentials — a blob is never orphaned silently. The only things that
+ * do NOT throw are the copies no delete call can reach (a Filemoon /
+ * uDrop / TeraBox copy with no stored id): those come back as warnings
+ * the trash screen shows, and the row delete still goes ahead —
  * trapping a row forever on an unlocatable file would be worse than a
  * named warning.
  *
@@ -50,7 +54,7 @@ class HostDeleter(
 
     /**
      * Delete every host copy of [item]. Returns the manual warnings
-     * (Filemoon / uDrop / unlocatable TeraBox) for the UI to show.
+     * (copies with no stored id) for the UI to show.
      * Throws [HostDeleteException] on any fail-closed host failure — the
      * caller must keep the row in trash then.
      */
@@ -65,8 +69,89 @@ class HostDeleter(
         }
         plan.imgbbDeleteUrl?.let { deleteFromImgbb(it) }
         plan.pixvidDeleteUrl?.let { deleteFromPixvid(it) }
+        plan.filemoonFilecode?.let { deleteFilemoonCopy(it) }
+        plan.udropFileId?.let { deleteUdropCopy(it) }
         deleteTeraBoxCopy(item, plan)
         return warnings
+    }
+
+    /**
+     * Filemoon gallery copy by filecode (parity #10). Fail-closed like
+     * the web/extension executor: a copy WITH an id but no API key
+     * throws (the key is fixable in Settings, the filecode dies with
+     * the row), and an API failure throws with the server's message.
+     */
+    private suspend fun deleteFilemoonCopy(filecode: String) {
+        val apiKey = settings.filemoonApiKey?.trim().orEmpty()
+        if (apiKey.isEmpty()) {
+            throw HostDeleteException(
+                "Filemoon API key not configured (Settings → Filemoon) — " +
+                    "item kept in trash so the filecode is not lost.",
+            )
+        }
+        try {
+            FilemoonUploader(http, apiKey).deleteFile(filecode)
+        } catch (error: Exception) {
+            throw HostDeleteException(
+                "Gallery host delete failed on filemoon: ${error.message ?: error::class.java.simpleName}. " +
+                    "Item kept in trash — fix the host issue and retry.",
+            )
+        }
+        Log.i(tag, "filemoon file $filecode deleted")
+    }
+
+    /** uDrop gallery copy by file id (parity #11) — same fail-closed rule. */
+    private suspend fun deleteUdropCopy(fileId: String) {
+        val key1 = settings.udropKey1?.trim().orEmpty()
+        val key2 = settings.udropKey2?.trim().orEmpty()
+        if (key1.isEmpty() || key2.isEmpty()) {
+            throw HostDeleteException(
+                "uDrop API keys not configured (Settings → uDrop) — " +
+                    "item kept in trash so the file id is not lost.",
+            )
+        }
+        try {
+            UDropUploader(http, key1, key2).deleteFile(fileId)
+        } catch (error: Exception) {
+            throw HostDeleteException(
+                "Gallery host delete failed on udrop: ${error.message ?: error::class.java.simpleName}. " +
+                    "Item kept in trash — fix the host issue and retry.",
+            )
+        }
+        Log.i(tag, "udrop file $fileId deleted")
+    }
+
+    /**
+     * uDrop vault blob by file id (parity #11). The vault rule differs
+     * from the gallery rule: a missing id THROWS (the blob is the only
+     * copy of encrypted data), and so do missing keys — the old
+     * "Android stores no uDrop keys" message was stale; the keys live
+     * in Settings like every other host's.
+     */
+    private suspend fun deleteUdropVaultBlob(fileId: String) {
+        if (fileId.isEmpty()) {
+            throw HostDeleteException(
+                "Vault blob on uDrop has no encryptedBlobFileId — the blob cannot be " +
+                    "located. Item kept in trash.",
+            )
+        }
+        val key1 = settings.udropKey1?.trim().orEmpty()
+        val key2 = settings.udropKey2?.trim().orEmpty()
+        if (key1.isEmpty() || key2.isEmpty()) {
+            throw HostDeleteException(
+                "Vault blob lives on uDrop and the uDrop API keys are not configured " +
+                    "(Settings → uDrop). Item kept in trash — add the keys and retry.",
+            )
+        }
+        try {
+            UDropUploader(http, key1, key2).deleteFile(fileId)
+        } catch (error: Exception) {
+            throw HostDeleteException(
+                "Vault blob delete failed on udrop: ${error.message ?: error::class.java.simpleName}. " +
+                    "Item kept in trash — fix the host issue and retry.",
+            )
+        }
+        Log.i(tag, "udrop vault blob $fileId deleted")
     }
 
     private suspend fun deleteVaultBlobs(item: MediaItem, plan: TrashLogic.HostPlan) {
@@ -102,15 +187,7 @@ class HostDeleter(
                     )
                 deleteTelegramPost(messageId)
             }
-            "udrop" -> {
-                // The extension throws here too when the keys are missing;
-                // Android stores no uDrop keys at all, so a uDrop blob can
-                // only be deleted from the extension or the dashboard.
-                throw HostDeleteException(
-                    "Vault blob lives on uDrop, and the Android app stores no uDrop API keys — " +
-                        "delete the blob from the extension or the uDrop dashboard, then retry. Item kept in trash.",
-                )
-            }
+            "udrop" -> deleteUdropVaultBlob(item.encryptedBlobFileId.trim())
             null -> {
                 // wasVaultItem() is true but no host is named and no blob
                 // URL is stored (a flag-only vault move): nothing to clean.
@@ -149,10 +226,7 @@ class HostDeleter(
                 }
                 deleteTelegramPost(messageId)
             }
-            "udrop" -> throw HostDeleteException(
-                "Vault blob lives on uDrop, and the Android app stores no uDrop API keys — " +
-                    "delete the blob from the extension or the uDrop dashboard, then retry. Item kept in trash.",
-            )
+            "udrop" -> deleteUdropVaultBlob(copy.encryptedBlobFileId.trim())
             else -> throw HostDeleteException(
                 "Vault blob host '${copy.host}' is not one the app can delete from. Item kept in trash.",
             )

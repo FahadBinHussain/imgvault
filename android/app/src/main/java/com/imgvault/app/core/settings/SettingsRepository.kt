@@ -22,6 +22,12 @@ data class AppSettings(
     val default3DSource: String = DEFAULT_3D_SOURCE,
     val sortOrder: String = SORT_NEWEST,
     val updateCheckEnabled: Boolean = true,
+    /**
+     * Pinch density of the justified grid (parity #21) — ONE value:
+     * gallery and vault draw the same grid, so they share the density
+     * the same way they share the geometry. 1f ≈ three photos per row.
+     */
+    val gridDensity: Float = GRID_DENSITY_DEFAULT,
 ) {
     companion object {
         const val DEFAULT_GALLERY_SOURCE = "imgbb"
@@ -78,6 +84,34 @@ data class AppSettings(
             in SORT_ORDERS -> value
             else -> SORT_NEWEST
         }
+
+        /** pinch density bounds — about five photos per row out, two in */
+        const val GRID_DENSITY_MIN = 0.55f
+        const val GRID_DENSITY_MAX = 1.8f
+        const val GRID_DENSITY_DEFAULT = 1f
+
+        /** the grid's base photos-per-row at density 1 */
+        const val GRID_BASE_COLUMNS = 3
+
+        /**
+         * A stored density, read back as a valid one: unparsable,
+         * NaN/infinite or never-written reads as the default; a real
+         * value clamps into the pinch bounds. Only the read path
+         * normalizes — the write path stores what the pinch produced,
+         * already clamped by the grid.
+         */
+        fun normalizeGridDensity(value: Float?): Float =
+            if (value == null || value.isNaN() || value.isInfinite()) {
+                GRID_DENSITY_DEFAULT
+            } else {
+                value.coerceIn(GRID_DENSITY_MIN, GRID_DENSITY_MAX)
+            }
+
+        /** photos per row a density asks for — the grid's own mapping */
+        fun gridColumnsFor(density: Float): Int =
+            (GRID_BASE_COLUMNS / normalizeGridDensity(density))
+                .let { kotlin.math.round(it).toInt() }
+                .coerceIn(2, 5)
     }
 }
 
@@ -99,6 +133,9 @@ class SettingsRepository(
             default3DSource = prefs[KEY_3D_SOURCE] ?: AppSettings.DEFAULT_3D_SOURCE,
             sortOrder = AppSettings.normalizeSortOrder(prefs[KEY_SORT_ORDER] ?: AppSettings.SORT_NEWEST),
             updateCheckEnabled = (prefs[KEY_UPDATE_CHECK] ?: "true").toBoolean(),
+            gridDensity = AppSettings.normalizeGridDensity(
+                prefs[KEY_GRID_DENSITY]?.toFloatOrNull(),
+            ),
         )
     }
 
@@ -120,6 +157,13 @@ class SettingsRepository(
 
     suspend fun setUpdateCheckEnabled(value: Boolean) {
         context.settingsDataStore.edit { it[KEY_UPDATE_CHECK] = value.toString() }
+    }
+
+    /** remember the pinch density, so the next launch opens at the same size */
+    suspend fun setGridDensity(value: Float) {
+        context.settingsDataStore.edit {
+            it[KEY_GRID_DENSITY] = AppSettings.normalizeGridDensity(value).toString()
+        }
     }
 
     /** the current settings, read once (a suspend read of the DataStore) */
@@ -297,6 +341,7 @@ class SettingsRepository(
         val KEY_3D_SOURCE = stringPreferencesKey("default3DSource")
         val KEY_SORT_ORDER = stringPreferencesKey("sortOrder")
         val KEY_UPDATE_CHECK = stringPreferencesKey("updateCheckEnabled")
+        val KEY_GRID_DENSITY = stringPreferencesKey("gridDensity")
         val KEY_SYNC_BASELINE = stringPreferencesKey("settingsSyncBaseline")
         val KEY_SYNC_LAST_AT = stringPreferencesKey("settingsSyncLastAtMs")
     }

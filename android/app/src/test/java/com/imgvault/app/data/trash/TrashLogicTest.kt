@@ -54,16 +54,69 @@ class TrashLogicTest {
     }
 
     @Test
-    fun `filemoon and udrop copies are manual warnings`() {
+    fun `filemoon and udrop copies with no id are manual warnings`() {
+        // parity #10/#11: a copy with NO identifiable id cannot be
+        // deleted by API — warn loudly, row delete proceeds. (The
+        // watch URLs here carry no filecode; uDrop URLs never do.)
         val item = MediaItem(
             id = "x",
             filemoonWatchUrl = "https://filemoon.example/watch",
             udropWatchUrl = "https://udrop.example/watch",
         )
         val plan = TrashLogic.hostPlan(item)
+        assertNull(plan.filemoonFilecode)
+        assertNull(plan.udropFileId)
         assertEquals(2, plan.manualWarnings.size)
         assertTrue(plan.manualWarnings[0].startsWith("Filemoon copy"))
         assertTrue(plan.manualWarnings[1].startsWith("uDrop copy"))
+    }
+
+    @Test
+    fun `filemoon filecode comes from the stored fileId first`() {
+        val item = itemWithExtra(
+            """{"videoHosts":{"filemoon":{"watchUrl":"https://filemoon.sx/d/abc123","fileId":"stored42"}}}""",
+        )
+        val plan = TrashLogic.hostPlan(item)
+        assertEquals("stored42", plan.filemoonFilecode)
+        assertTrue(plan.manualWarnings.isEmpty())
+    }
+
+    @Test
+    fun `filemoon filecode parses from the watch url when none is stored`() {
+        val item = MediaItem(
+            id = "x",
+            filemoonWatchUrl = "https://filemoon.sx/d/AbC123x",
+        )
+        val plan = TrashLogic.hostPlan(item)
+        assertEquals("AbC123x", plan.filemoonFilecode)
+        assertTrue(plan.manualWarnings.isEmpty())
+    }
+
+    @Test
+    fun `filemoon filecode parses from the embed url too`() {
+        assertEquals(
+            "zz99",
+            TrashLogic.filemoonFilecodeFromUrls("", "https://filemoon.sx/e/zz99"),
+        )
+        assertEquals("", TrashLogic.filemoonFilecodeFromUrls("https://example.com/d/zz99", ""))
+    }
+
+    @Test
+    fun `udrop file id comes from the stored fileId only`() {
+        val item = itemWithExtra(
+            """{"videoHosts":{"udrop":{"watchUrl":"https://www.udrop.com/watch/abc","fileId":"777"}}}""",
+        )
+        val plan = TrashLogic.hostPlan(item)
+        assertEquals("777", plan.udropFileId)
+        assertTrue(plan.manualWarnings.isEmpty())
+    }
+
+    @Test
+    fun `no filemoon or udrop copy plans nothing`() {
+        val plan = TrashLogic.hostPlan(MediaItem(id = "x"))
+        assertNull(plan.filemoonFilecode)
+        assertNull(plan.udropFileId)
+        assertTrue(plan.manualWarnings.isEmpty())
     }
 
     @Test

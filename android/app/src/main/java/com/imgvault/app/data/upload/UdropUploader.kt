@@ -134,6 +134,36 @@ class UDropUploader(
         }
     }
 
+    /**
+     * Delete one file by file id — port of `udropApi.deleteUdropFile`
+     * (web twin `deleteUdropFile` in `web/src/lib/hostDeletes.js`):
+     * authorize, then POST `/api/v2/file/delete` with the token,
+     * account id and file_id; success is `_status` "success".
+     * Anything else throws with the server's message — the trash
+     * flow keeps the row then (fail-closed). Vault blobs delete
+     * through this same call.
+     */
+    suspend fun deleteFile(fileId: String): Unit = withContext(Dispatchers.IO) {
+        requireKeys()
+        val auth = authorize()
+        val body = FormBody.Builder()
+            .add("access_token", auth.accessToken)
+            .add("account_id", auth.accountId)
+            .add("file_id", fileId)
+            .build()
+        val request = Request.Builder()
+            .url("https://www.udrop.com/api/v2/file/delete")
+            .post(body)
+            .build()
+        http.newCall(request).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ImgVaultException("uDrop delete failed: HTTP ${resp.code}.")
+            }
+            parseUdropDeleteResponse(raw)
+        }
+    }
+
     private fun requireKeys() {
         if (key1.isBlank()) {
             throw ImgVaultException("No uDrop key 1 is configured — add it in Settings.")
@@ -141,6 +171,21 @@ class UDropUploader(
         if (key2.isBlank()) {
             throw ImgVaultException("No uDrop key 2 is configured — add it in Settings.")
         }
+    }
+}
+
+/** Parse a uDrop /file/delete answer. Throws loudly unless _status is success. */
+fun parseUdropDeleteResponse(raw: String) {
+    val root = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        ?: throw ImgVaultException(
+            "uDrop delete failed: the server answered with something that is not JSON.",
+        )
+    if (root["_status"]?.jsonPrimitive?.content != "success") {
+        val message = root["response"]?.jsonPrimitive?.content.orEmpty()
+            .ifBlank { root["msg"]?.jsonPrimitive?.content.orEmpty() }
+            .ifBlank { root["message"]?.jsonPrimitive?.content.orEmpty() }
+            .ifBlank { "Delete failed" }
+        throw ImgVaultException("uDrop delete failed: $message")
     }
 }
 

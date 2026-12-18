@@ -121,4 +121,39 @@ class FilemoonUploaderTest {
         }
         assertTrue(captured.isEmpty())
     }
+
+    @Test
+    fun `delete posts the filecode to the byse api`() = runTest {
+        val captured = mutableListOf<Request>()
+        val client = fakeHttpClient(captured) { _ ->
+            200 to """{"status":200,"msg":"OK"}"""
+        }
+        FilemoonUploader(client, "filemoon-key-123").deleteFile("abc123")
+        assertEquals(1, captured.size)
+        val url = captured[0].url
+        assertEquals("api.byse.sx", url.host)
+        assertEquals("/file/delete", url.encodedPath)
+        assertEquals("abc123", url.queryParameter("file_code"))
+        assertEquals("filemoon-key-123", url.queryParameter("key"))
+    }
+
+    @Test
+    fun `delete rejection throws with the server message`() {
+        try {
+            parseFilemoonDeleteResponse("""{"status":403,"msg":"file not found"}""")
+            fail("expected ImgVaultException")
+        } catch (e: ImgVaultException) {
+            assertEquals("Filemoon delete failed: file not found", e.message)
+        }
+    }
+
+    @Test
+    fun `delete non-json answer throws loudly`() {
+        try {
+            parseFilemoonDeleteResponse("<html>nope</html>")
+            fail("expected ImgVaultException")
+        } catch (e: ImgVaultException) {
+            assertTrue(e.message!!.contains("not JSON"))
+        }
+    }
 }

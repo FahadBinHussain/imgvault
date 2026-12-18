@@ -43,6 +43,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
@@ -94,9 +95,7 @@ import coil.compose.AsyncImage
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.data.collections.Collection
-import com.imgvault.app.data.link.LinkPreviewRefreshResult
 import com.imgvault.app.data.model.MediaItem
-import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.data.model.hostLabel
 import com.imgvault.app.ui.common.BrandCard
 import com.imgvault.app.ui.common.BrandPageBackground
@@ -317,7 +316,6 @@ fun DetailScreen(
                             item = item,
                             hosts = hosts,
                             onDownload = onDownload,
-                            onReload = { reloadKey++ },
                         )
                         DownloadStatusRow(state = downloadState)
                         DetailSections(
@@ -603,61 +601,112 @@ private fun ZoomableImage(
     val url = link?.url.orEmpty()
     val preferredKey = provider.trim().lowercase()
     val isFallback = link != null && link.sourceKey != preferredKey
+    // Parity #34: detail walks the SAME candidate chain + heal as
+    // the gallery tile (rememberHealedImage) — the full-size display
+    // URL rides first so zoom never starts from a thumbnail, then
+    // host thumb/full/poster/source behind it, then the TeraBox
+    // mint. A dead first URL advances the chain instead of leaving
+    // a broken pane; exhaustion names the reason with a Retry.
+    val healed = rememberHealedImage(
+        item = item,
+        provider = provider,
+        firstCandidates = listOf(url),
+    )
+    val current = healed.currentCandidate
     Column(modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (url.isEmpty()) {
-                DetailMessage(
-                    title = "This image has no image host link",
-                    body = "No image host link exists for this item — neither ImgBB nor Pixvid has it. " +
-                        "Open it from the extension.",
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                AsyncImage(
-                    model = url,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Fit,
+            when {
+                current == null -> Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(item.id) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val next = (scale * zoom).coerceIn(1f, MAX_SCALE)
-                                scale = next
-                                offset = if (next > 1f) offset + pan else Offset.Zero
-                            }
-                        }
-                        .pointerInput(item.id) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    if (scale > 1.05f) {
-                                        scale = 1f
-                                        offset = Offset.Zero
-                                    } else {
-                                        scale = DOUBLE_TAP_SCALE
-                                        offset = Offset.Zero
-                                    }
-                                },
-                            )
-                        }
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
-                        },
-                )
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = healed.failureReason(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BrandColors.OnBackground,
+                    )
+                    if (healed.refreshNeedsLogin) {
+                        Text(
+                            text = "The TeraBox session needs a fresh login — " +
+                                "Settings → TeraBox.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = BrandColors.Muted,
+                        )
+                    }
+                    if (healed.showActions) {
+                        TextButton(onClick = healed::retry) { Text("Retry") }
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
 
-                if (scale > ZOOM_BADGE_THRESHOLD) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                else -> {
+                    coil.compose.SubcomposeAsyncImage(
+                        model = current,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(12.dp),
-                    ) {
-                        TextButton(onClick = { scale = 1f; offset = Offset.Zero }) {
-                            Text("${formatScale(scale)}x")
+                            .fillMaxSize()
+                            .pointerInput(item.id) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val next = (scale * zoom).coerceIn(1f, MAX_SCALE)
+                                    scale = next
+                                    offset = if (next > 1f) offset + pan else Offset.Zero
+                                }
+                            }
+                            .pointerInput(item.id) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (scale > 1.05f) {
+                                            scale = 1f
+                                            offset = Offset.Zero
+                                        } else {
+                                            scale = DOUBLE_TAP_SCALE
+                                            offset = Offset.Zero
+                                        }
+                                    },
+                                )
+                            }
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y
+                            },
+                        loading = {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(color = BrandColors.Accent)
+                            }
+                        },
+                        error = {
+                            healed.onCandidateFailed()
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(color = BrandColors.Accent)
+                            }
+                        },
+                    )
+
+                    if (scale > ZOOM_BADGE_THRESHOLD) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(12.dp),
+                        ) {
+                            TextButton(onClick = { scale = 1f; offset = Offset.Zero }) {
+                                Text("${formatScale(scale)}x")
+                            }
                         }
                     }
                 }
@@ -1088,53 +1137,20 @@ private val MEDIA_FILE_ENDINGS = listOf(
 @Composable
 private fun LinkPane(
     item: MediaItem,
-    onReload: () -> Unit,
+    provider: String,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val targetUrl = item.linkTargetUrl
-    val previewUrl = item.linkPreviewImage()
-    var previewFailed by remember(item.id) { mutableStateOf(false) }
     var faviconFailed by remember(item.id) { mutableStateOf(false) }
-    var refreshNote by remember(item.id) { mutableStateOf<String?>(null) }
     var openError by remember(item.id) { mutableStateOf<String?>(null) }
-
-    // One self-healing refresh (7-day gate, session claim): plain
-    // fetch first, rendered page as the labelled second method
-    // (1.0.65) — a plain fetch sees a JS/login shell on sites like
-    // Facebook, so plain-only healing gated those links forever.
-    fun healPreview(failedUrl: String) {
-        scope.launch {
-            runCatching {
-                ServiceLocator.linkPreviewRefresher.refresh(
-                    item,
-                    failedUrl,
-                    renderedScrape = { pageUrl ->
-                        LinkMediaExtractor(context, ServiceLocator.http)
-                            .scrapeRenderedPreview(pageUrl)
-                    },
-                )
-            }.onSuccess { result ->
-                when (result) {
-                    is LinkPreviewRefreshResult.Updated -> onReload()
-                    is LinkPreviewRefreshResult.Gated ->
-                        refreshNote = "${result.reason} — retry paused for 7 days."
-                    is LinkPreviewRefreshResult.Failed ->
-                        refreshNote = result.reason
-                    else -> Unit
-                }
-            }.onFailure { error ->
-                refreshNote = "Preview refresh crashed: ${error.message}"
-            }
-        }
-    }
-
-    // No preview was ever stored: heal on open, same as the gallery
-    // tile — the old failure-only trigger never touched these.
-    LaunchedEffect(item.id) {
-        if (previewUrl.isEmpty() && targetUrl.isNotEmpty()) healPreview("")
-    }
+    var copyNote by remember(item.id) { mutableStateOf<String?>(null) }
+    // Parity #34: the preview walks the tile's candidate chain +
+    // heal (rememberHealedImage) — stored preview chain first, then
+    // host/source, then the plain→rendered re-scrape. The old pane
+    // loaded ONE preview URL and healed only on its failure.
+    val healed = rememberHealedImage(item = item, provider = provider)
+    val previewUrl = healed.currentCandidate
 
     Column(
         modifier = modifier
@@ -1169,27 +1185,36 @@ private fun LinkPane(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (previewUrl.isNotEmpty() && !previewFailed) {
-            AsyncImage(
+        if (previewUrl != null) {
+            coil.compose.SubcomposeAsyncImage(
                 model = previewUrl,
                 contentDescription = item.title,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 320.dp),
-                onError = {
-                    previewFailed = true
-                    healPreview(previewUrl)
+                error = {
+                    healed.onCandidateFailed()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = BrandColors.Accent)
+                    }
                 },
             )
-        } else if (previewUrl.isEmpty()) {
+        } else {
             // the 2.19.37 placeholder: a link with no real preview image
-            // shows the honest Link icon, never a stretched favicon
-            Box(
+            // shows the honest Link icon, never a stretched favicon —
+            // with the heal's exact reason and a Retry under it.
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 24.dp),
-                contentAlignment = Alignment.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     Icons.Filled.Link,
@@ -1197,14 +1222,15 @@ private fun LinkPane(
                     modifier = Modifier.size(48.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text(
+                    text = healed.failureReason(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrandColors.Muted,
+                )
+                if (healed.showActions) {
+                    TextButton(onClick = healed::retry) { Text("Retry") }
+                }
             }
-        }
-        refreshNote?.let { note ->
-            Text(
-                text = note,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         if (item.description.isNotBlank()) {
             Text(
@@ -1220,13 +1246,32 @@ private fun LinkPane(
                 color = MaterialTheme.colorScheme.error,
             )
         } else {
-            Button(onClick = {
-                openError = null
-                if (!openExternalUrl(context, targetUrl)) {
-                    openError = "That link could not be opened: $targetUrl"
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    openError = null
+                    if (!openExternalUrl(context, targetUrl)) {
+                        openError = "That link could not be opened: $targetUrl"
+                    }
+                }) {
+                    Text("Open link")
                 }
-            }) {
-                Text("Open link")
+                // parity #35: copy the URL without opening it
+                androidx.compose.material3.OutlinedButton(onClick = {
+                    copyNote = if (copyToClipboard(context, "ImgVault link", targetUrl)) {
+                        "Link copied"
+                    } else {
+                        "Copy failed — the clipboard refused it"
+                    }
+                }) {
+                    Text("Copy link")
+                }
+            }
+            copyNote?.let { note ->
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandColors.Muted,
+                )
             }
             openError?.let { error ->
                 Text(
@@ -1250,7 +1295,6 @@ private fun DetailMediaCard(
     item: MediaItem,
     hosts: HostDefaults,
     onDownload: (url: String, sourceKey: String) -> Unit,
-    onReload: () -> Unit,
 ) {
     val servingHost = when {
         item.isLink -> null
@@ -1261,7 +1305,7 @@ private fun DetailMediaCard(
         // a link pane is text + preview + button — natural height in
         // a card, never clipped into a media aspect box
         BrandCard {
-            LinkPane(item = item, onReload = onReload)
+            LinkPane(item = item, provider = hosts.image)
         }
         return
     }
@@ -1336,6 +1380,16 @@ private fun DetailSections(
     onDownload: (url: String, sourceKey: String) -> Unit,
 ) {
     val context = LocalContext.current
+    // parity #35: copy feedback, named — a copy that silently did
+    // nothing would be a lie by omission
+    var copyNote by remember(item.id) { mutableStateOf<String?>(null) }
+    fun copyUrl(label: String, url: String) {
+        copyNote = if (copyToClipboard(context, label, url)) {
+            "$label copied"
+        } else {
+            "Copy failed — the clipboard refused it"
+        }
+    }
     Spacer(Modifier.height(16.dp))
     Text(
         text = item.title.ifBlank { item.fileName.ifBlank { "Untitled" } },
@@ -1455,11 +1509,25 @@ private fun DetailSections(
                 if (index > 0) CardDivider(startIndentDp = 68)
                 HostCopyRowView(
                     copy = copy,
-                    onOpen = { openExternalUrl(context, copy.openUrl) },
+                    onOpen = {
+                        if (!openExternalUrl(context, copy.openUrl)) {
+                            copyNote = "That link could not be opened: ${copy.openUrl}"
+                        }
+                    },
+                    onCopy = { copyUrl("${copy.label} link", copy.openUrl) },
                     onDownload = { onDownload(copy.downloadUrl, copy.key) },
                 )
             }
         }
+    }
+
+    copyNote?.let { note ->
+        Text(
+            text = note,
+            style = MaterialTheme.typography.bodySmall,
+            color = BrandColors.Muted,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 
     val sourceRows = detailSourceRows(item)
@@ -1468,7 +1536,15 @@ private fun DetailSections(
         BrandCard {
             sourceRows.forEachIndexed { index, row ->
                 if (index > 0) CardDivider()
-                DetailRowView(row = row, onOpen = { openExternalUrl(context, row.openUrl) })
+                DetailRowView(
+                    row = row,
+                    onOpen = {
+                        if (!openExternalUrl(context, row.openUrl)) {
+                            copyNote = "That link could not be opened: ${row.openUrl}"
+                        }
+                    },
+                    onCopy = { copyUrl("${row.label} link", row.openUrl) },
+                )
             }
         }
     }
@@ -1494,6 +1570,7 @@ private fun DetailSections(
 private fun HostCopyRowView(
     copy: HostCopyRow,
     onOpen: () -> Unit,
+    onCopy: () -> Unit,
     onDownload: () -> Unit,
 ) {
     Row(
@@ -1530,6 +1607,12 @@ private fun HostCopyRowView(
                 icon = Icons.Filled.OpenInNew,
                 description = "Open on ${copy.label}",
                 onClick = onOpen,
+            )
+            Spacer(Modifier.width(8.dp))
+            DetailActionButton(
+                icon = Icons.Filled.ContentCopy,
+                description = "Copy ${copy.label} link",
+                onClick = onCopy,
             )
             Spacer(Modifier.width(8.dp))
         }
@@ -1569,7 +1652,11 @@ private fun DetailActionButton(
 }
 
 @Composable
-private fun DetailRowView(row: DetailRow, onOpen: () -> Unit) {
+private fun DetailRowView(
+    row: DetailRow,
+    onOpen: () -> Unit,
+    onCopy: (() -> Unit)? = null,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1600,6 +1687,14 @@ private fun DetailRowView(row: DetailRow, onOpen: () -> Unit) {
                 description = "Open ${row.label}",
                 onClick = onOpen,
             )
+            if (onCopy != null) {
+                Spacer(Modifier.width(8.dp))
+                DetailActionButton(
+                    icon = Icons.Filled.ContentCopy,
+                    description = "Copy ${row.label} link",
+                    onClick = onCopy,
+                )
+            }
         }
     }
 }

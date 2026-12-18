@@ -57,6 +57,23 @@ class GalleryViewModel : ViewModel() {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** a pull-to-refresh sync is running — the indicator spins on this */
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    /**
+     * A MANUAL refresh failure (parity #20). A background sync failure
+     * stays log-only (the cached feed is still true), but the user
+     * just pulled and asked — that failure is named on screen, with
+     * the cached items still under it, until dismissed or retried.
+     */
+    private val _refreshError = MutableStateFlow<String?>(null)
+    val refreshError: StateFlow<String?> = _refreshError.asStateFlow()
+
+    /** pinch density, persisted (parity #21) — one value, gallery + vault */
+    private val _gridDensity = MutableStateFlow(AppSettings.GRID_DENSITY_DEFAULT)
+    val gridDensity: StateFlow<Float> = _gridDensity.asStateFlow()
+
     /** the host the grid asks first — the user's own default from Settings */
     private val _provider = MutableStateFlow(AppSettings.DEFAULT_GALLERY_SOURCE)
     val provider: StateFlow<String> = _provider.asStateFlow()
@@ -142,12 +159,29 @@ class GalleryViewModel : ViewModel() {
      * fails just keeps the cached items and logs, and the next resume
      * retries.
      */
-    fun refresh() {
+    fun refresh() = sync(manual = false)
+
+    /**
+     * Pull-to-refresh (parity #20): the same real delta sync, but the
+     * user asked for it — the indicator spins while it runs and a
+     * failure is named on screen instead of only logged.
+     */
+    fun refreshManually() = sync(manual = true)
+
+    fun dismissRefreshError() {
+        _refreshError.value = null
+    }
+
+    private fun sync(manual: Boolean) {
         viewModelScope.launch {
             val firstLoad = _loaded.value.isEmpty()
             if (firstLoad) {
                 _loading.value = true
                 _error.value = null
+            }
+            if (manual) {
+                _refreshing.value = true
+                _refreshError.value = null
             }
             try {
                 galleryRepository.syncGallery(galleryCache)
@@ -155,18 +189,39 @@ class GalleryViewModel : ViewModel() {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (firstLoad) {
-                    _error.value = error.message
-                        ?: "The gallery could not be loaded: ${error::class.java.simpleName}"
-                } else {
-                    Log.w(
+                val message = error.message
+                    ?: "The gallery could not be loaded: ${error::class.java.simpleName}"
+                when {
+                    firstLoad -> _error.value = message
+                    manual -> {
+                        Log.w("ImgVault", "gallery pull-refresh failed: $message")
+                        _refreshError.value =
+                            "Refresh failed: $message — showing the last synced items."
+                    }
+                    else -> Log.w(
                         "ImgVault",
                         "gallery background sync failed, keeping ${_loaded.value.size} cached items: ${error.message}",
                     )
                 }
             } finally {
                 if (firstLoad) _loading.value = false
+                if (manual) _refreshing.value = false
             }
+        }
+    }
+
+    /**
+     * Pinch density changed: update the grid at once, persist when
+     * the photos-per-row actually changes (a pinch emits many small
+     * steps; DataStore writes only on a real density step).
+     */
+    fun setGridDensity(density: Float) {
+        val normalized = AppSettings.normalizeGridDensity(density)
+        val columnsChanged = AppSettings.gridColumnsFor(normalized) !=
+            AppSettings.gridColumnsFor(_gridDensity.value)
+        _gridDensity.value = normalized
+        if (columnsChanged) {
+            viewModelScope.launch { settingsRepository.setGridDensity(normalized) }
         }
     }
 
@@ -211,6 +266,7 @@ class GalleryViewModel : ViewModel() {
     private fun applySettings(settings: AppSettings) {
         _sortOrder.value = AppSettings.normalizeSortOrder(settings.sortOrder)
         _provider.value = settings.defaultGallerySource
+        _gridDensity.value = AppSettings.normalizeGridDensity(settings.gridDensity)
         recompute()
     }
 

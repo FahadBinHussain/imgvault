@@ -100,6 +100,45 @@ class FilemoonUploader(
             parseFilemoonUploadResponse(raw)
         }
     }
+
+    /**
+     * Delete one file by filecode — port of `filemoonApi.deleteFilemoonFile`
+     * (web twin `deleteFilemoonFile` in `web/src/lib/hostDeletes.js`):
+     * GET `https://api.byse.sx/file/delete?key=…&file_code=…`, success is
+     * `status` 200 in the JSON. Anything else throws with the server's
+     * message — the trash flow keeps the row then (fail-closed).
+     */
+    suspend fun deleteFile(filecode: String): Unit = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            throw ImgVaultException("No Filemoon API key is configured — add it in Settings.")
+        }
+        val url = "https://api.byse.sx/file/delete".toHttpUrl().newBuilder()
+            .addQueryParameter("key", apiKey)
+            .addQueryParameter("file_code", filecode)
+            .build()
+        val request = Request.Builder().url(url).build()
+        http.newCall(request).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ImgVaultException("Filemoon delete failed: HTTP ${resp.code}.")
+            }
+            parseFilemoonDeleteResponse(raw)
+        }
+    }
+}
+
+/** Parse a Filemoon /file/delete answer. Throws loudly unless status is 200. */
+fun parseFilemoonDeleteResponse(raw: String) {
+    val root = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        ?: throw ImgVaultException(
+            "Filemoon delete failed: the server answered with something that is not JSON.",
+        )
+    val status = root["status"]?.jsonPrimitive?.content.orEmpty()
+    if (status != "200") {
+        val message = root["msg"]?.jsonPrimitive?.content.orEmpty()
+            .ifBlank { "Delete failed (status $status)" }
+        throw ImgVaultException("Filemoon delete failed: $message")
+    }
 }
 
 /** Parse a Filemoon /upload/server answer into the server URL. Throws loudly. */

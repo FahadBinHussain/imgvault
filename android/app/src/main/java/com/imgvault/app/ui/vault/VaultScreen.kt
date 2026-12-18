@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.imgvault.app.ui.vault
 
 import androidx.compose.foundation.background
@@ -68,6 +70,7 @@ import com.imgvault.app.ui.grid.JustifiedGrid
 import com.imgvault.app.ui.grid.TileFallback
 import com.imgvault.app.ui.grid.VideoBadge
 import com.imgvault.app.ui.theme.BrandColors
+import kotlinx.coroutines.launch
 
 /**
  * The vault screen — the approved mockup (1.0.67).
@@ -94,7 +97,16 @@ fun VaultScreen(
     val itemCount by viewModel.itemCount.collectAsStateWithLifecycle()
     val previews by viewModel.previews.collectAsStateWithLifecycle()
     val unlocking by viewModel.unlocking.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    // the one persisted pinch density, shared with the gallery (#21)
+    val appSettings by com.imgvault.app.core.ServiceLocator.settings.settings
+        .collectAsStateWithLifecycle(
+            initialValue = com.imgvault.app.core.settings.AppSettings(),
+        )
+    var gridDensity by remember { mutableStateOf(appSettings.gridDensity) }
+    LaunchedEffect(appSettings.gridDensity) { gridDensity = appSettings.gridDensity }
+    val densityScope = androidx.compose.runtime.rememberCoroutineScope()
 
     var passcode by rememberSaveable { mutableStateOf("") }
 
@@ -118,6 +130,21 @@ fun VaultScreen(
                     items = items,
                     previews = previews,
                     error = error,
+                    refreshing = refreshing,
+                    onRefresh = viewModel::refresh,
+                    density = gridDensity,
+                    onDensityChange = { density ->
+                        val columnsChanged =
+                            com.imgvault.app.core.settings.AppSettings.gridColumnsFor(density) !=
+                                com.imgvault.app.core.settings.AppSettings.gridColumnsFor(gridDensity)
+                        gridDensity = density
+                        if (columnsChanged) {
+                            densityScope.launch {
+                                com.imgvault.app.core.ServiceLocator.settings
+                                    .setGridDensity(density)
+                            }
+                        }
+                    },
                     onLock = viewModel::lock,
                     onRequestPreview = viewModel::requestPreview,
                     onOpenItem = onOpenItem,
@@ -292,6 +319,10 @@ private fun UnlockedPane(
     items: List<VaultItem>,
     previews: Map<String, VaultPreview>,
     error: String?,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    density: Float,
+    onDensityChange: (Float) -> Unit,
     onLock: () -> Unit,
     onRequestPreview: (String) -> Unit,
     onOpenItem: (VaultItem) -> Unit,
@@ -379,38 +410,48 @@ private fun UnlockedPane(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
         }
-        if (visible.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (items.isEmpty()) {
-                        "The vault is empty"
-                    } else {
-                        "Nothing in the vault matches"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = BrandColors.Muted,
-                )
-            }
-        } else {
-            JustifiedGrid(
-                items = visible,
-                ratioOf = { it.aspectRatio },
-                dayKeyOf = { it.dayKey },
-                bottomPaddingDp = 104f,
-            ) { item, widthDp, heightDp ->
-                VaultTile(
-                    item = item,
-                    preview = previews[item.id],
-                    widthDp = widthDp,
-                    heightDp = heightDp,
-                    onRequestPreview = onRequestPreview,
-                    onOpen = { onOpenItem(item) },
-                )
+        // pull-to-refresh (parity #20): re-reads the vault rows; a
+        // failure lands in the error line above, items stay.
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            if (visible.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (items.isEmpty()) {
+                            "The vault is empty"
+                        } else {
+                            "Nothing in the vault matches"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BrandColors.Muted,
+                    )
+                }
+            } else {
+                JustifiedGrid(
+                    items = visible,
+                    ratioOf = { it.aspectRatio },
+                    dayKeyOf = { it.dayKey },
+                    bottomPaddingDp = 104f,
+                    density = density,
+                    onDensityChange = onDensityChange,
+                ) { item, widthDp, heightDp ->
+                    VaultTile(
+                        item = item,
+                        preview = previews[item.id],
+                        widthDp = widthDp,
+                        heightDp = heightDp,
+                        onRequestPreview = onRequestPreview,
+                        onOpen = { onOpenItem(item) },
+                    )
+                }
             }
         }
     }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -51,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -99,7 +101,7 @@ import com.imgvault.app.ui.theme.BrandColors
  */
 private enum class SettingsPage {
     HOME, NEON, TERABOX, TELEGRAM, FILEMOON, UDROP, PIXVID, IMGBB,
-    FACEBOOK, COOKIE_SYNC, CLOUD_SYNC, DEFAULTS, UPDATE, ABOUT,
+    FACEBOOK, COOKIE_SYNC, CLOUD_SYNC, DEFAULTS, UPDATE, STORAGE, ABOUT,
 }
 
 @Composable
@@ -122,6 +124,10 @@ fun SettingsScreen(
     val settingsSyncStatus by viewModel.settingsSyncStatus.collectAsStateWithLifecycle()
     val settingsSyncConflict by viewModel.settingsSyncConflict.collectAsStateWithLifecycle()
     val settingsSyncLastAtMs by viewModel.settingsSyncLastAtMs.collectAsStateWithLifecycle()
+    val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
+    val clearingCache by viewModel.clearingCache.collectAsStateWithLifecycle()
+    // parity #43: the secret awaiting clear confirmation
+    var pendingClear by remember { mutableStateOf<SecretField?>(null) }
 
     var page by remember { mutableStateOf(SettingsPage.HOME) }
     var neonVisible by remember { mutableStateOf(false) }
@@ -207,6 +213,7 @@ fun SettingsScreen(
                     cookieSync = cookieSyncStatus(cookieSyncSummary, nowMs),
                     cloudSync = cloudSyncStatus(settingsSyncLastAtMs, nowMs),
                     versionName = versionName,
+                    cacheSizeBytes = cacheSizeBytes,
                     message = message,
                     error = error,
                     onOpen = { page = it },
@@ -223,6 +230,7 @@ fun SettingsScreen(
                                     value = secrets.neonUrlDraft,
                                     onValueChange = viewModel::setNeonUrlDraft,
                                     stored = secrets.hasNeonUrl,
+                                    onClear = { pendingClear = SecretField.NEON_URL },
                                     allowShow = true,
                                     visible = neonVisible,
                                     onVisibleChange = { neonVisible = it },
@@ -254,12 +262,14 @@ fun SettingsScreen(
                                     value = secrets.teraboxCookieDraft,
                                     onValueChange = viewModel::setTeraboxCookieDraft,
                                     stored = secrets.hasTeraboxCookie,
+                                    onClear = { pendingClear = SecretField.TERABOX_COOKIE },
                                 )
                                 SecretField(
                                     label = "TeraBox jsToken",
                                     value = secrets.teraboxJsTokenDraft,
                                     onValueChange = viewModel::setTeraboxJsTokenDraft,
                                     stored = secrets.hasTeraboxJsToken,
+                                    onClear = { pendingClear = SecretField.TERABOX_JS_TOKEN },
                                 )
                             }
                             SettingsPage.TELEGRAM -> {
@@ -268,12 +278,14 @@ fun SettingsScreen(
                                     value = secrets.telegramBotTokenDraft,
                                     onValueChange = viewModel::setTelegramBotTokenDraft,
                                     stored = secrets.hasTelegramBotToken,
+                                    onClear = { pendingClear = SecretField.TELEGRAM_BOT_TOKEN },
                                 )
                                 SecretField(
                                     label = "Telegram channel",
                                     value = secrets.telegramChannelDraft,
                                     onValueChange = viewModel::setTelegramChannelDraft,
                                     stored = secrets.hasTelegramChannel,
+                                    onClear = { pendingClear = SecretField.TELEGRAM_CHANNEL },
                                     hidden = false,
                                 )
                             }
@@ -282,6 +294,7 @@ fun SettingsScreen(
                                 value = secrets.filemoonApiKeyDraft,
                                 onValueChange = viewModel::setFilemoonApiKeyDraft,
                                 stored = secrets.hasFilemoonApiKey,
+                                onClear = { pendingClear = SecretField.FILEMOON_API_KEY },
                             )
                             SettingsPage.UDROP -> {
                                 SecretField(
@@ -289,12 +302,14 @@ fun SettingsScreen(
                                     value = secrets.udropKey1Draft,
                                     onValueChange = viewModel::setUdropKey1Draft,
                                     stored = secrets.hasUdropKey1,
+                                    onClear = { pendingClear = SecretField.UDROP_KEY1 },
                                 )
                                 SecretField(
                                     label = "uDrop key 2",
                                     value = secrets.udropKey2Draft,
                                     onValueChange = viewModel::setUdropKey2Draft,
                                     stored = secrets.hasUdropKey2,
+                                    onClear = { pendingClear = SecretField.UDROP_KEY2 },
                                 )
                             }
                             SettingsPage.PIXVID -> SecretField(
@@ -302,12 +317,14 @@ fun SettingsScreen(
                                 value = secrets.pixvidApiKeyDraft,
                                 onValueChange = viewModel::setPixvidApiKeyDraft,
                                 stored = secrets.hasPixvidApiKey,
+                                onClear = { pendingClear = SecretField.PIXVID_API_KEY },
                             )
                             SettingsPage.IMGBB -> SecretField(
                                 label = "ImgBB API key",
                                 value = secrets.imgbbApiKeyDraft,
                                 onValueChange = viewModel::setImgbbApiKeyDraft,
                                 stored = secrets.hasImgbbApiKey,
+                                onClear = { pendingClear = SecretField.IMGBB_API_KEY },
                             )
                             SettingsPage.FACEBOOK -> {
                                 OutlinedButton(
@@ -333,6 +350,7 @@ fun SettingsScreen(
                                     value = secrets.cookieSyncKeyDraft,
                                     onValueChange = viewModel::setCookieSyncKeyDraft,
                                     stored = secrets.hasCookieSyncKey,
+                                    onClear = { pendingClear = SecretField.COOKIE_SYNC_KEY },
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = { startScan() }) { Text("Scan QR") }
@@ -437,6 +455,32 @@ fun SettingsScreen(
                                     Text("Check for updates now")
                                 }
                             }
+                            SettingsPage.STORAGE -> {
+                                NoteText(
+                                    "The image cache and video thumbnails the app " +
+                                        "keeps on the phone so tiles draw instantly. " +
+                                        "Clearing frees the space; pictures re-download " +
+                                        "when next shown. Uploads waiting in the queue, " +
+                                        "the gallery list, settings and keys are not cache " +
+                                        "and are never touched.",
+                                )
+                                NoteText(
+                                    if (cacheSizeBytes != null) {
+                                        "Cache now: " +
+                                            com.imgvault.app.data.cache.AppCache
+                                                .formatBytes(cacheSizeBytes)
+                                    } else {
+                                        "Measuring cache…"
+                                    },
+                                )
+                                Button(
+                                    onClick = viewModel::clearCache,
+                                    enabled = !clearingCache,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (clearingCache) "Clearing…" else "Clear cache")
+                                }
+                            }
                             SettingsPage.ABOUT -> {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -469,8 +513,23 @@ fun SettingsScreen(
                             SettingsPage.HOME -> Unit
                         }
                     },
-                    saveBar = if (page == SettingsPage.ABOUT) {
-                        null
+                    saveBar = if (page == SettingsPage.ABOUT || page == SettingsPage.STORAGE) {
+                        {
+                            message?.let { saved ->
+                                Text(
+                                    text = saved,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = StatusOk,
+                                )
+                            }
+                            error?.let { failure ->
+                                Text(
+                                    text = failure,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
                     } else {
                         {
                             SaveBar(
@@ -484,6 +543,31 @@ fun SettingsScreen(
             }
         }
     }
+
+    pendingClear?.let { field ->
+        AlertDialog(
+            onDismissRequest = { pendingClear = null },
+            title = { Text("Clear ${field.label}?") },
+            text = {
+                Text(
+                    "The stored value is deleted from this phone. " +
+                        "Anything that needs it stops working until a new " +
+                        "value is saved. This cannot be undone.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingClear = null
+                    viewModel.clearSecret(field)
+                }) {
+                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingClear = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -493,6 +577,7 @@ private fun SettingsHome(
     cookieSync: RowStatus,
     cloudSync: RowStatus,
     versionName: String,
+    cacheSizeBytes: Long?,
     message: String?,
     error: String?,
     onOpen: (SettingsPage) -> Unit,
@@ -576,7 +661,7 @@ private fun SettingsHome(
         SummaryRow(
             icon = Icons.Filled.Cloud,
             title = "Pixvid",
-            status = apiKeyStatus("Video host", secrets.hasPixvidApiKey),
+            status = apiKeyStatus("Image host", secrets.hasPixvidApiKey),
             onClick = { onOpen(SettingsPage.PIXVID) },
         )
         RowDivider()
@@ -664,6 +749,21 @@ private fun SettingsHome(
         )
         RowDivider()
         SummaryRow(
+            icon = Icons.Filled.Storage,
+            title = "Storage",
+            status = RowStatus(
+                subtitle = if (cacheSizeBytes != null) {
+                    "Cache ${com.imgvault.app.data.cache.AppCache.formatBytes(cacheSizeBytes)}"
+                } else {
+                    "Measuring cache…"
+                },
+                value = "Clear",
+                tone = StatusTone.NEUTRAL,
+            ),
+            onClick = { onOpen(SettingsPage.STORAGE) },
+        )
+        RowDivider()
+        SummaryRow(
             icon = Icons.Filled.Info,
             title = "About ImgVault",
             status = RowStatus(
@@ -697,6 +797,7 @@ private fun SettingsEditor(
         SettingsPage.CLOUD_SYNC -> "Settings cloud sync" to "Manual sync with the extension"
         SettingsPage.DEFAULTS -> "Defaults" to "Default hosts and sort order"
         SettingsPage.UPDATE -> "App update" to "Automatic checks and manual check"
+        SettingsPage.STORAGE -> "Storage" to "Image and thumbnail cache"
         SettingsPage.ABOUT -> "About ImgVault" to "Gallery, vault and host backup"
         SettingsPage.HOME -> "Settings" to "Hosts, sync and updates"
     }
@@ -896,6 +997,7 @@ private fun SecretField(
     value: String,
     onValueChange: (String) -> Unit,
     stored: Boolean,
+    onClear: (() -> Unit)? = null,
     hidden: Boolean = true,
     allowShow: Boolean = false,
     visible: Boolean = false,
@@ -932,7 +1034,8 @@ private fun SecretField(
             supportingText = {
                 Text(
                     text = if (stored) {
-                        "A value is already stored — leave this empty to keep it."
+                        "A value is already stored — leave this empty to keep it, " +
+                            "or clear it below."
                     } else {
                         "Not set yet."
                     },
@@ -941,7 +1044,23 @@ private fun SecretField(
             modifier = Modifier.fillMaxWidth(),
         )
         if (stored) {
-            StoredChip()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StoredChip()
+                // parity #43: deleting a stored key is explicit and
+                // confirmed — an empty field never silently keeps or
+                // silently deletes anything.
+                if (onClear != null) {
+                    TextButton(onClick = onClear) {
+                        Text(
+                            "Clear stored value",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
         }
     }
 }

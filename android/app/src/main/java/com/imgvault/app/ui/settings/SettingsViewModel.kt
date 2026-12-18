@@ -54,6 +54,25 @@ data class SecretState(
 )
 
 /**
+ * One stored secret an editor can clear (parity #43). The label is
+ * what the confirm dialog and the result message name — never the
+ * value.
+ */
+enum class SecretField(val label: String) {
+    NEON_URL("Neon connection string"),
+    TELEGRAM_BOT_TOKEN("Telegram bot token"),
+    TELEGRAM_CHANNEL("Telegram channel"),
+    IMGBB_API_KEY("ImgBB API key"),
+    PIXVID_API_KEY("Pixvid API key"),
+    FILEMOON_API_KEY("Filemoon API key"),
+    UDROP_KEY1("uDrop key 1"),
+    UDROP_KEY2("uDrop key 2"),
+    TERABOX_COOKIE("TeraBox session"),
+    TERABOX_JS_TOKEN("TeraBox jsToken"),
+    COOKIE_SYNC_KEY("Cookie sync key"),
+}
+
+/**
  * Settings.
  *
  * The plain preferences live in DataStore and the secrets in the
@@ -112,10 +131,22 @@ class SettingsViewModel : ViewModel() {
     private val _settingsSyncLastAtMs = MutableStateFlow<Long?>(null)
     val settingsSyncLastAtMs: StateFlow<Long?> = _settingsSyncLastAtMs.asStateFlow()
 
+    /**
+     * Disposable-cache size in bytes (parity #43) — null until the
+     * first measure lands; the row says "Measuring…" rather than
+     * guessing a number.
+     */
+    private val _cacheSizeBytes = MutableStateFlow<Long?>(null)
+    val cacheSizeBytes: StateFlow<Long?> = _cacheSizeBytes.asStateFlow()
+
+    private val _clearingCache = MutableStateFlow(false)
+    val clearingCache: StateFlow<Boolean> = _clearingCache.asStateFlow()
+
     init {
         refreshSecretFlags()
         refreshCookieSyncStatus()
         refreshSettingsSyncStatus()
+        refreshCacheSize()
     }
 
     fun setNeonUrlDraft(value: String) = setDraft { it.copy(neonUrlDraft = value) }
@@ -224,6 +255,114 @@ class SettingsViewModel : ViewModel() {
             } catch (error: Exception) {
                 _error.value = error.message
                     ?: "The settings could not be saved: ${error::class.java.simpleName}"
+            }
+        }
+    }
+
+    /**
+     * Delete one stored secret (parity #43). An empty draft on Save
+     * still means "keep what is stored" — that stays, and the field
+     * says so — but clearing is now an explicit, confirmed action
+     * instead of impossible. The draft for the field is dropped too,
+     * so a stale typed value cannot resurrect it on the next Save.
+     * Clearing the TeraBox session clears its captured tokens with
+     * it (cookie + jsToken + bdstoken + dp-logid are one session).
+     * The result is named in [message]/[error] — never silent.
+     */
+    fun clearSecret(field: SecretField) {
+        viewModelScope.launch {
+            _error.value = null
+            _message.value = null
+            try {
+                withContext(Dispatchers.IO) {
+                    when (field) {
+                        SecretField.NEON_URL -> repository.neonUrl = null
+                        SecretField.TELEGRAM_BOT_TOKEN -> repository.telegramBotToken = null
+                        SecretField.TELEGRAM_CHANNEL -> repository.telegramChannel = null
+                        SecretField.IMGBB_API_KEY -> repository.imgbbApiKey = null
+                        SecretField.PIXVID_API_KEY -> repository.pixvidApiKey = null
+                        SecretField.FILEMOON_API_KEY -> repository.filemoonApiKey = null
+                        SecretField.UDROP_KEY1 -> repository.udropKey1 = null
+                        SecretField.UDROP_KEY2 -> repository.udropKey2 = null
+                        SecretField.TERABOX_COOKIE -> {
+                            repository.teraboxCookie = null
+                            repository.teraboxJsToken = null
+                            repository.teraboxBdstoken = null
+                            repository.teraboxDpLogid = null
+                            repository.teraboxJsTokenAtMs = 0L
+                        }
+                        SecretField.TERABOX_JS_TOKEN -> {
+                            repository.teraboxJsToken = null
+                            repository.teraboxJsTokenAtMs = 0L
+                        }
+                        SecretField.COOKIE_SYNC_KEY -> repository.cookieSyncKey = null
+                    }
+                }
+                _secrets.value = when (field) {
+                    SecretField.NEON_URL -> _secrets.value.copy(neonUrlDraft = "")
+                    SecretField.TELEGRAM_BOT_TOKEN ->
+                        _secrets.value.copy(telegramBotTokenDraft = "")
+                    SecretField.TELEGRAM_CHANNEL ->
+                        _secrets.value.copy(telegramChannelDraft = "")
+                    SecretField.IMGBB_API_KEY -> _secrets.value.copy(imgbbApiKeyDraft = "")
+                    SecretField.PIXVID_API_KEY -> _secrets.value.copy(pixvidApiKeyDraft = "")
+                    SecretField.FILEMOON_API_KEY ->
+                        _secrets.value.copy(filemoonApiKeyDraft = "")
+                    SecretField.UDROP_KEY1 -> _secrets.value.copy(udropKey1Draft = "")
+                    SecretField.UDROP_KEY2 -> _secrets.value.copy(udropKey2Draft = "")
+                    SecretField.TERABOX_COOKIE ->
+                        _secrets.value.copy(teraboxCookieDraft = "", teraboxJsTokenDraft = "")
+                    SecretField.TERABOX_JS_TOKEN ->
+                        _secrets.value.copy(teraboxJsTokenDraft = "")
+                    SecretField.COOKIE_SYNC_KEY ->
+                        _secrets.value.copy(cookieSyncKeyDraft = "")
+                }
+                refreshSecretFlags()
+                if (field == SecretField.COOKIE_SYNC_KEY) refreshCookieSyncStatus()
+                _message.value = "${field.label} cleared"
+            } catch (error: Exception) {
+                _error.value = "The ${field.label} could not be cleared: " +
+                    (error.message ?: error::class.java.simpleName)
+            }
+        }
+    }
+
+    /** measure the disposable caches for the Storage row */
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            _cacheSizeBytes.value = try {
+                com.imgvault.app.data.cache.AppCache.sizeBytes(
+                    ServiceLocator.appContextForWork(),
+                )
+            } catch (error: Exception) {
+                null
+            }
+        }
+    }
+
+    /**
+     * Clear the disposable caches (parity #43) and name the real
+     * freed size. Upload-queue files, the gallery cache, settings
+     * and secrets are data, not cache — untouched.
+     */
+    fun clearCache() {
+        if (_clearingCache.value) return
+        viewModelScope.launch {
+            _clearingCache.value = true
+            _error.value = null
+            _message.value = null
+            try {
+                val freed = com.imgvault.app.data.cache.AppCache.clear(
+                    ServiceLocator.appContextForWork(),
+                )
+                _message.value = "Cache cleared — freed " +
+                    com.imgvault.app.data.cache.AppCache.formatBytes(freed)
+                refreshCacheSize()
+            } catch (error: Exception) {
+                _error.value = "The cache could not be cleared: " +
+                    (error.message ?: error::class.java.simpleName)
+            } finally {
+                _clearingCache.value = false
             }
         }
     }

@@ -38,6 +38,10 @@ class VaultViewModel : ViewModel() {
     private val _unlocking = MutableStateFlow(false)
     val unlocking: StateFlow<Boolean> = _unlocking.asStateFlow()
 
+    /** a pull-to-refresh reload is running — the indicator spins on this */
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
@@ -104,6 +108,34 @@ class VaultViewModel : ViewModel() {
                 _items.value = emptyList()
                 _error.value = error.message
                     ?: "The vault could not be read: ${error::class.java.simpleName}"
+            }
+        }
+    }
+
+    /**
+     * Pull-to-refresh (parity #20): re-read the vault rows from Neon
+     * while staying unlocked. A failure is named in [error] and the
+     * items already on screen stay — a refresh never re-locks the
+     * vault or blanks the grid. Only meaningful unlocked; locked, the
+     * count refresh is the whole job.
+     */
+    fun refresh() {
+        if (_locked.value) {
+            refreshCount()
+            return
+        }
+        viewModelScope.launch {
+            _refreshing.value = true
+            try {
+                apply(repository.loadVaultItems())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _error.value = "Refresh failed: " +
+                    (error.message ?: error::class.java.simpleName) +
+                    " — showing the last loaded items."
+            } finally {
+                _refreshing.value = false
             }
         }
     }

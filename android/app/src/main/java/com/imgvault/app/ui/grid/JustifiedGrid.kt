@@ -20,16 +20,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.ui.theme.BrandColors
-import kotlin.math.roundToInt
 
 /**
  * The feed itself: date headers with the rows under them.
@@ -43,6 +41,12 @@ import kotlin.math.roundToInt
  * density between about two and about five photos per row.
  *
  * The caller only says what a tile looks like.
+ *
+ * Density is CONTROLLED by the caller (parity #21): the pinch used
+ * to live in a screen-local remember and reset on every restart.
+ * Now the caller owns the value — gallery and vault read the one
+ * persisted setting and write pinch changes back — so the grid
+ * opens at the size the user left it, on both surfaces.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -52,15 +56,21 @@ fun <T> JustifiedGrid(
     dayKeyOf: (T) -> String?,
     modifier: Modifier = Modifier,
     bottomPaddingDp: Float = 0f,
+    density: Float = AppSettings.GRID_DENSITY_DEFAULT,
+    onDensityChange: (Float) -> Unit = {},
     tile: @Composable (item: T, widthDp: Float, heightDp: Float) -> Unit,
 ) {
     // pinch density around three photos per row: zooming out packs
     // more, smaller tiles in, zooming in drops to two big ones
-    var density by remember { mutableFloatStateOf(1f) }
+    val densityState = rememberUpdatedState(AppSettings.normalizeGridDensity(density))
+    val onDensityChangeState = rememberUpdatedState(onDensityChange)
     val transformableState = rememberTransformableState { zoomChange, _, _ ->
-        density = (density * zoomChange).coerceIn(0.55f, 1.8f)
+        onDensityChangeState.value(
+            (densityState.value * zoomChange)
+                .coerceIn(AppSettings.GRID_DENSITY_MIN, AppSettings.GRID_DENSITY_MAX),
+        )
     }
-    val columns = (GRID_COLUMNS / density).roundToInt().coerceIn(2, 5)
+    val columns = AppSettings.gridColumnsFor(densityState.value)
     // the lambdas change with every recomposition - the grid must not be
     // rebuilt because of that, but it must never use a stale one either
     val dayState = rememberUpdatedState(dayKeyOf)

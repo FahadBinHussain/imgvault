@@ -112,6 +112,9 @@ data class MediaItem(
                     thumbnailUrl = link["thumbnailUrl"].asTextOrEmpty()
                         .ifEmpty { link["thumbUrl"].asTextOrEmpty() }
                         .ifEmpty { existing?.thumbnailUrl.orEmpty() },
+                    fileId = link["fileId"].asTextOrEmpty()
+                        .ifEmpty { link["fs_id"].asTextOrEmpty() }
+                        .ifEmpty { existing?.fileId.orEmpty() },
                 )
             }
             return map.filterValues { it.hasAnything }
@@ -157,6 +160,9 @@ data class MediaItem(
                     deleteUrl = link["deleteUrl"].asTextOrEmpty(),
                     messageId = link["messageId"].asTextOrEmpty(),
                     thumbnailUrl = link["thumbnailUrl"].asTextOrEmpty(),
+                    fileId = link["fileId"].asTextOrEmpty()
+                        .ifEmpty { link["fs_id"].asTextOrEmpty() }
+                        .ifEmpty { existing?.fileId.orEmpty() },
                 )
             }
             return map.filterValues { it.hasAnything }
@@ -530,10 +536,21 @@ data class HostLink(
     val messageId: String = "",
     val thumbnailUrl: String = "",
     val sourceKey: String = "",
+    /**
+     * The host's own file id (Filemoon filecode, uDrop file_id,
+     * TeraBox fs_id) — the delete calls address the copy by this,
+     * and the watch/direct URLs do not always carry it (uDrop's
+     * never does). Stored in extra_metadata host entries as
+     * `fileId` (TeraBox also `fs_id`); the mapper used to drop it,
+     * which made every Filemoon/uDrop copy undeletable on Android
+     * (parity #10/#11). Default keeps old cache blobs decoding.
+     */
+    val fileId: String = "",
 ) {
     val hasAnything: Boolean
         get() = url.isNotEmpty() || displayUrl.isNotEmpty() || directUrl.isNotEmpty() ||
-            deleteUrl.isNotEmpty() || messageId.isNotEmpty() || thumbnailUrl.isNotEmpty()
+            deleteUrl.isNotEmpty() || messageId.isNotEmpty() || thumbnailUrl.isNotEmpty() ||
+            fileId.isNotEmpty()
 }
 
 /**

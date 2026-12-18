@@ -57,7 +57,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,13 +87,9 @@ import com.imgvault.app.R
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.coroutines.runCatchingCancellable
 import com.imgvault.app.core.terabox.TeraBoxMintOutcome
-import com.imgvault.app.core.terabox.pickMintFailure
-import com.imgvault.app.core.terabox.teraBoxMintCrashFailure
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.core.time.isoDayOf
-import com.imgvault.app.data.link.LinkPreviewRefreshResult
 import com.imgvault.app.data.model.MediaItem
-import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.ui.grid.JustifiedGrid
 import com.imgvault.app.ui.grid.KindBadge
 import com.imgvault.app.ui.grid.TileFallback
@@ -136,6 +131,9 @@ fun GalleryScreen(
     val query by viewModel.query.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val refreshError by viewModel.refreshError.collectAsStateWithLifecycle()
+    val gridDensity by viewModel.gridDensity.collectAsStateWithLifecycle()
     val provider by viewModel.provider.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     val mediaFilter by viewModel.mediaFilter.collectAsStateWithLifecycle()
@@ -448,7 +446,42 @@ fun GalleryScreen(
                 }
             }
 
-            Box(
+            // pull-to-refresh (parity #20): a real delta sync, and a
+            // failure is named in the banner below — the cached grid
+            // stays under it, never blanked.
+            refreshError?.let { message ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp, top = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF4C1D2E).copy(alpha = 0.85f))
+                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFDA4AF),
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = viewModel::refreshManually) { Text("Retry") }
+                    IconButton(
+                        onClick = viewModel::dismissRefreshError,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Clear,
+                            contentDescription = "Dismiss refresh error",
+                            tint = Color(0xFFFDA4AF),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = viewModel::refreshManually,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -473,6 +506,8 @@ fun GalleryScreen(
                         provider = provider,
                         selectionMode = selectionMode,
                         selectedIds = selectedIds,
+                        density = gridDensity,
+                        onDensityChange = viewModel::setGridDensity,
                         onOpenItem = onOpenItem,
                         onToggleSelect = { item ->
                             selectedIds = if (item.id in selectedIds) {
@@ -697,6 +732,8 @@ private fun PhotoFeed(
     provider: String,
     selectionMode: Boolean,
     selectedIds: Set<String>,
+    density: Float,
+    onDensityChange: (Float) -> Unit,
     onOpenItem: (MediaItem) -> Unit,
     onToggleSelect: (MediaItem) -> Unit,
     onLongPress: (MediaItem) -> Unit,
@@ -707,6 +744,8 @@ private fun PhotoFeed(
         ratioOf = { it.aspectRatio },
         dayKeyOf = { isoDayOf(it.internalAddedTimestamp.ifEmpty { it.creationDate }) },
         bottomPaddingDp = 104f,
+        density = density,
+        onDensityChange = onDensityChange,
     ) { item, widthDp, heightDp ->
         PhotoTile(
             item = item,
@@ -738,18 +777,11 @@ private fun PhotoTile(
     onLongPress: () -> Unit,
     onOpenSettings: () -> Unit = {},
 ) {
-    // The candidate chain (1.0.61): the tile used to try exactly ONE
-    // url, so one dead thumbnail — or an item whose only copy sits on a
-    // host the old lookup never checked, or only as a source image —
-    // rendered as a mute broken-image placeholder forever. Now the
-    // tile walks every candidate the web gallery would try
-    // (MediaItem.tileImageCandidates / linkPreviewCandidates), each
-    // failure logged, and only when every candidate has failed does it
-    // say so, with the reason and a retry.
+    // The candidate chain + self-heal (1.0.61) lives in
+    // rememberHealedImage — the SAME machinery the detail screen
+    // draws (#34), not a tile-only copy. The tile adds only its
+    // disk thumbnail and video-frame paths on top.
     val isLink = item.isLink
-    val baseCandidates = remember(item, provider) {
-        if (isLink) item.linkPreviewCandidates(provider) else item.tileImageCandidates(provider)
-    }
     // a frame fetched once lives on disk (filesDir/thumbs/<id>.jpg) — the
     // tile shows the file, instantly, instead of re-decoding a frame over
     // the network on every gallery entry (1.0.48). The fetch runs once per
@@ -762,27 +794,16 @@ private fun PhotoTile(
             diskThumb = runCatchingCancellable { thumbStore.fetchAndStore(item, provider) }.getOrNull()
         }
     }
-    // fresh urls minted after the stored ones failed: a TeraBox
-    // thumbnail/dlink (8h expiry — for images too, not only videos;
-    // the old refresh was gated on isVideo, so an expired TeraBox
-    // image thumbnail never healed) or a re-scraped link preview.
-    var freshCandidates by remember(item.id) { mutableStateOf<List<String>>(emptyList()) }
-    var candidateIndex by remember(item.id, baseCandidates) { mutableStateOf(0) }
     var diskThumbFailed by remember(item.id) { mutableStateOf(false) }
-    var triedFresh by remember(item.id, baseCandidates) { mutableStateOf(false) }
-    // Retry bumps this to re-run the heal effect. triedFresh itself
-    // must NEVER be a LaunchedEffect key: the effect sets it true as
-    // its first step, which cancelled the effect's own coroutine —
-    // and runCatching swallowed that cancellation into the tile as
-    // "TeraBox refresh crashed: The composition…" (1.0.63).
-    var healAttempt by remember(item.id, baseCandidates) { mutableIntStateOf(0) }
-    var refreshNote by remember(item.id, baseCandidates) { mutableStateOf<String?>(null) }
-    var refreshNeedsLogin by remember(item.id, baseCandidates) { mutableStateOf(false) }
-    val tileContext = LocalContext.current
     var linkFaviconFailed by remember(item.id) { mutableStateOf(false) }
-    val candidates = (baseCandidates + freshCandidates).distinct()
-    val currentCandidate = candidates.getOrNull(candidateIndex)
-    val exhausted = currentCandidate == null
+    val showDiskThumbEarly = diskThumb != null && !diskThumbFailed
+    val healed = rememberHealedImage(
+        item = item,
+        provider = provider,
+        healGate = !showDiskThumbEarly,
+    )
+    val currentCandidate = healed.currentCandidate
+    val exhausted = healed.exhausted
     val fsId = item.teraboxFsId
     val teraboxPath = item.teraboxPath
     // a video with no thumbnail URL at all: a real frame from the
@@ -793,164 +814,11 @@ private fun PhotoTile(
     var triedFreshVideo by remember(videoUrl, fsId) { mutableStateOf(false) }
     var videoFrameFailed by remember(item.id) { mutableStateOf(false) }
     val effectiveVideo = freshVideo ?: videoUrl
-    val showDiskThumb = diskThumb != null && !diskThumbFailed
+    val showDiskThumb = showDiskThumbEarly
     val showCandidate = !showDiskThumb && currentCandidate != null
     val showVideoFrame = !showDiskThumb && exhausted && item.isVideo &&
         effectiveVideo.isNotEmpty() && !videoFrameFailed
 
-    // every stored candidate failed (or there never was one): heal.
-    // A link re-scrapes its page for a fresh preview — including when
-    // NO preview was ever stored, which the old failure-only trigger
-    // never healed. Anything on TeraBox mints a fresh thumbnail (and,
-    // for a still image, a fresh direct link). The refresher's own
-    // claim + 7-day gate keep this to one scrape per item per session.
-    LaunchedEffect(exhausted, healAttempt, showDiskThumb) {
-        if (!exhausted || triedFresh || showDiskThumb) return@LaunchedEffect
-        if (isLink) {
-            triedFresh = true
-            refreshNote = "Refreshing preview…"
-            // Plain fetch first, rendered page as the labelled second
-            // method (1.0.65): a plain fetch sees a JS/login shell on
-            // sites like Facebook, so the old heal-only-plain chain
-            // gated those links as "no preview" forever. Manual
-            // Retry (healAttempt > 0) forces past the session claim
-            // and the 7-day gate — it really re-runs the chain.
-            val result = runCatchingCancellable {
-                ServiceLocator.linkPreviewRefresher.refresh(
-                    item,
-                    baseCandidates.firstOrNull().orEmpty(),
-                    force = healAttempt > 0,
-                    renderedScrape = { pageUrl ->
-                        LinkMediaExtractor(tileContext, ServiceLocator.http)
-                            .scrapeRenderedPreview(pageUrl)
-                    },
-                )
-            }.onFailure {
-                Log.w("ImgVault", "link preview refresh failed for ${item.id}: ${it.message}")
-            }.getOrNull()
-            when (result) {
-                is LinkPreviewRefreshResult.Updated -> {
-                    Log.i(
-                        "ImgVault",
-                        "link preview healed for ${item.id} via ${result.method}",
-                    )
-                    refreshNote = null
-                    freshCandidates = freshCandidates + result.url
-                    candidateIndex = candidates.size
-                }
-                is LinkPreviewRefreshResult.Gated -> refreshNote = result.reason
-                is LinkPreviewRefreshResult.Failed -> refreshNote = result.reason
-                is LinkPreviewRefreshResult.AlreadyGated ->
-                    refreshNote =
-                        "No preview image found last check — tap Retry to re-scrape now"
-                is LinkPreviewRefreshResult.AlreadyClaimed ->
-                    refreshNote = "Preview re-scrape already ran this session — tap Retry"
-                null -> refreshNote = "Preview refresh crashed — tap Retry"
-            }
-        } else if (fsId.isNotEmpty() || teraboxPath.isNotEmpty()) {
-            triedFresh = true
-            // Mint with the REAL failure reason attached (1.0.63). The
-            // old null-or-url mint collapsed a dead session, TeraBox's
-            // security-verification gate (errno 4000023, stale jsToken)
-            // and a gone file into one generic "TeraBox refresh
-            // failed". A verify/login failure first runs the headless
-            // WebView page-context refresh — the same one the upload
-            // path runs — and retries the mint once: the session
-            // cookie (ndus) is durable for days, only the jsToken
-            // (~12h) is perishable, so this self-heals with no new
-            // cookie and no login as long as the session is alive.
-            // Tiles minting before the gallery-open refresh lands are
-            // healed by this same retry instead of dying on the race.
-            suspend fun mintOnce(): List<TeraBoxMintOutcome> {
-                // Known path first — the exact filemetas-by-path mint
-                // the working upload path makes. The heal used to
-                // ignore the stored teraboxPath and depend on the
-                // root listing containing the fs_id, so this tile
-                // broke while uploads kept working (1.0.63).
-                if (teraboxPath.isNotEmpty()) {
-                    val byPath = ServiceLocator.teraBoxClient
-                        .mintByPathDetailed(teraboxPath)
-                    val pathFailure = byPath
-                        .filterIsInstance<TeraBoxMintOutcome.Failed>()
-                        .firstOrNull()
-                    val pathMinted = byPath.any {
-                        it is TeraBoxMintOutcome.Success
-                    }
-                    // stored path gone (renamed/moved on TeraBox):
-                    // labelled second method — root-listing fs_id
-                    // lookup, the fs_id being the stable id
-                    if (!pathMinted && pathFailure?.errno == -9 &&
-                        fsId.isNotEmpty()
-                    ) {
-                        Log.w(
-                            "ImgVault",
-                            "terabox tile heal: path $teraboxPath gone " +
-                                "(errno -9) — second method: fs_id lookup",
-                        )
-                    } else {
-                        if (item.isVideo) return listOf(byPath.first())
-                        return byPath
-                    }
-                }
-                val thumb = ServiceLocator.teraBoxClient
-                    .resolveThumbnailDetailed(fsId)
-                if (item.isVideo) return listOf(thumb)
-                val direct = ServiceLocator.teraBoxClient
-                    .resolveDlinkDetailed(fsId, item.title)
-                return listOf(thumb, direct)
-            }
-            var outcomes = runCatchingCancellable { mintOnce() }.getOrElse {
-                Log.w("ImgVault", "terabox tile heal mint threw", it)
-                listOf(teraBoxMintCrashFailure(it))
-            }
-            val firstFailure = pickMintFailure(
-                outcomes.filterIsInstance<TeraBoxMintOutcome.Failed>(),
-            )
-            val anyMinted = outcomes.any { it is TeraBoxMintOutcome.Success }
-            if (!anyMinted && firstFailure != null &&
-                (firstFailure.needsVerify || firstFailure.needsLogin)
-            ) {
-                Log.i(
-                    "ImgVault",
-                    "terabox tile heal: ${firstFailure.message} — " +
-                        "refreshing page context and retrying once",
-                )
-                refreshNote = "Refreshing TeraBox session…"
-                val refreshed = runCatchingCancellable {
-                    ServiceLocator.teraBoxSessionRefresher.refresh(tileContext)
-                }.getOrDefault(false)
-                if (refreshed) {
-                    outcomes = runCatchingCancellable { mintOnce() }.getOrElse {
-                        Log.w("ImgVault", "terabox tile heal mint threw after refresh", it)
-                        listOf(teraBoxMintCrashFailure(it))
-                    }
-                }
-            }
-            val minted = outcomes
-                .filterIsInstance<TeraBoxMintOutcome.Success>()
-                .map { it.url }
-                .filter { it.isNotEmpty() && it !in candidates }
-            if (minted.isNotEmpty()) {
-                Log.i("ImgVault", "terabox fresh image url for $fsId")
-                refreshNote = null
-                refreshNeedsLogin = false
-                freshCandidates = freshCandidates + minted
-                candidateIndex = candidates.size
-            } else {
-                val failure = pickMintFailure(
-                    outcomes.filterIsInstance<TeraBoxMintOutcome.Failed>(),
-                )
-                Log.w(
-                    "ImgVault",
-                    "terabox image refresh failed for $fsId: ${failure?.message}",
-                )
-                refreshNote = failure?.message
-                    ?: "TeraBox returned no fresh image url — tap Retry"
-                refreshNeedsLogin = failure?.needsLogin == true ||
-                    failure?.needsVerify == true
-            }
-        }
-    }
     // the frame decoder needs a working video URL; a stored TeraBox
     // dlink is as stale as the thumbnail, so mint a fresh one when the
     // tile falls through to the decoder.
@@ -978,22 +846,14 @@ private fun PhotoTile(
                         "${failure?.message} — decoding stored url",
                 )
                 if (failure != null) {
-                    refreshNote = failure.message
-                    refreshNeedsLogin = failure.needsLogin || failure.needsVerify
+                    healed.refreshNote = failure.message
+                    healed.refreshNeedsLogin = failure.needsLogin || failure.needsVerify
                 }
             }
         }
     }
 
-    val failureReason = when {
-        refreshNote != null -> refreshNote
-        isLink && baseCandidates.isEmpty() -> "No preview image saved for this link"
-        isLink -> "Preview failed to load"
-        item.isVideo && videoFrameFailed -> "Video frame failed to load"
-        item.isVideo -> "No thumbnail for this video"
-        baseCandidates.isEmpty() -> "No image link saved for this item"
-        else -> "Image failed to load from every host"
-    }
+    val failureReason = healed.failureReason(videoFrameFailed)
 
     // A failed tile offers a retry in place — resetting the chain
     // re-tries every candidate and re-runs the heal, instead of
@@ -1001,23 +861,21 @@ private fun PhotoTile(
     // INSIDE the fallback column, in flow under the reason: floating
     // Retry over the tile corner put the button on top of the reason
     // text and neither could be read (1.0.63 screenshot).
-    val showTileActions = exhausted && !showDiskThumb && !showVideoFrame &&
-        (candidates.isNotEmpty() || isLink || fsId.isNotEmpty() ||
-            teraboxPath.isNotEmpty())
+    val showTileActions = healed.showActions && !showDiskThumb && !showVideoFrame
     val tileActions: (@Composable () -> Unit)? = if (!showTileActions) {
         null
     } else {
         {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = if (refreshNeedsLogin) {
+                horizontalArrangement = if (healed.refreshNeedsLogin) {
                     Arrangement.SpaceBetween
                 } else {
                     Arrangement.End
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (refreshNeedsLogin) {
+                if (healed.refreshNeedsLogin) {
                     // dead session: the fix is signing in again, so
                     // the tile itself carries the tap target to
                     // Settings (TeraBox login lives there)
@@ -1031,13 +889,8 @@ private fun PhotoTile(
                 }
                 TextButton(
                     onClick = {
-                        candidateIndex = 0
-                        freshCandidates = emptyList()
-                        triedFresh = false
-                        refreshNote = null
-                        refreshNeedsLogin = false
+                        healed.retry()
                         videoFrameFailed = false
-                        healAttempt++
                     },
                     modifier = Modifier.height(32.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -1080,11 +933,7 @@ private fun PhotoTile(
                 modifier = Modifier.fillMaxSize(),
                 loading = { TileFallback(item.title, isVideo = item.isVideo, loading = true) },
                 error = {
-                    Log.w(
-                        "ImgVault",
-                        "tile image failed (${candidateIndex + 1}/${candidates.size}): $currentCandidate",
-                    )
-                    candidateIndex += 1
+                    healed.onCandidateFailed()
                     TileFallback(item.title, isVideo = item.isVideo, loading = true)
                 },
             )
