@@ -1502,8 +1502,8 @@ fun completeLinkExtraction(
     title = file.nameWithoutExtension,
     // the pre-download multi-host pick survives extraction (#7);
     // only a row with no pick takes the kind default
-    destination = destinations.firstOrNull() ?: defaultDestination,
-    destinations = destinations.ifEmpty { listOf(defaultDestination) },
+    destination = item.destinations.firstOrNull() ?: defaultDestination,
+    destinations = item.destinations.ifEmpty { listOf(defaultDestination) },
     status = UploadStatus.QUEUED,
     mimeTypeSource = "File extension",
 )

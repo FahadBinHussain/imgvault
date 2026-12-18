@@ -1,7 +1,6 @@
 package com.imgvault.app.data.upload
 
 import android.util.Log
-import com.imgvault.app.core.neon.asJsonListOrEmpty
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asTextOrEmpty
 import com.imgvault.app.data.ImgVaultException
@@ -23,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -151,7 +151,7 @@ fun isUsableSunoMediaUrl(value: String): Boolean =
             .containsMatchIn(value.trim())
 
 fun parseSunoClip(root: JsonObject, songId: String): SunoClip {
-    val entries = root["media_urls"].asJsonListOrEmpty().map { entry ->
+    val entries = (root["media_urls"] as? JsonArray).orEmpty().map { entry ->
         val obj = entry.asJsonObjectOrEmpty()
         SunoMediaEntry(
             url = obj["url"].asTextOrEmpty(),

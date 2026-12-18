@@ -209,6 +209,8 @@ fun DetailScreen(
         }
     }
 
+    var state by remember { mutableStateOf<DetailLoadState>(DetailLoadState.Loading) }
+
     fun startHostRetry(item: MediaItem, hostKey: String) {
         if (retryHostKey != null) return
         val destination = destinationForHostKey(hostKey) ?: return
@@ -238,8 +240,7 @@ fun DetailScreen(
         }
     }
 
-    var state by remember { mutableStateOf<DetailLoadState>(DetailLoadState.Loading) }
-    LaunchedEffect(currentId, reloadKey) {
+        LaunchedEffect(currentId, reloadKey) {
         state = DetailLoadState.Loading
         state = try {
             val item = ServiceLocator.galleryRepository.loadItem(currentId)
