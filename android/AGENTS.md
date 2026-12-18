@@ -426,7 +426,7 @@ itself cannot run in JVM tests — the phone covers it.
 1. **Cookies = logged-in sessions — ported.** `collectCookies` reads the WebView `CookieManager` for the target host + parent domains (`cookieDomainsForUrl`, background.js 7028 — YouTube also gets `.google.com`) and writes them as a temp Netscape file (`writeNetscapeCookiesFile`, `main.rs` `write_temp_cookies_file` — header, TRUE/FALSE flags, expiry clamped to 0), deleted in `finally`. Adaptation, loud in the code: the jar only hands back name=value pairs, so domain/path/expiry/secure are not recoverable — each row is written for the exact host it was read for (host_only) with a session expiry (0), exactly like the extension writes a session cookie.
 2. **Mirror rewrite — ported as-is** (`rewriteMirrorUrl`, `main.rs` 712): ukdevilz.com/watch/{owner}_{id} → https://vk.com/video{owner}_{id}.
 3. **Retry-with-best — ported** (background.js 3649): a 403 on the video CDN (or an ffmpeg failure) retries once with single-stream `best` instead of bestvideo+bestaudio, automatically (the extension's UI button becomes an automatic retry on Android), labelled `[RETRY_WITH_BEST_FORMAT]` in the log. The extraction retry (`main.rs` `should_retry_extraction` — rehydration / 403, up to 3 runs) is ported too.
-4. **2nd-method fallbacks — ported, each announced loudly, never silent:** TeraBox "Unsupported URL" → terabox-resolve (the link's path / fs_id / dlink fid resolves to a currently-valid dlink via `TeraBoxClient.fileLinks` / `resolveDlink`, then a plain download); browser challenge (403 on the page fetch) → browser-resolve (the direct media URL out of the rendered page — video/source tags first, highest resolution-tagged mp4 wins, then any mp4, then HLS/m3u8, then other — `pickDirectMediaCandidate`, background.js 6011 — via the app's existing invisible WebView, up to 4 reads, then the direct URL goes back to yt-dlp once). **Suno-resolve SKIPPED:** it is a multi-step Suno API flow (clip lookup + download polling + an encrypted-clip decrypt through the playback license endpoint), not trivial — a Suno link fails loudly saying so instead of failing with a generic yt-dlp error.
+4. **2nd-method fallbacks — ported, each announced loudly, never silent:** TeraBox "Unsupported URL" → terabox-resolve (the link's path / fs_id / dlink fid resolves to a currently-valid dlink via `TeraBoxClient.fileLinks` / `resolveDlink`, then a plain download); browser challenge (403 on the page fetch) → browser-resolve (the direct media URL out of the rendered page — video/source tags first, highest resolution-tagged mp4 wins, then any mp4, then HLS/m3u8, then other — `pickDirectMediaCandidate`, background.js 6011 — via the app's existing invisible WebView, up to 4 reads, then the direct URL goes back to yt-dlp once). **Suno-resolve was SKIPPED here; ported in 1.0.77 (parity #9, see that section).**
 5. **Image fallback — ported** (background.js 469-527): og:image:secure_url > og:image:url > og:image > twitter:image:src > twitter:image > itemprop=image > link rel=image_src, both attribute orders, then the first meaningful `<img>` (data: and sprite/icon/logo/avatar/emoji skipped). Deliberate change from 1.0.46: the extension has NO host filter on meta images, so 1.0.46's `static.xx.fbcdn.net` / `rsrc.php` / `.svg` skip is gone — the meta tags are the image, taken as-is.
 
 **Android adaptations of the core invocation (`main.rs` `download_video`):** `--impersonate chrome` is NOT passed — it needs a curl-cffi yt-dlp build and no free Android packaging has one (the Pro ffmpegkit-maintained build sells it); `--user-agent` with the desktop Chrome UA is the closest equivalent. Merging needs ffmpeg — the `:ffmpeg` artifact is bundled and initialised; when it cannot start (a 16 KB page-size device refusing its 4 KB-aligned libwebp — the DBase evidence), the download retries with single-stream `best`, which needs no merge. The bundled yt-dlp (2025.11.12) is too old for current YouTube (HTTP 403 on SABR streams), so the extractor self-updates once per process (`updateYoutubeDL(STABLE)`, 60 s timeout, best-effort — a failed update logs loudly and the bundled script is used). The download runs with a 180 s timeout (`destroyProcessById` on expiry); the file is found from the `--print after_move:filepath` line, falling back to the queue-dir listing.
@@ -2381,3 +2381,90 @@ page-context refresh predicate covers dlink-only and
 vault-copy-only TeraBox shapes; trash queries select
 `exif_metadata` so trash-detail technical rows are truthful.
 Suite 694 @Test.
+
+
+## 1.0.77 — parity batch 8: intake expansion (2026-12-18)
+
+**What:** gaps #5, #6, #7, #14, #9 from
+`~/workspace/imgvault-parity-gaps.md`.
+
+**#5 In-app file picker / batch add.** Gallery + Queue overflow
+"Add files" → system multi-document picker (`*/*`). Files copy
+into queue storage at once under one `batchId`
+(`UploadQueue.enqueuePickedFiles`); a scene bundle inside the
+selection (one `.spz` + ≤1 texture `.webp` + ≤1 config `.json`,
+`classifySceneBundleSelection` — ambiguous selections never
+guessed) queues as one scene row, the rest file by file. The
+sheet pick applies to the whole batch; mixed kinds show per-host
+eligible counts ("Image · 2 of 5 files", `destinationsForBatch`),
+a host selectable when it can take ≥1 file, greyed with reasons
+when it can take none. Sheet title names the first file only;
+the rest keep their own titles. Unreadable picks are counted and
+toasted, never silent.
+
+**#6 Paste-URL intake.** Gallery + Queue "Paste URL" dialog →
+the same link row a share makes (`enqueuePastedUrl` →
+`queueTextItem`, link-dup check at intake, source "Paste URL").
+Pick-before-download and dismiss-downloads-nothing unchanged;
+save-as-link still offered in the sheet.
+
+**#7 Multi-host upload.** The sheet's hosts are checkboxes now.
+One queue row carries every picked host (`destinations`;
+`effectiveDestinations` reads the legacy single `destination` on
+old rows). The worker partitions legs by kind + cap
+(`partitionDestinationsForKind` — ineligible legs are named
+missing, never sent), uploads leg by leg through the shared
+`HostUploadLegs.kt` (`uploadHostCopy` / `uploadSceneHostCopy`),
+and inserts ONCE with every landed copy. Partial success is
+success: DONE row carries the warning naming landed + missing
+legs (`MultiHostUpload.kt` accounting); zero landed legs fails
+loudly naming all. `extra_metadata` is built as a real JSON
+object (`buildUploadedExtra`) — the old hand-built string
+repeated the `imageHosts`/`videoHosts` keys per host, which a
+JSON reader collapses to the last copy; now every copy nests
+with its file/message/delete ids, scene hosts all land in
+`sceneFiles` (single spz/texture columns keep the first copy).
+Vault mode is unchanged (its own blob-host picker).
+
+**#14 Missing-host retry from detail.** Missing capable Host
+copies rows get Retry when eligible — kind, credentials, cap
+and a surviving source are judged pure
+(`MissingHostRetry.kt` `missingHostRetryPlan`); ineligible rows
+name the reason instead of a fake button. Scenes gained their
+host-copy card (uDrop/TeraBox/Telegram from `sceneFiles`). The
+runner acquires source bytes with validation (fresh TeraBox
+dlink mint, Telegram `getFile` inside its cap, uDrop signed
+URL, direct/source links; HTML watch pages and empty bodies
+refused, scene parts size-checked, an unrecoverable scene
+texture refuses rather than uploading a degraded bundle),
+uploads through the same legs as the queue, and merges the copy
+onto the existing row in place (`GalleryRepository.updateHostCopy`
++ `mergeHostCopyExtra`, original `source` preserved). Progress
+and failure are named per host on the detail screen; the row
+flips Missing → Stored in place.
+
+**#9 Suno resolve.** `data/upload/SunoApi.kt`, a port of
+`nextgen-extension/src/utils/sunoApi.js`. yt-dlp still runs
+first; only its Suno-unsupported failure enters the labelled
+`[suno-resolve]` 2nd method: clip lookup → usable `video_url`
+MP4 → official download endpoint (session token from the
+`__session` cookie when present, polled 5×1500 ms) → the
+`[suno-encrypted]` 3rd method (playback-license unwrap:
+SHA-256(material) AES-GCM, AAD = song id; AES-CTR stream decrypt
+to `.m4a`, `ftyp` verified early, partial file deleted on
+failure, no cookies to the media CDN). Plain `audio_url` is
+never a target — it only appears in the loud failure
+enumeration. Song-id extraction covers all four extension
+patterns. Provenance stays the original Suno page URL.
+
+**Tests:** `MultiHostUploadTest` (5), `BatchIntakeTest` (6:
+batch eligibility counts, scene subset/ambiguity, queue JSON
+round-trip + legacy row), `MissingHostRetryTest` (10),
+`HostCopyExtraTest` (4), `SunoApiTest` (13: id patterns, tier
+priority/polling/fall-through, failure enumeration, crypto
+fixture incl. counter carry + wrong material/AAD + non-ftyp),
+`DetailFieldsTest` +1 (scene host copies) and Missing-row
+expectations updated to the named retry reasons. Suite 733
+@Test. CI is the verifier; live proof is a mixed picker batch
+landing on two hosts, a pasted Suno link saving as audio, and
+a detail Retry flipping a Missing row to Stored.

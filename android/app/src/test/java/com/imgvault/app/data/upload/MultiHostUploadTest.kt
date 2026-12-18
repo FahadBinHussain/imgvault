@@ -1,0 +1,86 @@
+package com.imgvault.app.data.upload
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Parity #7: multi-leg result accounting — partial success is first-class. */
+class MultiHostUploadTest {
+
+    @Test
+    fun `partial success succeeds and names landed and missing hosts`() {
+        val outcome = multiHostOutcome(
+            landed = listOf(UploadDestination.TERABOX, UploadDestination.UDROP),
+            failures = listOf(
+                HostLegFailure(UploadDestination.FILEMOON, "HTTP 500"),
+            ),
+        )
+        assertTrue(outcome.succeeded)
+        assertEquals(
+            "Saved to TeraBox, UDrop · missing Filemoon: HTTP 500",
+            outcome.warningLine,
+        )
+    }
+
+    @Test
+    fun `zero landed legs fails naming every leg`() {
+        val outcome = multiHostOutcome(
+            landed = emptyList(),
+            failures = listOf(
+                HostLegFailure(UploadDestination.TERABOX, "session expired"),
+                HostLegFailure(UploadDestination.TELEGRAM, "over the cap"),
+            ),
+        )
+        assertFalse(outcome.succeeded)
+        assertEquals(
+            "No host copy landed — TeraBox: session expired; Telegram: over the cap",
+            outcome.failureLine,
+        )
+    }
+
+    @Test
+    fun `a landed host is never also reported missing and duplicates collapse`() {
+        val outcome = multiHostOutcome(
+            landed = listOf(UploadDestination.TERABOX, UploadDestination.TERABOX),
+            failures = listOf(
+                HostLegFailure(UploadDestination.TERABOX, "stale failure"),
+                HostLegFailure(UploadDestination.IMGBB, "bad key"),
+                HostLegFailure(UploadDestination.IMGBB, "bad key again"),
+            ),
+        )
+        assertEquals(listOf(UploadDestination.TERABOX), outcome.landed)
+        assertEquals(1, outcome.failures.size)
+        assertEquals(UploadDestination.IMGBB, outcome.failures.single().destination)
+    }
+
+    @Test
+    fun `kind partition separates eligible from named ineligible legs`() {
+        val partition = partitionDestinationsForKind(
+            listOf(
+                UploadDestination.TERABOX,
+                UploadDestination.IMGBB,
+                UploadDestination.FILEMOON,
+                UploadDestination.IMGBB,
+            ),
+            UploadKind.VIDEO,
+        )
+        assertEquals(
+            listOf(UploadDestination.TERABOX, UploadDestination.FILEMOON),
+            partition.eligible,
+        )
+        assertEquals(1, partition.rejected.size)
+        assertEquals(UploadDestination.IMGBB, partition.rejected.single().destination)
+        assertTrue(partition.rejected.single().reason.contains("can't take this video"))
+    }
+
+    @Test
+    fun `clean multi-host upload has no warning`() {
+        val outcome = multiHostOutcome(
+            landed = listOf(UploadDestination.PIXVID, UploadDestination.IMGBB),
+            failures = emptyList(),
+        )
+        assertTrue(outcome.succeeded)
+        assertEquals("", outcome.warningLine)
+    }
+}

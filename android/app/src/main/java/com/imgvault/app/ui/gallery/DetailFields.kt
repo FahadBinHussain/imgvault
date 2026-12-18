@@ -1,8 +1,14 @@
 package com.imgvault.app.ui.gallery
 
+import com.imgvault.app.core.neon.asJsonObjectOrEmpty
+import com.imgvault.app.core.neon.asTextOrEmpty
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.hostLabel
+import com.imgvault.app.data.upload.MissingHostRetryConfig
+import com.imgvault.app.data.upload.destinationForHostKey
 import com.imgvault.app.data.upload.isTelegramPostPageUrl
+import com.imgvault.app.data.upload.missingHostRetryPlan
+import com.imgvault.app.data.upload.storedSceneHostKeys
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -38,6 +44,12 @@ data class HostCopyRow(
     val detailLine: String,
     val openUrl: String = "",
     val downloadUrl: String = "",
+    /** parity #14: a Missing capable row may offer Retry */
+    val retryEligible: Boolean = false,
+    /** why Retry is not offered, named on the row ("" when eligible/stored) */
+    val retryReason: String = "",
+    /** the surviving source a retry would upload from */
+    val retrySourceLabel: String = "",
 )
 
 /** "37.4 MB" — the mockup's size shape */
@@ -164,32 +176,114 @@ fun shortUrl(url: String, maxLength: Int = 42): String {
  * video hosts (TeraBox, Telegram, Filemoon, uDrop — the mockup's
  * order); images ride the image hosts plus the two document hosts
  * (Pixvid, ImgBB, TeraBox, Telegram). A host with no copy is a
- * Missing row, not an absent one. Link and scene items have no
- * host-copy card (their rows live in Source / File sections).
+ * Missing row, not an absent one. Scenes ride the 3D hosts
+ * (uDrop, TeraBox, Telegram — parity #14 added their card so a
+ * missing scene leg can retry like any other). Link items have no
+ * host-copy card.
+ *
+ * [retryConfig] is the credential snapshot the Missing rows judge
+ * Retry eligibility with; the default (nothing configured) keeps
+ * pure callers/tests honest — every Missing row then names its
+ * missing key instead of pretending a retry could run.
  */
-fun detailHostCopies(item: MediaItem): List<HostCopyRow> = when (item.mediaKind) {
+fun detailHostCopies(
+    item: MediaItem,
+    retryConfig: MissingHostRetryConfig = MissingHostRetryConfig(),
+): List<HostCopyRow> = when (item.mediaKind) {
     "video" -> listOf("terabox", "telegram", "filemoon", "udrop")
-        .map { key -> hostCopyRow(item, key, video = true) }
+        .map { key -> hostCopyRow(item, key, video = true, retryConfig) }
     // filemoon rejects audio — a song never has a filemoon copy,
     // so the row would be a permanent fake Missing
     "audio" -> listOf("terabox", "telegram", "udrop")
-        .map { key -> hostCopyRow(item, key, video = true) }
+        .map { key -> hostCopyRow(item, key, video = true, retryConfig) }
     "image" -> listOf("pixvid", "imgbb", "terabox", "telegram")
-        .map { key -> hostCopyRow(item, key, video = false) }
+        .map { key -> hostCopyRow(item, key, video = false, retryConfig) }
+    "scene" -> listOf("udrop", "terabox", "telegram")
+        .map { key -> sceneHostCopyRow(item, key, retryConfig) }
     else -> emptyList()
 }
 
-private fun hostCopyRow(item: MediaItem, key: String, video: Boolean): HostCopyRow {
+private fun retryFields(
+    item: MediaItem,
+    key: String,
+    retryConfig: MissingHostRetryConfig,
+): Triple<Boolean, String, String> {
+    val destination = destinationForHostKey(key) ?: return Triple(false, "", "")
+    val plan = missingHostRetryPlan(item, destination, retryConfig)
+    return Triple(plan.eligible, plan.reason, plan.sourceLabel)
+}
+
+private fun sceneHostCopyRow(
+    item: MediaItem,
+    key: String,
+    retryConfig: MissingHostRetryConfig,
+): HostCopyRow {
+    val label = hostLabel(key)
+    val stored = key in storedSceneHostKeys(item)
+    if (!stored) {
+        val (eligible, reason, source) = retryFields(item, key, retryConfig)
+        return HostCopyRow(
+            key = key,
+            label = label,
+            stored = false,
+            statusLine = "Missing · no scene copy on this host",
+            detailLine = if (eligible) {
+                "Retry uploads the bundle from $source"
+            } else {
+                reason
+            },
+            retryEligible = eligible,
+            retryReason = reason,
+            retrySourceLabel = source,
+        )
+    }
+    val sceneFiles = item.extra["sceneFiles"].asJsonObjectOrEmpty()
+    val parts = sceneFiles[key].asJsonObjectOrEmpty()
+    val spzId = parts["spz"].asJsonObjectOrEmpty()["fileId"].asTextOrEmpty()
+    val hasTexture = parts["texture"].asJsonObjectOrEmpty().isNotEmpty() ||
+        item.textureUrl.isNotEmpty()
+    val link = item.videoHosts[key]
+    val openUrl = link?.displayUrl.orEmpty().ifEmpty { link?.url.orEmpty() }
+        .ifEmpty { if (key == storedSceneHostKeys(item).firstOrNull()) item.spzUrl else "" }
+    val bits = mutableListOf<String>()
+    bits += if (hasTexture) "scene + texture" else "scene file"
+    if (spzId.isNotEmpty()) bits += "file id $spzId"
+    return HostCopyRow(
+        key = key,
+        label = label,
+        stored = true,
+        statusLine = "Stored · ${bits.joinToString(" · ")}",
+        detailLine = shortUrl(openUrl),
+        openUrl = openUrl,
+    )
+}
+
+private fun hostCopyRow(
+    item: MediaItem,
+    key: String,
+    video: Boolean,
+    retryConfig: MissingHostRetryConfig,
+): HostCopyRow {
     val link = if (video) item.videoHosts[key] else item.imageHosts[key]
         ?: item.videoHosts[key]
     val label = hostLabel(key)
     if (link == null || !link.hasAnything) {
+        val (eligible, reason, source) = retryFields(item, key, retryConfig)
         return HostCopyRow(
             key = key,
             label = label,
             stored = false,
             statusLine = "Missing · no copy on this host",
-            detailLine = if (video) "No watch / direct link yet" else "No link yet",
+            detailLine = if (eligible) {
+                "Retry uploads from $source"
+            } else {
+                reason.ifEmpty {
+                    if (video) "No watch / direct link yet" else "No link yet"
+                }
+            },
+            retryEligible = eligible,
+            retryReason = reason,
+            retrySourceLabel = source,
         )
     }
     val watch = link.displayUrl.ifEmpty { link.url }

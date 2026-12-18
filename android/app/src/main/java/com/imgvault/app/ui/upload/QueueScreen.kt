@@ -3,6 +3,8 @@
 package com.imgvault.app.ui.upload
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -51,8 +54,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -138,12 +141,40 @@ class QueueViewModel : ViewModel() {
         collectionName: String? = null,
         tags: List<String>? = null,
         vaultHostKeys: List<String>? = null,
+        destinations: List<UploadDestination>? = null,
     ) {
         viewModelScope.launch {
             queue.startUpload(
                 item, destination, title, uploadToVault,
-                collectionId, collectionName, tags, vaultHostKeys,
+                collectionId, collectionName, tags, vaultHostKeys, destinations,
             )
+        }
+    }
+
+    /** one sheet pick starts every waiting row of a picker batch (#5) */
+    fun startBatchUpload(
+        batch: List<QueuedUpload>,
+        destinations: List<UploadDestination>,
+        title: String,
+        uploadToVault: Boolean,
+        collectionId: String,
+        collectionName: String,
+        tags: List<String>,
+        vaultHostKeys: List<String>,
+    ) {
+        viewModelScope.launch {
+            for ((index, row) in batch.withIndex()) {
+                queue.startUpload(
+                    row,
+                    destinations.firstOrNull() ?: row.destination,
+                    // the sheet title names the first file only;
+                    // the rest of a batch keep their own titles
+                    if (index == 0 && title.isNotBlank()) title else row.title,
+                    uploadToVault,
+                    collectionId, collectionName, tags, vaultHostKeys,
+                    destinations,
+                )
+            }
         }
     }
 
@@ -157,6 +188,7 @@ class QueueViewModel : ViewModel() {
                 item.destination,
                 item.title.ifBlank { item.fileName.substringBeforeLast('.') },
                 item.uploadToVault,
+                destinations = item.effectiveDestinations,
             )
         }
     }
@@ -240,8 +272,49 @@ fun QueueScreen(
     var savingLink by remember { mutableStateOf(false) }
     var linkSaveError by remember { mutableStateOf<String?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
+    var pasteOpen by remember { mutableStateOf(false) }
+    var pasteText by remember { mutableStateOf("") }
+    var pasteError by remember { mutableStateOf<String?>(null) }
+    var pasteBusy by remember { mutableStateOf(false) }
+    var intakeBusy by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // In-app file picker (parity #5): system multi-document picker,
+    // every file type (scene bundle parts included). Files copy
+    // into the queue at once; the sheet then opens on the batch.
+    // Dismissing that sheet uploads nothing.
+    val pickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        intakeBusy = true
+        scope.launch {
+            try {
+                val result = ServiceLocator.uploadQueue.enqueuePickedFiles(uris)
+                when {
+                    result.queued.isEmpty() -> Toast.makeText(
+                        context,
+                        "No picked file could be read — nothing was queued.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    result.unreadableFiles > 0 -> Toast.makeText(
+                        context,
+                        "${result.unreadableFiles} picked file(s) could not be read and were not queued.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                result.queued.firstOrNull()?.let { selected = it }
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "File picker intake failed: ${e.message ?: e::class.java.simpleName}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } finally {
+                intakeBusy = false
+            }
+        }
+    }
     // Extraction runs in the ACTIVITY scope, not the screen's: the
     // download survives leaving the queue screen, the way it did when
     // MainActivity ran it (before 1.0.59). A plain screen scope would
@@ -292,6 +365,22 @@ fun QueueScreen(
                             onDismissRequest = { overflowOpen = false },
                         ) {
                             DropdownMenuItem(
+                                text = { Text("Add files") },
+                                enabled = !intakeBusy,
+                                onClick = {
+                                    overflowOpen = false
+                                    pickerLauncher.launch(arrayOf("*/*"))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Paste URL") },
+                                onClick = {
+                                    overflowOpen = false
+                                    pasteError = null
+                                    pasteOpen = true
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Clear finished") },
                                 enabled = hasFinished,
                                 onClick = {
@@ -334,6 +423,27 @@ fun QueueScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = BrandColors.Muted,
                     )
+                    Spacer(Modifier.height(18.dp))
+                    Button(
+                        onClick = { pickerLauncher.launch(arrayOf("*/*")) },
+                        enabled = !intakeBusy,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF7C3AED),
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Text("Add files", modifier = Modifier.padding(start = 8.dp))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { pasteError = null; pasteOpen = true },
+                        shape = RoundedCornerShape(18.dp),
+                    ) {
+                        Icon(Icons.Filled.Link, contentDescription = null)
+                        Text("Paste URL", modifier = Modifier.padding(start = 8.dp))
+                    }
                 }
             } else {
                 LazyColumn(
@@ -359,19 +469,99 @@ fun QueueScreen(
         }
     }
 
+    if (pasteOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!pasteBusy) pasteOpen = false },
+            title = { Text("Paste URL") },
+            text = {
+                Column {
+                    Text(
+                        "The link queues exactly like a shared link — " +
+                            "you pick where it goes before anything downloads.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BrandColors.Muted,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = pasteText,
+                        onValueChange = { pasteText = it; pasteError = null },
+                        label = { Text("https://…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    pasteError?.let { error ->
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StatusBad,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !pasteBusy && pasteText.isNotBlank(),
+                    onClick = {
+                        pasteBusy = true
+                        pasteError = null
+                        scope.launch {
+                            try {
+                                val queued = ServiceLocator.uploadQueue
+                                    .enqueuePastedUrl(pasteText)
+                                pasteText = ""
+                                pasteOpen = false
+                                selected = queued
+                            } catch (e: Exception) {
+                                pasteError = e.message
+                                    ?: "That link could not be queued."
+                            } finally {
+                                pasteBusy = false
+                            }
+                        }
+                    },
+                ) { Text(if (pasteBusy) "Queueing…" else "Add link") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !pasteBusy,
+                    onClick = { pasteOpen = false },
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
     val item = selected
     if (item != null) {
+        // the waiting rows of this row's picker batch (#5) — the
+        // sheet's pick applies to all of them; a lone row is a
+        // batch of one
+        val batchItems = if (item.batchId.isEmpty()) {
+            listOf(item)
+        } else {
+            items.filter {
+                it.batchId == item.batchId &&
+                    (it.status == UploadStatus.QUEUED || it.status == UploadStatus.FAILED)
+            }.ifEmpty { listOf(item) }
+        }
         // The single path that starts an upload for a row that HAS a
         // file: refresh the TeraBox page context first when the upload
         // writes to TeraBox (or the vault), then enqueue the worker and
         // close the sheet.
         val beginUpload: (
-            QueuedUpload, UploadDestination, String, Boolean, String, String,
+            List<QueuedUpload>, List<UploadDestination>, String, Boolean, String, String,
             List<String>, List<String>,
         ) -> Unit =
-            { ready, destination, title, uploadToVault, collectionId, collectionName, tags,
+            { readyBatch, destinations, title, uploadToVault, collectionId, collectionName, tags,
               vaultHostKeys ->
-                if (destination == UploadDestination.TERABOX || uploadToVault) {
+                fun start() {
+                    viewModel.startBatchUpload(
+                        readyBatch, destinations, title, uploadToVault,
+                        collectionId, collectionName, tags, vaultHostKeys,
+                    )
+                    selected = null
+                }
+                if (UploadDestination.TERABOX in destinations || uploadToVault) {
                     // TeraBox writes need a fresh page context (jsToken +
                     // bdstoken) — the vault save writes to TeraBox too, so
                     // it refreshes the same way. The worker runs in the
@@ -386,20 +576,18 @@ fun QueueScreen(
                         scope.launch {
                             runCatching { refresher.refresh(context) }
                             refreshingSession = false
-                            viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys)
-                            selected = null
+                            start()
                         }
                     } else {
-                        viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys)
-                        selected = null
+                        start()
                     }
                 } else {
-                    viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys)
-                    selected = null
+                    start()
                 }
             }
         UploadSheet(
             item = item,
+            batchItems = batchItems,
             telegramAvailable = viewModel.hasTelegramToken,
             imgbbAvailable = viewModel.hasImgbbKey,
             pixvidAvailable = viewModel.hasPixvidKey,
@@ -409,7 +597,7 @@ fun QueueScreen(
             existingTags = existingTags,
             onDismiss = { selected = null },
             refreshingSession = refreshingSession,
-            onUpload = { destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys ->
+            onUpload = { destinations, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys ->
                 if (item.needsExtractionBeforeUpload()) {
                     // Pre-download pick (1.0.59): the destination is
                     // already picked — extract NOW, then upload to it.
@@ -429,24 +617,17 @@ fun QueueScreen(
                         // BEFORE the download (parity #8), so the
                         // extraction's extra files inherit it and a
                         // failed extraction keeps it for the retry
-                        ServiceLocator.uploadQueue.update(
-                            item.copy(
-                                collectionId = collectionId,
-                                collectionName = collectionName,
-                                tags = tags,
-                                vaultHostKeys = vaultHostKeys,
-                            ),
+                        val pickedRow = item.copy(
+                            destination = destinations.firstOrNull() ?: item.destination,
+                            destinations = destinations,
+                            collectionId = collectionId,
+                            collectionName = collectionName,
+                            tags = tags,
+                            vaultHostKeys = vaultHostKeys,
                         )
+                        ServiceLocator.uploadQueue.update(pickedRow)
                         try {
-                            extractLinkShare(
-                                context,
-                                item.copy(
-                                    collectionId = collectionId,
-                                    collectionName = collectionName,
-                                    tags = tags,
-                                    vaultHostKeys = vaultHostKeys,
-                                ),
-                            )
+                            extractLinkShare(context, pickedRow)
                         } finally {
                             extracting = false
                         }
@@ -456,15 +637,25 @@ fun QueueScreen(
                         } else if (ready.status == UploadStatus.FAILED) {
                             selected = ready
                         } else {
+                            // extra files the link yielded joined
+                            // this row's batch — start them all
+                            val readyBatch = if (ready.batchId.isEmpty()) {
+                                listOf(ready)
+                            } else {
+                                ServiceLocator.uploadQueue.list().filter {
+                                    it.batchId == ready.batchId &&
+                                        it.status == UploadStatus.QUEUED
+                                }.ifEmpty { listOf(ready) }
+                            }
                             beginUpload(
-                                ready, destination, title, uploadToVault,
+                                readyBatch, destinations, title, uploadToVault,
                                 collectionId, collectionName, tags, vaultHostKeys,
                             )
                         }
                     }
                 } else {
                     beginUpload(
-                        item, destination, title, uploadToVault,
+                        batchItems, destinations, title, uploadToVault,
                         collectionId, collectionName, tags, vaultHostKeys,
                     )
                 }
@@ -647,13 +838,15 @@ private fun QueueRow(
 private fun queueStatusLine(item: QueuedUpload): String = when (item.status) {
     UploadStatus.EXTRACTING -> "Extracting from the link…"
     UploadStatus.UPLOADING ->
-        "Uploading to ${destinationLabel(item.destination)} · ${item.progress}% · " +
+        "Uploading to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }} · ${item.progress}% · " +
             "${formatSize(item.sizeBytes * item.progress / 100)} / ${formatSize(item.sizeBytes)}"
     UploadStatus.FAILED ->
         if (item.error.isNotBlank()) "Failed · ${item.error}" else "Failed"
-    UploadStatus.DONE ->
-        if (item.uploadToVault) "Saved to Secret Vault"
-        else "Uploaded to ${destinationLabel(item.destination)}"
+    UploadStatus.DONE -> when {
+        item.uploadToVault -> "Saved to Secret Vault"
+        item.warning.isNotBlank() -> item.warning
+        else -> "Uploaded to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }}"
+    }
     UploadStatus.QUEUED ->
         if (item.isLinkOnly) {
             "Shared link · from ${item.sourceApp} — tap to pick where it goes"
@@ -675,6 +868,7 @@ private fun destinationLabel(destination: UploadDestination): String =
 @Composable
 private fun UploadSheet(
     item: QueuedUpload,
+    batchItems: List<QueuedUpload> = listOf(item),
     telegramAvailable: Boolean,
     imgbbAvailable: Boolean,
     pixvidAvailable: Boolean,
@@ -682,9 +876,9 @@ private fun UploadSheet(
     udropAvailable: Boolean,
     vaultUnlocked: Boolean,
     onDismiss: () -> Unit,
-    /** destination, title, vault, collection id, collection name, tags (parity #8) */
+    /** destinations, title, vault, collection id, collection name, tags (parity #7/#8) */
     onUpload: (
-        UploadDestination, String, Boolean, String, String, List<String>, List<String>,
+        List<UploadDestination>, String, Boolean, String, String, List<String>, List<String>,
     ) -> Unit,
     onDelete: () -> Unit,
     refreshingSession: Boolean = false,
@@ -695,7 +889,10 @@ private fun UploadSheet(
     existingTags: List<com.imgvault.app.ui.gallery.GalleryFilter.TagCount> = emptyList(),
 ) {
     var title by remember(item.id) { mutableStateOf(item.title) }
-    var destination by remember(item.id) { mutableStateOf(item.destination) }
+    // multi-host pick (parity #7): every checked host gets a copy
+    var destinations by remember(item.id) {
+        mutableStateOf(item.effectiveDestinations.toSet())
+    }
     var uploadToVault by remember(item.id) { mutableStateOf(item.uploadToVault) }
     // vault blob host pick (parity #25) — stored pick or the default legs
     var vaultHostKeys by remember(item.id) {
@@ -722,29 +919,55 @@ private fun UploadSheet(
     val canUpload = item.canUploadFromModal()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val options = destinationsForKind(
-        isVideo = item.mimeType.startsWith("video/"),
-        isImage = item.mimeType.startsWith("image/"),
-        hasPixvidKey = pixvidAvailable,
-        hasImgbbKey = imgbbAvailable,
-        hasFilemoonKey = filemoonAvailable,
-        hasUdropKeys = udropAvailable,
-        hasTelegramToken = telegramAvailable,
-        fileSizeBytes = if (item.isLinkOnly) 0L else item.sizeBytes,
-        fileName = if (item.isLinkOnly) "" else item.fileName,
-        mimeType = if (item.isLinkOnly) "" else item.mimeType,
-        unknownKind = item.isLinkOnly,
-    )
-    // the picked host must be one that can actually take the item —
-    // a stale default that greys out for this kind moves to the
-    // first host that can, visibly (the radio moves with it)
+    val options = if (batchItems.size > 1) {
+        destinationsForBatch(
+            items = batchItems.map { row ->
+                BatchDestinationItem(
+                    isVideo = row.mimeType.startsWith("video/"),
+                    isImage = row.mimeType.startsWith("image/"),
+                    fileSizeBytes = if (row.isLinkOnly) 0L else row.sizeBytes,
+                    fileName = if (row.isLinkOnly) "" else row.fileName,
+                    mimeType = if (row.isLinkOnly) "" else row.mimeType,
+                    unknownKind = row.isLinkOnly,
+                )
+            },
+            hasPixvidKey = pixvidAvailable,
+            hasImgbbKey = imgbbAvailable,
+            hasFilemoonKey = filemoonAvailable,
+            hasUdropKeys = udropAvailable,
+            hasTelegramToken = telegramAvailable,
+        )
+    } else {
+        destinationsForKind(
+            isVideo = item.mimeType.startsWith("video/"),
+            isImage = item.mimeType.startsWith("image/"),
+            hasPixvidKey = pixvidAvailable,
+            hasImgbbKey = imgbbAvailable,
+            hasFilemoonKey = filemoonAvailable,
+            hasUdropKeys = udropAvailable,
+            hasTelegramToken = telegramAvailable,
+            fileSizeBytes = if (item.isLinkOnly) 0L else item.sizeBytes,
+            fileName = if (item.isLinkOnly) "" else item.fileName,
+            mimeType = if (item.isLinkOnly) "" else item.mimeType,
+            unknownKind = item.isLinkOnly,
+        )
+    }
+    // checked hosts must be able to take the item/batch — stale
+    // picks that grey out drop off visibly, and an empty pick
+    // starts on the first host that can
     LaunchedEffect(options) {
-        val picked = options.firstOrNull { it.destination == destination }
-        if (picked != null && !picked.enabled) {
-            options.firstOrNull { it.enabled }?.let { destination = it.destination }
+        val enabled = options.filter { it.enabled }.map { it.destination }.toSet()
+        val kept = destinations intersect enabled
+        destinations = kept.ifEmpty {
+            options.firstOrNull { it.enabled }?.let { setOf(it.destination) }
+                ?: emptySet()
         }
     }
-    val pickedEnabled = options.firstOrNull { it.destination == destination }?.enabled == true
+    val pickedEnabled = destinations.any { picked ->
+        options.firstOrNull { it.destination == picked }?.enabled == true
+    }
+    val orderedDestinations = options.map { it.destination }
+        .filter { it in destinations }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -765,7 +988,12 @@ private fun UploadSheet(
                 color = BrandColors.OnBackground,
             )
             Text(
-                sheetSubtitle(item),
+                if (batchItems.size > 1) {
+                    "${batchItems.size} files · one pick for the batch · " +
+                        "each file keeps its own title"
+                } else {
+                    sheetSubtitle(item)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = BrandColors.Muted,
                 maxLines = 2,
@@ -834,7 +1062,7 @@ private fun UploadSheet(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Title") },
+                    label = { Text(if (batchItems.size > 1) "Title (first file)" else "Title") },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -871,11 +1099,15 @@ private fun UploadSheet(
                 for (option in options) {
                     DestinationRow(
                         option = option,
-                        selected = destination == option.destination,
+                        selected = option.destination in destinations,
                         selectable = option.enabled && !uploadToVault,
                         onSelect = {
                             if (!uploadToVault && option.enabled) {
-                                destination = option.destination
+                                destinations = if (option.destination in destinations) {
+                                    destinations - option.destination
+                                } else {
+                                    destinations + option.destination
+                                }
                             }
                         },
                     )
@@ -926,7 +1158,7 @@ private fun UploadSheet(
                                 onSaveLink(title, collectionId, effectiveTags)
                             } else {
                                 onUpload(
-                                    destination, title, uploadToVault,
+                                    orderedDestinations, title, uploadToVault,
                                     collectionId, collectionName, effectiveTags,
                                     vaultHostKeys,
                                 )
@@ -1044,8 +1276,8 @@ private fun sheetSubtitle(item: QueuedUpload): String {
 
 /**
  * One host row in the sheet: letter tile, name, capability line (or
- * the greyed reason), radio. A greyed host is visibly dimmed whole —
- * tile, text and radio — never hidden.
+ * the greyed reason), checkbox (multi-host, parity #7). A greyed
+ * host is visibly dimmed whole — tile, text and box — never hidden.
  */
 @Composable
 private fun DestinationRow(
@@ -1093,15 +1325,15 @@ private fun DestinationRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            RadioButton(
-                selected = isSelected,
-                onClick = { if (selectable) onSelect() },
+            Checkbox(
+                checked = isSelected,
+                onCheckedChange = { if (selectable) onSelect() },
                 enabled = selectable,
-                colors = RadioButtonDefaults.colors(
-                    selectedColor = BrandColors.AccentSoft,
-                    unselectedColor = BrandColors.Faint,
-                    disabledSelectedColor = BrandColors.Faint,
-                    disabledUnselectedColor = BrandColors.Faint.copy(alpha = 0.5f),
+                colors = CheckboxDefaults.colors(
+                    checkedColor = BrandColors.Accent,
+                    uncheckedColor = BrandColors.Faint,
+                    disabledCheckedColor = BrandColors.Faint,
+                    disabledUncheckedColor = BrandColors.Faint.copy(alpha = 0.5f),
                 ),
             )
         }

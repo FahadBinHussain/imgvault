@@ -72,7 +72,10 @@ class DetailFieldsTest {
         val filemoon = copies[2]
         assertEquals(false, filemoon.stored)
         assertEquals("Missing · no copy on this host", filemoon.statusLine)
-        assertEquals("No watch / direct link yet", filemoon.detailLine)
+        // parity #14: with no credentials configured the Missing row
+        // names why Retry is not offered instead of a bare placeholder
+        assertEquals("No Filemoon API key in Settings", filemoon.detailLine)
+        assertEquals(false, filemoon.retryEligible)
     }
 
     @Test
@@ -89,7 +92,10 @@ class DetailFieldsTest {
         assertTrue(copies[0].stored)
         assertTrue(copies[1].stored)
         assertEquals(false, copies[2].stored)
-        assertEquals("No link yet", copies[2].detailLine)
+        assertEquals(
+            "No TeraBox session in Settings — log in first",
+            copies[2].detailLine,
+        )
     }
 
     @Test
@@ -166,5 +172,27 @@ class DetailFieldsTest {
             listOf("Video", "MP4", "37.4 MB", "1080 × 1920", "23s", "from instagram.com"),
             detailChips(video),
         )
+    }
+
+    @Test
+    fun `scene host copies list the 3d hosts with missing rows`() {
+        val scene = MediaItem(
+            id = "scene-2",
+            kind = "scene",
+            fileName = "room.spz",
+            spzUrl = "https://udrop.link/room.spz",
+            spzFileSize = 5_000_000L,
+            textureUrl = "https://udrop.link/texture.webp",
+            extra = extra(
+                """{"sceneFiles":{"host":"udrop",
+                   "udrop":{"spz":{"fileId":"u1","filename":"room.spz"},
+                            "texture":{"fileId":"u2","filename":"texture.webp"}}}}""",
+            ),
+        )
+        val copies = detailHostCopies(scene)
+        assertEquals(listOf("udrop", "terabox", "telegram"), copies.map { it.key })
+        assertTrue(copies[0].stored)
+        assertEquals(false, copies[1].stored)
+        assertEquals(false, copies[2].stored)
     }
 }

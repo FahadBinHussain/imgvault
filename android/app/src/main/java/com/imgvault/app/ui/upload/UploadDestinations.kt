@@ -26,6 +26,9 @@ data class DestinationOption(
     val capabilityLine: String,
     val kindSupported: Boolean,
     val disabledReason: String? = null,
+    /** batch sheets: how many of the batch this host can take */
+    val eligibleCount: Int = 1,
+    val totalCount: Int = 1,
 ) {
     val enabled: Boolean get() = disabledReason == null
 }
@@ -106,6 +109,74 @@ fun destinationsForKind(
             disabledReason = kindReason
                 ?: missingKeyReason(destination)
                 ?: rejected[destination],
+        )
+    }
+}
+
+/** one file/link row's eligibility inputs for a batch sheet (parity #5) */
+data class BatchDestinationItem(
+    val isVideo: Boolean,
+    val isImage: Boolean,
+    val fileSizeBytes: Long = 0L,
+    val fileName: String = "",
+    val mimeType: String = "",
+    val unknownKind: Boolean = false,
+)
+
+/**
+ * The destination sheet's host list for a BATCH pick: a host is
+ * selectable when it can take at least one file in the batch, and
+ * its row says how many ("Image · 2 of 5 files") — per-file kind
+ * greying stays automatic and honest when kinds differ. A host
+ * that can take none is greyed with the reasons named. The worker
+ * re-partitions per file, so a picked host never receives a kind
+ * it cannot take.
+ */
+fun destinationsForBatch(
+    items: List<BatchDestinationItem>,
+    hasPixvidKey: Boolean,
+    hasImgbbKey: Boolean,
+    hasFilemoonKey: Boolean,
+    hasUdropKeys: Boolean,
+    hasTelegramToken: Boolean,
+): List<DestinationOption> {
+    require(items.isNotEmpty()) { "a batch sheet needs at least one item" }
+    val perItem = items.map { item ->
+        destinationsForKind(
+            isVideo = item.isVideo,
+            isImage = item.isImage,
+            hasPixvidKey = hasPixvidKey,
+            hasImgbbKey = hasImgbbKey,
+            hasFilemoonKey = hasFilemoonKey,
+            hasUdropKeys = hasUdropKeys,
+            hasTelegramToken = hasTelegramToken,
+            fileSizeBytes = item.fileSizeBytes,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+            unknownKind = item.unknownKind,
+        ).associateBy { it.destination }
+    }
+    return DESTINATION_SHEET_ORDER.map { destination ->
+        val options = perItem.map { it.getValue(destination) }
+        val eligible = options.count { it.enabled }
+        val first = options.first()
+        val reasons = options.mapNotNull { it.disabledReason }.distinct()
+        DestinationOption(
+            destination = destination,
+            label = first.label,
+            capabilityLine = if (items.size > 1 && eligible in 1 until items.size) {
+                "${first.capabilityLine} · $eligible of ${items.size} files"
+            } else {
+                first.capabilityLine
+            },
+            kindSupported = options.any { it.kindSupported },
+            disabledReason = if (eligible == 0) {
+                reasons.joinToString(" · ").ifEmpty { "Cannot take these files" }
+            } else {
+                null
+            },
+            eligibleCount = eligible,
+            totalCount = items.size,
         )
     }
 }

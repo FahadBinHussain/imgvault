@@ -13,6 +13,9 @@ import com.imgvault.app.data.model.toMediaItem
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.trash.TrashLogic
 import com.imgvault.app.data.upload.SavedLinkRow
+import com.imgvault.app.data.upload.UploadDestination
+import com.imgvault.app.data.upload.UploadedHostCopy
+import com.imgvault.app.data.upload.hostKey
 import com.imgvault.app.data.upload.canonicalizeLinkUrl
 import com.imgvault.app.data.upload.isSavedLink
 import com.imgvault.app.data.vault.RestoredPlaintext
@@ -24,7 +27,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 
 /** something in the data layer failed — the message names what and why */
@@ -506,124 +512,50 @@ class GalleryRepository(
         /** collection + tags picked in the destination sheet (parity #8) */
         collectionId: String? = null,
         tags: List<String> = emptyList(),
+        filemoonFileId: String = "",
+        udropFileId: String = "",
+        udropDeleteUrl: String = "",
+        /**
+         * Every landed host copy (parity #7). When non-empty the
+         * per-host params above are derived from the copies, so a
+         * multi-host upload inserts ONE row carrying every copy.
+         */
+        hostCopies: List<UploadedHostCopy> = emptyList(),
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val isAudio = kind == "audio"
         // songs ride the video hosts and keep the video link fields —
         // only the kind flags differ (extension handleVideoUpload)
         val ridesVideoHosts = isVideo || isAudio
-        val extra = buildString {
-            append("{")
-            append("\"source\":\"android-share\"")
-            if (isAudio) append(",\"isAudio\":true")
-            if (teraboxPath.isNotEmpty()) append(",\"teraboxPath\":\"${teraboxPath.replace("\"", "")}\"")
-            if (teraboxFsId.isNotEmpty()) append(",\"teraboxFsId\":\"$teraboxFsId\"")
-            if (teraboxDirectUrl.isNotEmpty()) append(",\"teraboxDirectUrl\":\"${teraboxDirectUrl.replace("\"", "")}\"")
-            if (teraboxWatchUrl.isNotEmpty()) append(",\"teraboxWatchUrl\":\"${teraboxWatchUrl.replace("\"", "")}\"")
-            if (teraboxPath.isNotEmpty()) append(",\"teraboxUrl\":\"${teraboxWatchUrl.replace("\"", "")}\"")
-            if (thumbUrl.isNotEmpty()) append(",\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"")
-            if (telegramFileId.isNotEmpty()) append(",\"telegramFileId\":\"$telegramFileId\"")
-            if (telegramMessageId != 0L) append(",\"telegramMessageId\":$telegramMessageId")
-            // Telegram sendVideo (mp4): the hotlink nests under
-            // extra_metadata.videoHosts.telegram — the extension's
-            // buildVideoProviderLinkFromResult shape (watchUrl,
-            // directUrl, fileId, messageId, thumbnailUrl) — because the
-            // grid reads videoHosts for the player, and a top-level-only
-            // URL is invisible to it. A private channel stores its post
-            // page as the direct link (no public CDN url exists); the
-            // player skips t.me post pages (MediaItem.displayVideo),
-            // exactly like the extension's video link picker.
-            if (ridesVideoHosts && (telegramDirectUrl.isNotEmpty() || telegramWatchUrl.isNotEmpty())) {
-                if (telegramWatchUrl.isNotEmpty()) append(",\"telegramWatchUrl\":\"${telegramWatchUrl.replace("\"", "")}\"")
-                append(",\"telegramDirectUrl\":\"${telegramDirectUrl.ifEmpty { telegramWatchUrl }.replace("\"", "")}\"")
-                val hostJson = "{\"url\":\"${telegramWatchUrl.replace("\"", "")}\"," +
-                    "\"watchUrl\":\"${telegramWatchUrl.replace("\"", "")}\"," +
-                    "\"directUrl\":\"${telegramDirectUrl.ifEmpty { telegramWatchUrl }.replace("\"", "")}\"," +
-                    "\"fileId\":\"$telegramFileId\"," +
-                    "\"messageId\":\"$telegramMessageId\"," +
-                    "\"thumbnailUrl\":\"${telegramThumbUrl.replace("\"", "")}\"}"
-                append(",\"videoHosts\":{\"telegram\":$hostJson}")
-            }
-            // ImgBB (1.0.46): same nesting as TeraBox — the grid only
-            // reads imageHosts / videoHosts for the picture, so a
-            // top-level imgbbUrl alone is invisible to it.
-            if (imgbbUrl.isNotEmpty()) {
-                append(",\"imgbbUrl\":\"${imgbbUrl.replace("\"", "")}\"")
-                if (imgbbDeleteUrl.isNotEmpty()) append(",\"imgbbDeleteUrl\":\"${imgbbDeleteUrl.replace("\"", "")}\"")
-                if (imgbbThumbUrl.isNotEmpty()) append(",\"imgbbThumbUrl\":\"${imgbbThumbUrl.replace("\"", "")}\"")
-                val hostJson = "{\"url\":\"${imgbbUrl.replace("\"", "")}\"," +
-                    "\"directUrl\":\"${imgbbDisplayUrl.replace("\"", "")}\"," +
-                    "\"deleteUrl\":\"${imgbbDeleteUrl.replace("\"", "")}\"," +
-                    "\"thumbnailUrl\":\"${imgbbThumbUrl.replace("\"", "")}\"}"
-                append(",\"imageHosts\":{\"imgbb\":$hostJson}")
-            }
-            // Pixvid: the same nesting as ImgBB — top-level aliases for
-            // the MediaItem fallback read, imageHosts.pixvid for the grid.
-            if (pixvidUrl.isNotEmpty()) {
-                append(",\"pixvidUrl\":\"${pixvidUrl.replace("\"", "")}\"")
-                if (pixvidDeleteUrl.isNotEmpty()) append(",\"pixvidDeleteUrl\":\"${pixvidDeleteUrl.replace("\"", "")}\"")
-                val hostJson = "{\"url\":\"${pixvidUrl.replace("\"", "")}\"," +
-                    "\"directUrl\":\"${pixvidDisplayUrl.replace("\"", "")}\"," +
-                    "\"deleteUrl\":\"${pixvidDeleteUrl.replace("\"", "")}\"}"
-                append(",\"imageHosts\":{\"pixvid\":$hostJson}")
-            }
-            // Filemoon / uDrop: videos go under videoHosts, never
-            // top-level-only — the grid reads videoHosts for the player,
-            // and a bare filemoonWatchUrl would be invisible to it.
-            // (MediaItem.fromRow has no extra fallback for these two, so
-            // the nested entry is the ONLY path the grid sees.)
-            if (filemoonWatchUrl.isNotEmpty()) {
-                append(",\"filemoonWatchUrl\":\"${filemoonWatchUrl.replace("\"", "")}\"")
-                append(",\"filemoonDirectUrl\":\"${filemoonDirectUrl.replace("\"", "")}\"")
-                val hostJson = "{\"url\":\"${filemoonWatchUrl.replace("\"", "")}\"," +
-                    "\"directUrl\":\"${filemoonDirectUrl.replace("\"", "")}\"}"
-                append(",\"videoHosts\":{\"filemoon\":$hostJson}")
-            }
-            if (udropWatchUrl.isNotEmpty()) {
-                append(",\"udropWatchUrl\":\"${udropWatchUrl.replace("\"", "")}\"")
-                append(",\"udropDirectUrl\":\"${udropDirectUrl.replace("\"", "")}\"")
-                val hostJson = "{\"url\":\"${udropWatchUrl.replace("\"", "")}\"," +
-                    "\"directUrl\":\"${udropDirectUrl.replace("\"", "")}\"}"
-                append(",\"videoHosts\":{\"udrop\":$hostJson}")
-            }
-            // The grid only reads imageHosts / videoHosts for the picture
-            // (MediaItem.displayImage / thumbnail). A top-level
-            // teraboxDirectUrl is invisible to it — a video finds it via
-            // videoHosts' top-level fallback, an image shows the broken
-            // placeholder. So nest the host link where the grid looks.
-            if (teraboxDirectUrl.isNotEmpty()) {
-                val hostJson = "{\"url\":\"${teraboxWatchUrl.replace("\"", "")}\"," +
-                    "\"directUrl\":\"${teraboxDirectUrl.replace("\"", "")}\"," +
-                    "\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"}"
-                if (ridesVideoHosts) append(",\"videoHosts\":{\"terabox\":$hostJson}")
-                else append(",\"imageHosts\":{\"terabox\":$hostJson}")
-            }
-            // Scene (1.0.69): the columns carry spz/texture/config;
-            // extra_metadata.sceneFiles carries the host file ids the
-            // extension's integrity/delete paths read (telegram has
-            // no watch/direct columns, so its ids MUST live here).
-            if (kind == "scene" && sceneHostKey.isNotEmpty()) {
-                fun scenePart(fileId: String, messageId: Long, name: String): String =
-                    "{\"fileId\":\"$fileId\",\"filename\":\"${name.replace("\"", "")}\"" +
-                        if (messageId != 0L) ",\"messageId\":\"$messageId\"}" else "}"
-                val texturePart = if (textureUrl.isNotEmpty()) {
-                    ",\"texture\":${scenePart(sceneTextureFileId, sceneTextureMessageId, "texture.webp")}"
-                } else {
-                    ""
-                }
-                append(
-                    ",\"sceneFiles\":{\"host\":\"$sceneHostKey\",\"$sceneHostKey\":" +
-                        "{\"spz\":${scenePart(sceneSpzFileId, sceneSpzMessageId, fileName)}$texturePart}}",
-                )
-                if (sceneSpzFileId.isNotEmpty()) {
-                    append(",\"sceneSpzFileId\":\"$sceneSpzFileId\"")
-                }
-                if (sceneTextureFileId.isNotEmpty()) {
-                    append(",\"sceneTextureFileId\":\"$sceneTextureFileId\"")
-                }
-            }
-            append("}")
+        val copies = hostCopies.distinctBy { it.destination }.ifEmpty {
+            legacyHostCopies(
+                teraboxPath, teraboxFsId, teraboxDirectUrl, teraboxWatchUrl, thumbUrl,
+                telegramFileId, telegramMessageId, telegramDirectUrl, telegramWatchUrl,
+                telegramThumbUrl, imgbbUrl, imgbbDeleteUrl, imgbbThumbUrl, imgbbDisplayUrl,
+                pixvidUrl, pixvidDeleteUrl, pixvidDisplayUrl,
+                filemoonWatchUrl, filemoonDirectUrl, filemoonFileId,
+                udropWatchUrl, udropDirectUrl, udropFileId, udropDeleteUrl,
+                spzUrl, textureUrl, sceneHostKey, sceneSpzFileId, sceneSpzMessageId,
+                sceneTextureFileId, sceneTextureMessageId,
+            )
         }
+        fun copyOf(destination: UploadDestination): UploadedHostCopy? =
+            copies.firstOrNull { it.destination == destination }
+        val teraboxCopy = copyOf(UploadDestination.TERABOX)
+        val telegramCopy = copyOf(UploadDestination.TELEGRAM)
+        val imgbbCopy = copyOf(UploadDestination.IMGBB)
+        val pixvidCopy = copyOf(UploadDestination.PIXVID)
+        val sceneCopy = copies.firstOrNull { it.sceneSpzUrl.isNotEmpty() }
+        val extra = buildUploadedExtra(
+            copies = copies,
+            isAudio = isAudio,
+            ridesVideoHosts = ridesVideoHosts,
+            kind = kind,
+            fileName = fileName,
+            thumbUrl = thumbUrl.ifEmpty {
+                copies.firstOrNull { it.thumbUrl.isNotEmpty() }?.thumbUrl.orEmpty()
+            },
+        ).toString()
         val (sql, params) = buildInsertUploadedItemQuery(
             id = id,
             title = title,
@@ -631,17 +563,17 @@ class GalleryRepository(
             mimeType = mimeType,
             sizeBytes = sizeBytes,
             isVideo = isVideo,
-            teraboxPath = teraboxPath,
-            teraboxFsId = teraboxFsId,
-            teraboxDirectUrl = teraboxDirectUrl,
-            teraboxWatchUrl = teraboxWatchUrl,
-            thumbUrl = thumbUrl,
-            telegramFileId = telegramFileId,
-            telegramMessageId = telegramMessageId,
-            imgbbUrl = imgbbUrl,
-            imgbbDeleteUrl = imgbbDeleteUrl,
-            imgbbThumbUrl = imgbbThumbUrl,
-            imgbbDisplayUrl = imgbbDisplayUrl,
+            teraboxPath = teraboxCopy?.teraboxPath ?: teraboxPath,
+            teraboxFsId = teraboxCopy?.teraboxFsId ?: teraboxFsId,
+            teraboxDirectUrl = teraboxCopy?.directUrl ?: teraboxDirectUrl,
+            teraboxWatchUrl = teraboxCopy?.watchUrl ?: teraboxWatchUrl,
+            thumbUrl = thumbUrl.ifEmpty { copies.firstOrNull { it.thumbUrl.isNotEmpty() }?.thumbUrl.orEmpty() },
+            telegramFileId = telegramCopy?.fileId ?: telegramFileId,
+            telegramMessageId = telegramCopy?.messageId ?: telegramMessageId,
+            imgbbUrl = imgbbCopy?.url ?: imgbbUrl,
+            imgbbDeleteUrl = imgbbCopy?.deleteUrl ?: imgbbDeleteUrl,
+            imgbbThumbUrl = imgbbCopy?.thumbUrl ?: imgbbThumbUrl,
+            imgbbDisplayUrl = imgbbCopy?.displayUrl ?: imgbbDisplayUrl,
             sha256 = sha256,
             pHash = pHash,
             aHash = aHash,
@@ -657,9 +589,9 @@ class GalleryRepository(
             extra = extra,
             now = now,
             kind = kind,
-            spzUrl = spzUrl,
+            spzUrl = sceneCopy?.sceneSpzUrl ?: spzUrl,
             spzFileSize = spzFileSize,
-            textureUrl = textureUrl,
+            textureUrl = sceneCopy?.sceneTextureUrl ?: textureUrl,
             textureFileSize = textureFileSize,
             configJson = configJson,
             exifJson = exifJson,
@@ -674,6 +606,69 @@ class GalleryRepository(
             adjustCollectionCount(collectionId, 1)
         }
     }
+
+
+    /**
+     * Land one repaired host copy on an existing row (parity #14
+     * missing-host retry): the copy's columns + extra_metadata
+     * mirrors merge over the current row, everything else stays.
+     * The row must still be live — a trashed/deleted row refuses
+     * instead of resurrecting a copy onto it.
+     */
+    suspend fun updateHostCopy(itemId: String, copy: UploadedHostCopy): MediaItem =
+        withContext(Dispatchers.IO) {
+            val current = loadItem(itemId)
+                ?: throw ImgVaultException(
+                    "That item is not in the gallery any more — the ${copy.hostKey} copy was uploaded but not recorded.",
+                )
+            val mergedExtra = mergeHostCopyExtra(current, copy)
+            val sets = mutableListOf<String>()
+            val params = mutableListOf<JsonElement>(JsonPrimitive(itemId))
+            fun bind(value: JsonElement): String {
+                params += value
+                return "$" + params.size
+            }
+            fun setText(column: String, value: String) {
+                if (value.isNotEmpty()) sets += "$column = ${bind(JsonPrimitive(value))}"
+            }
+            when (copy.destination) {
+                UploadDestination.PIXVID -> {
+                    setText("pixvid_url", copy.url)
+                    setText("pixvid_delete_url", copy.deleteUrl)
+                }
+                UploadDestination.IMGBB -> {
+                    setText("imgbb_url", copy.url)
+                    setText("imgbb_delete_url", copy.deleteUrl)
+                    setText("imgbb_thumb_url", copy.thumbUrl)
+                }
+                UploadDestination.FILEMOON -> {
+                    setText("filemoon_watch_url", copy.watchUrl)
+                    setText("filemoon_direct_url", copy.directUrl)
+                }
+                UploadDestination.UDROP -> {
+                    setText("udrop_watch_url", copy.watchUrl)
+                    setText("udrop_direct_url", copy.directUrl)
+                }
+                else -> Unit
+            }
+            if (current.isScene) {
+                // the single spz/texture columns keep the first copy;
+                // per-host scene parts live in sceneFiles
+                if (current.spzUrl.isEmpty()) setText("spz_url", copy.sceneSpzUrl)
+                if (current.textureUrl.isEmpty()) setText("texture_url", copy.sceneTextureUrl)
+            }
+            sets += "extra_metadata = ${bind(JsonPrimitive(mergedExtra.toString()))}::jsonb"
+            sets += "updated_at = now()"
+            val sql = "update public.media_items set ${sets.joinToString(", ")} " +
+                "where id = $1 and deleted_at is null returning id"
+            val rows = client().query(sql, params)
+            if (rows.isEmpty()) {
+                throw ImgVaultException(
+                    "The ${copy.hostKey} copy uploaded but the row left the gallery before it could be recorded.",
+                )
+            }
+            loadItem(itemId) ?: current
+        }
 
     /**
      * Save a link item (parity #4) — the extension's context-menu
@@ -790,6 +785,322 @@ class GalleryRepository(
     companion object {
         /** extra_metadata key holding the link-preview retry timestamp (extension: LINK_PREVIEW_RETRY_EXTRA_KEY) */
         const val LINK_PREVIEW_RETRY_KEY = "linkPreviewRetryAt"
+
+
+        /**
+         * extra_metadata for an uploaded row (parity #7): built as a
+         * real JSON object so EVERY landed host copy nests under
+         * imageHosts/videoHosts — the old hand-built string repeated
+         * the imageHosts/videoHosts keys per host, which a JSON
+         * reader collapses to the last one. Top-level aliases ride
+         * along for the readers that look there (extension shape).
+         */
+        fun buildUploadedExtra(
+            copies: List<UploadedHostCopy>,
+            isAudio: Boolean,
+            ridesVideoHosts: Boolean,
+            kind: String,
+            fileName: String,
+            thumbUrl: String,
+        ): JsonObject {
+            val imageHosts = linkedMapOf<String, JsonObject>()
+            val videoHosts = linkedMapOf<String, JsonObject>()
+            fun hostJson(copy: UploadedHostCopy): JsonObject = buildJsonObject {
+                val watch = copy.watchUrl.ifEmpty { copy.url }
+                if (watch.isNotEmpty()) {
+                    put("url", watch)
+                    put("watchUrl", watch)
+                }
+                if (copy.displayUrl.isNotEmpty()) put("displayUrl", copy.displayUrl)
+                val direct = copy.directUrl.ifEmpty {
+                    if (copy.destination == UploadDestination.TELEGRAM) watch else ""
+                }
+                if (direct.isNotEmpty()) put("directUrl", direct)
+                if (copy.deleteUrl.isNotEmpty()) put("deleteUrl", copy.deleteUrl)
+                if (copy.thumbUrl.isNotEmpty()) put("thumbnailUrl", copy.thumbUrl)
+                if (copy.fileId.isNotEmpty()) put("fileId", copy.fileId)
+                if (copy.messageId != 0L) put("messageId", copy.messageId.toString())
+            }
+            for (copy in copies) {
+                val nested = hostJson(copy)
+                when (copy.destination) {
+                    UploadDestination.PIXVID, UploadDestination.IMGBB ->
+                        imageHosts[copy.hostKey] = nested
+                    UploadDestination.FILEMOON, UploadDestination.UDROP ->
+                        videoHosts[copy.hostKey] = nested
+                    UploadDestination.TERABOX, UploadDestination.TELEGRAM ->
+                        if (ridesVideoHosts || kind == "scene") {
+                            videoHosts[copy.hostKey] = nested
+                        } else {
+                            imageHosts[copy.hostKey] = nested
+                        }
+                }
+            }
+            return buildJsonObject {
+                put("source", "android-share")
+                if (isAudio) put("isAudio", true)
+                for (copy in copies) {
+                    when (copy.destination) {
+                        UploadDestination.TERABOX -> {
+                            if (copy.teraboxPath.isNotEmpty()) put("teraboxPath", copy.teraboxPath)
+                            if (copy.teraboxFsId.isNotEmpty()) put("teraboxFsId", copy.teraboxFsId)
+                            if (copy.directUrl.isNotEmpty()) put("teraboxDirectUrl", copy.directUrl)
+                            if (copy.watchUrl.isNotEmpty()) {
+                                put("teraboxWatchUrl", copy.watchUrl)
+                                put("teraboxUrl", copy.watchUrl)
+                            }
+                        }
+                        UploadDestination.TELEGRAM -> {
+                            if (copy.fileId.isNotEmpty()) put("telegramFileId", copy.fileId)
+                            if (copy.messageId != 0L) put("telegramMessageId", copy.messageId)
+                            if (copy.watchUrl.isNotEmpty()) put("telegramWatchUrl", copy.watchUrl)
+                            val direct = copy.directUrl.ifEmpty { copy.watchUrl }
+                            if (direct.isNotEmpty()) put("telegramDirectUrl", direct)
+                        }
+                        UploadDestination.IMGBB -> {
+                            if (copy.url.isNotEmpty()) put("imgbbUrl", copy.url)
+                            if (copy.deleteUrl.isNotEmpty()) put("imgbbDeleteUrl", copy.deleteUrl)
+                            if (copy.thumbUrl.isNotEmpty()) put("imgbbThumbUrl", copy.thumbUrl)
+                        }
+                        UploadDestination.PIXVID -> {
+                            if (copy.url.isNotEmpty()) put("pixvidUrl", copy.url)
+                            if (copy.deleteUrl.isNotEmpty()) put("pixvidDeleteUrl", copy.deleteUrl)
+                            if (copy.thumbUrl.isNotEmpty()) put("pixvidThumbUrl", copy.thumbUrl)
+                        }
+                        UploadDestination.FILEMOON -> {
+                            if (copy.watchUrl.isNotEmpty()) put("filemoonWatchUrl", copy.watchUrl)
+                            if (copy.directUrl.isNotEmpty()) put("filemoonDirectUrl", copy.directUrl)
+                            if (copy.fileId.isNotEmpty()) put("filemoonFileId", copy.fileId)
+                        }
+                        UploadDestination.UDROP -> {
+                            if (copy.watchUrl.isNotEmpty()) put("udropWatchUrl", copy.watchUrl)
+                            if (copy.directUrl.isNotEmpty()) put("udropDirectUrl", copy.directUrl)
+                            if (copy.fileId.isNotEmpty()) put("udropFileId", copy.fileId)
+                            if (copy.deleteUrl.isNotEmpty()) put("udropDeleteUrl", copy.deleteUrl)
+                        }
+                    }
+                }
+                if (thumbUrl.isNotEmpty()) put("thumbnailUrl", thumbUrl)
+                if (imageHosts.isNotEmpty()) {
+                    put("imageHosts", JsonObject(imageHosts))
+                }
+                if (videoHosts.isNotEmpty()) {
+                    put("videoHosts", JsonObject(videoHosts))
+                }
+                val sceneCopies = copies.filter {
+                    it.sceneSpzUrl.isNotEmpty() || it.sceneSpzFileId.isNotEmpty()
+                }
+                if (kind == "scene" && sceneCopies.isNotEmpty()) {
+                    fun scenePart(fileId: String, messageId: Long, name: String): JsonObject =
+                        buildJsonObject {
+                            put("fileId", fileId)
+                            put("filename", name)
+                            if (messageId != 0L) put("messageId", messageId.toString())
+                        }
+                    put("sceneFiles", buildJsonObject {
+                        put("host", sceneCopies.first().hostKey)
+                        for (copy in sceneCopies) {
+                            put(copy.hostKey, buildJsonObject {
+                                put(
+                                    "spz",
+                                    scenePart(copy.sceneSpzFileId, copy.sceneSpzMessageId, fileName),
+                                )
+                                if (copy.sceneTextureUrl.isNotEmpty() ||
+                                    copy.sceneTextureFileId.isNotEmpty()
+                                ) {
+                                    put(
+                                        "texture",
+                                        scenePart(
+                                            copy.sceneTextureFileId,
+                                            copy.sceneTextureMessageId,
+                                            "texture.webp",
+                                        ),
+                                    )
+                                }
+                            })
+                        }
+                    })
+                    val first = sceneCopies.first()
+                    if (first.sceneSpzFileId.isNotEmpty()) {
+                        put("sceneSpzFileId", first.sceneSpzFileId)
+                    }
+                    if (first.sceneTextureFileId.isNotEmpty()) {
+                        put("sceneTextureFileId", first.sceneTextureFileId)
+                    }
+                }
+            }
+        }
+
+        /** the old single-host insert params as a one-copy list */
+        @Suppress("LongParameterList")
+        fun legacyHostCopies(
+            teraboxPath: String,
+            teraboxFsId: String,
+            teraboxDirectUrl: String,
+            teraboxWatchUrl: String,
+            thumbUrl: String,
+            telegramFileId: String,
+            telegramMessageId: Long,
+            telegramDirectUrl: String,
+            telegramWatchUrl: String,
+            telegramThumbUrl: String,
+            imgbbUrl: String,
+            imgbbDeleteUrl: String,
+            imgbbThumbUrl: String,
+            imgbbDisplayUrl: String,
+            pixvidUrl: String,
+            pixvidDeleteUrl: String,
+            pixvidDisplayUrl: String,
+            filemoonWatchUrl: String,
+            filemoonDirectUrl: String,
+            filemoonFileId: String,
+            udropWatchUrl: String,
+            udropDirectUrl: String,
+            udropFileId: String,
+            udropDeleteUrl: String,
+            spzUrl: String,
+            textureUrl: String,
+            sceneHostKey: String,
+            sceneSpzFileId: String,
+            sceneSpzMessageId: Long,
+            sceneTextureFileId: String,
+            sceneTextureMessageId: Long,
+        ): List<UploadedHostCopy> {
+            val copies = mutableListOf<UploadedHostCopy>()
+            if (teraboxPath.isNotEmpty() || teraboxDirectUrl.isNotEmpty() ||
+                teraboxWatchUrl.isNotEmpty()
+            ) {
+                copies += UploadedHostCopy(
+                    destination = UploadDestination.TERABOX,
+                    watchUrl = teraboxWatchUrl,
+                    directUrl = teraboxDirectUrl,
+                    thumbUrl = thumbUrl,
+                    fileId = teraboxFsId,
+                    teraboxPath = teraboxPath,
+                    teraboxFsId = teraboxFsId,
+                )
+            }
+            if (telegramFileId.isNotEmpty() || telegramWatchUrl.isNotEmpty() ||
+                telegramDirectUrl.isNotEmpty()
+            ) {
+                copies += UploadedHostCopy(
+                    destination = UploadDestination.TELEGRAM,
+                    watchUrl = telegramWatchUrl,
+                    directUrl = telegramDirectUrl,
+                    thumbUrl = telegramThumbUrl,
+                    fileId = telegramFileId,
+                    messageId = telegramMessageId,
+                )
+            }
+            if (imgbbUrl.isNotEmpty()) {
+                copies += UploadedHostCopy(
+                    destination = UploadDestination.IMGBB,
+                    url = imgbbUrl,
+                    directUrl = imgbbDisplayUrl,
+                    displayUrl = imgbbDisplayUrl,
+                    thumbUrl = imgbbThumbUrl,
+                    deleteUrl = imgbbDeleteUrl,
+                )
+            }
+            if (pixvidUrl.isNotEmpty()) {
+                copies += UploadedHostCopy(
+                    destination = UploadDestination.PIXVID,
+                    url = pixvidUrl,
+                    directUrl = pixvidDisplayUrl,
+                    displayUrl = pixvidDisplayUrl,
+                    deleteUrl = pixvidDeleteUrl,
+                )
+            }
+            if (filemoonWatchUrl.isNotEmpty() || filemoonDirectUrl.isNotEmpty()) {
+                copies += UploadedHostCopy(
+                    destination = UploadDestination.FILEMOON,
+                    watchUrl = filemoonWatchUrl,
+                    directUrl = filemoonDirectUrl,
+                    fileId = filemoonFileId,
+                )
+            }
+            if (udropWatchUrl.isNotEmpty() || udropDirectUrl.isNotEmpty()) {
+                copies += UploadedHostCopy(
+                    destination = UploadDestination.UDROP,
+                    watchUrl = udropWatchUrl,
+                    directUrl = udropDirectUrl,
+                    deleteUrl = udropDeleteUrl,
+                    fileId = udropFileId,
+                )
+            }
+            if (spzUrl.isNotEmpty() && sceneHostKey.isNotEmpty()) {
+                val destination = copies.firstOrNull { it.hostKey == sceneHostKey }?.destination
+                val sceneFields = UploadedHostCopy(
+                    destination = destination
+                        ?: com.imgvault.app.data.upload.destinationForHostKey(sceneHostKey)
+                        ?: UploadDestination.TERABOX,
+                    sceneSpzUrl = spzUrl,
+                    sceneTextureUrl = textureUrl,
+                    sceneSpzFileId = sceneSpzFileId,
+                    sceneSpzMessageId = sceneSpzMessageId,
+                    sceneTextureFileId = sceneTextureFileId,
+                    sceneTextureMessageId = sceneTextureMessageId,
+                )
+                val index = copies.indexOfFirst { it.destination == sceneFields.destination }
+                if (index >= 0) {
+                    val old = copies[index]
+                    copies[index] = old.copy(
+                        sceneSpzUrl = sceneFields.sceneSpzUrl,
+                        sceneTextureUrl = sceneFields.sceneTextureUrl,
+                        sceneSpzFileId = sceneFields.sceneSpzFileId,
+                        sceneSpzMessageId = sceneFields.sceneSpzMessageId,
+                        sceneTextureFileId = sceneFields.sceneTextureFileId,
+                        sceneTextureMessageId = sceneFields.sceneTextureMessageId,
+                    )
+                } else {
+                    copies += sceneFields
+                }
+            }
+            return copies
+        }
+
+        /**
+         * Merge one repaired copy into the row's extra_metadata
+         * (parity #14): the copy's aliases and nested host entry
+         * land, every other key the row carries stays.
+         */
+        fun mergeHostCopyExtra(current: MediaItem, copy: UploadedHostCopy): JsonObject {
+            val kind = current.mediaKind
+            val fresh = buildUploadedExtra(
+                copies = listOf(copy),
+                isAudio = current.isAudio,
+                ridesVideoHosts = current.isVideo || current.isAudio,
+                kind = kind,
+                fileName = current.fileName,
+                thumbUrl = copy.thumbUrl,
+            )
+            val merged = current.extra.toMutableMap()
+            for ((key, value) in fresh) {
+                when (key) {
+                    "source" -> Unit // keep the row's original source
+                    "imageHosts", "videoHosts" -> {
+                        val existing = merged[key].asJsonObjectOrEmpty().toMutableMap()
+                        for ((host, link) in value.asJsonObjectOrEmpty()) {
+                            existing[host] = link
+                        }
+                        merged[key] = JsonObject(existing)
+                    }
+                    "sceneFiles" -> {
+                        val existing = merged[key].asJsonObjectOrEmpty().toMutableMap()
+                        for ((host, parts) in value.asJsonObjectOrEmpty()) {
+                            if (host == "host") {
+                                if (existing["host"] == null) existing[host] = parts
+                            } else {
+                                existing[host] = parts
+                            }
+                        }
+                        merged[key] = JsonObject(existing)
+                    }
+                    else -> merged[key] = value
+                }
+            }
+            return JsonObject(merged)
+        }
 
         /**
          * The gallery insert as pure SQL + params (1.0.50) — the Neon call

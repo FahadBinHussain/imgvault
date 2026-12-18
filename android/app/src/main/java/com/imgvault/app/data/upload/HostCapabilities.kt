@@ -173,3 +173,41 @@ fun classifySceneBundle(fileNames: List<String>): SceneBundleParts? {
     if (spz.isEmpty()) return null
     return SceneBundleParts(spz, texture, config)
 }
+
+/**
+ * A scene bundle found INSIDE a larger picker selection (parity
+ * #5): the indexes of the .spz and its texture/config parts. The
+ * rest of the selection queues file by file.
+ */
+data class SceneBundleSelection(
+    val spzIndex: Int,
+    val textureIndex: Int = -1,
+    val configIndex: Int = -1,
+) {
+    val indexes: Set<Int>
+        get() = setOf(spzIndex, textureIndex, configIndex).filter { it >= 0 }.toSet()
+}
+
+/**
+ * Find one unambiguous scene bundle in a batch selection: exactly
+ * one .spz, at most one texture .webp, at most one config .json,
+ * and at least one part riding with the .spz (a lone .spz is just
+ * a scene file). Two .spz files or two candidate textures/configs
+ * are ambiguous — nothing is guessed into a bundle, every file
+ * queues on its own.
+ */
+fun classifySceneBundleSelection(fileNames: List<String>): SceneBundleSelection? {
+    fun indexesOf(extension: String): List<Int> = fileNames.indices.filter {
+        fileNames[it].substringAfterLast('.', "").trim().lowercase() == extension
+    }
+    val spz = indexesOf("spz")
+    val textures = indexesOf("webp")
+    val configs = indexesOf("json")
+    if (spz.size != 1 || textures.size > 1 || configs.size > 1) return null
+    if (textures.isEmpty() && configs.isEmpty()) return null
+    return SceneBundleSelection(
+        spzIndex = spz.single(),
+        textureIndex = textures.singleOrNull() ?: -1,
+        configIndex = configs.singleOrNull() ?: -1,
+    )
+}

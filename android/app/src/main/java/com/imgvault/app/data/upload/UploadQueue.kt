@@ -61,7 +61,15 @@ data class QueuedUpload(
     val sourceText: String = "",
     val localFileName: String = "",
     val status: UploadStatus = UploadStatus.QUEUED,
+    /** the first picked host — kept for old rows / single-host reads */
     val destination: UploadDestination = UploadDestination.TERABOX,
+    /**
+     * Every picked host (parity #7 multi-host upload). Empty on a
+     * row stored before multi-host existed — [effectiveDestinations]
+     * then reads the single [destination], so old queue JSON keeps
+     * its exact behaviour.
+     */
+    val destinations: List<UploadDestination> = emptyList(),
     val title: String = "",
     val progress: Int = 0,
     val error: String = "",
@@ -95,7 +103,22 @@ data class QueuedUpload(
     val tags: List<String> = emptyList(),
     /** vault blob hosts picked in the sheet (parity #25); empty = fixed legs */
     val vaultHostKeys: List<String> = emptyList(),
+    /**
+     * Picker batch id (parity #5): rows added in one picker
+     * selection share it, so the sheet's pick applies to the whole
+     * batch. Empty = a lone share/paste row.
+     */
+    val batchId: String = "",
+    /**
+     * Partial-success warning (parity #7): the item saved, but
+     * these host legs did not land — named on the DONE row.
+     */
+    val warning: String = "",
 ) {
+    /** every picked host; old rows read their single [destination] */
+    val effectiveDestinations: List<UploadDestination>
+        get() = destinations.distinct().ifEmpty { listOf(destination) }
+
     /** a share that carried only a URL / text, no file */
     val isLinkOnly: Boolean get() = localFileName.isEmpty() && sourceText.isNotBlank()
 
@@ -118,6 +141,13 @@ data class QueuedUpload(
  * [com.imgvault.app.core.ServiceLocator]. Null in tests / when no
  * checker is wired: then only the local queue half runs.
  */
+/** picker intake outcome — unreadable files are counted, never silent */
+data class PickerIntakeResult(
+    val queued: List<QueuedUpload>,
+    val requestedFiles: Int,
+    val unreadableFiles: Int,
+)
+
 class UploadQueue(
     private val context: Context,
     private val savedLinkChecker: (suspend (String) -> Boolean)? = null,
@@ -186,6 +216,9 @@ class UploadQueue(
         collectionId: String = "",
         collectionName: String = "",
         tags: List<String> = emptyList(),
+        /** the link row's multi-host pick (parity #7) — extra files inherit it */
+        destinations: List<UploadDestination> = emptyList(),
+        batchId: String = "",
     ): QueuedUpload {
         val item = QueuedUpload(
             id = UUID.randomUUID().toString(),
@@ -202,6 +235,8 @@ class UploadQueue(
             collectionId = collectionId,
             collectionName = collectionName,
             tags = tags,
+            destinations = destinations,
+            batchId = batchId,
         )
         val dest = File(queueDir(item.id).apply { mkdirs() }, file.name)
         if (!file.renameTo(dest)) {
@@ -211,6 +246,102 @@ class UploadQueue(
         add(item)
         return item
     }
+
+
+    /**
+     * Queue one text/link row (share text or a pasted URL, parity
+     * #6) with the link-dup check at intake. Nothing downloads
+     * here — the sheet pick still comes first.
+     */
+    private suspend fun queueTextItem(text: String, sourceApp: String): QueuedUpload {
+        // LINK-DUP AT INTAKE (1.0.50): a re-shared link must fail
+        // HERE, before any extraction or download — the extension's
+        // hasSavedLinkByUrl, same canonicalization, same active-only
+        // rule. Plain shared text is not a URL and skips the check.
+        val trimmed = text.trim()
+        if (isRealHttpUrl(trimmed)) {
+            val queuedDup = findQueuedLinkDuplicate(trimmed, list())
+            if (queuedDup != null) {
+                throw LinkAlreadySavedException(
+                    "Already saved — this link is already waiting in your upload queue: ${trimmed.take(120)}",
+                )
+            }
+            val checker = savedLinkChecker
+            if (checker != null) {
+                // Neon unreachable / unconfigured is NOT a dup — the
+                // check cannot run, so say so loudly and let the
+                // share through; the upload itself still fails loudly
+                // when Neon is really missing.
+                val saved = runCatching { checker(trimmed) }
+                    .onFailure { Log.w(tag, "upload queue: link-dup check could not run (${it.message}) — sharing anyway") }
+                    .getOrNull()
+                if (saved == true) {
+                    throw LinkAlreadySavedException(
+                        "Already saved — this link is already in your gallery: ${trimmed.take(120)}",
+                    )
+                }
+            }
+        }
+        val item = QueuedUpload(
+            id = UUID.randomUUID().toString(),
+            fileName = text.take(80),
+            mimeType = "text/plain",
+            sizeBytes = text.length.toLong(),
+            sourceApp = sourceApp,
+            sourceText = text,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        add(item)
+        return item
+    }
+
+    /** Paste-URL intake (parity #6): the same link row a share makes. */
+    suspend fun enqueuePastedUrl(url: String): QueuedUpload = withContext(Dispatchers.IO) {
+        val trimmed = url.trim()
+        require(isRealHttpUrl(trimmed)) {
+            "That is not a web link — paste an http(s) URL."
+        }
+        queueTextItem(trimmed, "Paste URL")
+    }
+
+    /**
+     * In-app file picker intake (parity #5): every picked file is
+     * copied into its own queue row under one batch id, so the
+     * destination sheet's pick applies to the whole selection. A
+     * scene bundle inside the selection (.spz + texture/config)
+     * queues as ONE scene row; the rest queue file by file. A file
+     * that cannot be copied is named in the log and skipped — the
+     * caller compares counts and says so loudly.
+     */
+    suspend fun enqueuePickedFiles(uris: List<Uri>): PickerIntakeResult =
+        withContext(Dispatchers.IO) {
+            if (uris.isEmpty()) return@withContext PickerIntakeResult(emptyList(), 0, 0)
+            val batchId = UUID.randomUUID().toString()
+            val names = uris.map { displayName(it) }
+            val selection = classifySceneBundleSelection(names)
+            val queued = mutableListOf<QueuedUpload>()
+            if (selection != null) {
+                val bundleUris = selection.indexes.sorted().map { uris[it] }
+                val bundleNames = selection.indexes.sorted().map { names[it] }
+                val parts = SceneBundleParts(
+                    spzName = names[selection.spzIndex],
+                    textureName = selection.textureIndex.takeIf { it >= 0 }
+                        ?.let { names[it] }.orEmpty(),
+                    configName = selection.configIndex.takeIf { it >= 0 }
+                        ?.let { names[it] }.orEmpty(),
+                )
+                enqueueSceneBundle(bundleUris, bundleNames, parts, "File picker", batchId)
+                    ?.let { queued.add(it) }
+            }
+            for ((index, uri) in uris.withIndex()) {
+                if (selection != null && index in selection.indexes) continue
+                enqueueStream(uri, "File picker", batchId)?.let { queued.add(it) }
+            }
+            val expectedRows = uris.size - (selection?.indexes?.size?.minus(1) ?: 0)
+            val unreadable = (expectedRows - queued.size).coerceAtLeast(0)
+            Log.d(tag, "upload queue: picker queued ${queued.size} row(s) from ${uris.size} file(s), $unreadable unreadable")
+            PickerIntakeResult(queued, uris.size, unreadable)
+        }
 
     /**
      * Take a share intent and put every shared file / text into the queue.
@@ -228,47 +359,6 @@ class UploadQueue(
             ?: intent.`package`
             ?: "another app"
         val queued = mutableListOf<QueuedUpload>()
-        suspend fun queueText(text: String) {
-            // LINK-DUP AT INTAKE (1.0.50): a re-shared link must fail
-            // HERE, before any extraction or download — the extension's
-            // hasSavedLinkByUrl, same canonicalization, same active-only
-            // rule. Plain shared text is not a URL and skips the check.
-            val trimmed = text.trim()
-            if (isRealHttpUrl(trimmed)) {
-                val queuedDup = findQueuedLinkDuplicate(trimmed, list())
-                if (queuedDup != null) {
-                    throw LinkAlreadySavedException(
-                        "Already saved — this link is already waiting in your upload queue: ${trimmed.take(120)}",
-                    )
-                }
-                val checker = savedLinkChecker
-                if (checker != null) {
-                    // Neon unreachable / unconfigured is NOT a dup — the
-                    // check cannot run, so say so loudly and let the
-                    // share through; the upload itself still fails loudly
-                    // when Neon is really missing.
-                    val saved = runCatching { checker(trimmed) }
-                        .onFailure { Log.w(tag, "upload queue: link-dup check could not run (${it.message}) — sharing anyway") }
-                        .getOrNull()
-                    if (saved == true) {
-                        throw LinkAlreadySavedException(
-                            "Already saved — this link is already in your gallery: ${trimmed.take(120)}",
-                        )
-                    }
-                }
-            }
-            val item = QueuedUpload(
-                id = UUID.randomUUID().toString(),
-                fileName = text.take(80),
-                mimeType = "text/plain",
-                sizeBytes = text.length.toLong(),
-                sourceApp = sourceApp,
-                sourceText = text,
-                createdAtMs = System.currentTimeMillis(),
-            )
-            add(item)
-            queued.add(item)
-        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 @Suppress("DEPRECATION")
@@ -277,7 +367,7 @@ class UploadQueue(
                 if (stream != null) {
                     enqueueStream(stream, sourceApp)?.let { queued.add(it) }
                 } else if (text.isNotBlank()) {
-                    queueText(text)
+                    queued.add(queueTextItem(text, sourceApp))
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
@@ -298,7 +388,7 @@ class UploadQueue(
                 }
                 if (streams.isEmpty()) {
                     val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-                    if (text.isNotBlank()) queueText(text)
+                    if (text.isNotBlank()) queued.add(queueTextItem(text, sourceApp))
                 }
             }
         }
@@ -326,14 +416,20 @@ class UploadQueue(
         collectionName: String? = null,
         tags: List<String>? = null,
         vaultHostKeys: List<String>? = null,
+        /** every picked host (parity #7); null = just [destination] */
+        destinations: List<UploadDestination>? = null,
     ) {
+        val picked = destinations?.distinct()?.ifEmpty { listOf(destination) }
+            ?: listOf(destination)
         update(
             item.copy(
-                destination = destination,
+                destination = picked.first(),
+                destinations = picked,
                 title = title.ifBlank { item.title },
                 status = UploadStatus.QUEUED,
                 progress = 0,
                 error = "",
+                warning = "",
                 uploadToVault = uploadToVault,
                 collectionId = collectionId ?: item.collectionId,
                 collectionName = collectionName ?: item.collectionName,
@@ -386,7 +482,7 @@ class UploadQueue(
     }
 
     /** copy one shared stream into internal storage and queue it; null when it cannot be copied */
-    private suspend fun enqueueStream(uri: Uri, sourceApp: String): QueuedUpload? {
+    private suspend fun enqueueStream(uri: Uri, sourceApp: String, batchId: String = ""): QueuedUpload? {
         val id = UUID.randomUUID().toString()
         val mime = context.contentResolver.getType(uri).orEmpty()
             .ifBlank { "application/octet-stream" }
@@ -411,7 +507,12 @@ class UploadQueue(
                 UploadDestination.TERABOX
             },
             createdAtMs = System.currentTimeMillis(),
-            mimeTypeSource = "Share intent MIME type",
+            mimeTypeSource = if (sourceApp == "File picker") {
+                "File picker MIME type"
+            } else {
+                "Share intent MIME type"
+            },
+            batchId = batchId,
         )
         add(item)
         return item
@@ -429,6 +530,7 @@ class UploadQueue(
         names: List<String>,
         bundle: SceneBundleParts,
         sourceApp: String,
+        batchId: String = "",
     ): QueuedUpload? {
         val id = UUID.randomUUID().toString()
         val dir = queueDir(id).apply { mkdirs() }
@@ -453,6 +555,7 @@ class UploadQueue(
             mimeTypeSource = "File extension",
             bundleTextureFileName = bundle.textureName,
             bundleConfigFileName = bundle.configName,
+            batchId = batchId,
         )
         add(item)
         Log.d(tag, "upload queue: scene bundle queued (${bundle.spzName} + texture=${bundle.textureName} config=${bundle.configName})")

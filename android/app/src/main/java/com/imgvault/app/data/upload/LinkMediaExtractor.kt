@@ -69,19 +69,16 @@ import kotlin.coroutines.resume
  * 1. yt-dlp, merged bestvideo+bestaudio (mkv). A 403 on the video CDN
  *    (or an ffmpeg failure) retries once with single-stream `best`
  *    (`[RETRY_WITH_BEST_FORMAT]`, background.js ~3649).
- * 2. 2nd-method fallbacks (background.js ~5966-6610): Suno → loud
- *    failure (suno-resolve is not built on Android, see below);
- *    TeraBox → terabox-resolve (direct dlink via the TeraBox API,
- *    then a plain download); browser challenge (403 on the page
- *    fetch) → browser-resolve (direct media URL out of the rendered
- *    page, fed back to yt-dlp).
+ * 2. 2nd-method fallbacks (background.js ~5966-6610): Suno →
+ *    suno-resolve (`SunoApi.kt`, parity #9: clip lookup, official
+ *    download polling, then the labelled `[suno-encrypted]` 3rd
+ *    method — playback-license decrypt to .m4a); TeraBox →
+ *    terabox-resolve (direct dlink via the TeraBox API, then a
+ *    plain download); browser challenge (403 on the page fetch) →
+ *    browser-resolve (direct media URL out of the rendered page,
+ *    fed back to yt-dlp).
  * 3. Photo post: no video, but the page has og:image / twitter:image
  *    meta tags → the image file(s), same as 1.0.46.
- *
- * Suno-resolve is SKIPPED, not ported: it is a multi-step Suno API
- * flow (clip lookup + download polling + an encrypted-clip decrypt
- * through Suno's playback license endpoint). A Suno link fails loudly
- * saying so instead of failing with a generic yt-dlp error.
  */
 class LinkMediaExtractor(
     private val context: Context,
@@ -194,10 +191,8 @@ class LinkMediaExtractor(
             }
             // 2. 2nd-method fallbacks.
             if (isSunoUrl(url) && isSunoUnsupportedFailure(url, combined)) {
-                throw ImgVaultException(
-                    "yt-dlp has no native extractor for Suno, and suno-resolve is not built on Android yet — " +
-                        "share the audio file itself instead.",
-                )
+                Log.w(tag, "link extraction: [suno-resolve] yt-dlp has no Suno extractor — resolving via the Suno studio API (2nd method)")
+                return listOf(resolveSuno(url, cookies, item))
             }
             if (isTeraBoxUrl(url) && isTeraBoxUnsupportedFailure(url, combined)) {
                 Log.w(tag, "link extraction: [terabox-resolve] yt-dlp has no TeraBox extractor — resolving the direct media URL via the TeraBox API")
@@ -538,6 +533,55 @@ class LinkMediaExtractor(
         Log.d(tag, "link extraction: [rendered-image-resolve] ${candidates.size} image URL(s) from the rendered page")
         val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
         return downloadImages(candidates, pageUrl, cookieHeader, item, scraped.title)
+    }
+
+    /**
+     * Suno-resolve (parity #9): the labelled 2nd method after
+     * yt-dlp's Suno refusal. The session token comes from the
+     * collected cookies when one exists (WebView jar or synced
+     * desktop session); the encrypted tier works anonymously
+     * through Suno's guest license. The downloaded file lands in
+     * the queue dir under the resolver's name; provenance stays
+     * the original Suno page URL on the queue row.
+     */
+    private suspend fun resolveSuno(
+        url: String,
+        cookies: List<BrowserCookie>,
+        item: QueuedUpload,
+    ): File {
+        val token = pickSunoSessionToken(cookies)
+        val api = SunoApi(http)
+        val target = try {
+            api.resolve(url, token) { step ->
+                Log.w(tag, "link extraction: $step")
+            }
+        } catch (e: ImgVaultException) {
+            throw ImgVaultException(
+                "Download failed: yt-dlp has no native extractor for Suno, " +
+                    "and the 2nd method (suno-resolve) could not recover: ${e.message}",
+                e,
+            )
+        }
+        val dir = File(context.filesDir, "upload-queue/${item.id}").apply { mkdirs() }
+        val dest = File(dir, target.fileName)
+        return try {
+            when (target) {
+                is SunoResolveTarget.Direct -> api.downloadDirect(target, dest) { step ->
+                    Log.w(tag, "link extraction: $step")
+                }
+                is SunoResolveTarget.Encrypted -> {
+                    Log.w(tag, "link extraction: [suno-encrypted] encrypted stream — decrypting locally (3rd method)")
+                    api.downloadEncrypted(target, dest, token) { step ->
+                        Log.w(tag, "link extraction: $step")
+                    }
+                }
+            }
+        } catch (e: ImgVaultException) {
+            throw ImgVaultException(
+                "Download failed: the Suno ${target.sourceKind} tier failed: ${e.message}",
+                e,
+            )
+        }
     }
 
     /**
@@ -1209,20 +1253,7 @@ fun isTeraBoxUrl(url: String): Boolean = try {
     false
 }
 
-private val SUNO_DOMAINS_RE =
-    Regex("""(^|\.)(suno\.(?:com|ai)|sunoai\.ai)$""", RegexOption.IGNORE_CASE)
-
-/** `sunoApi.js` `extractSunoSongId`: /song|/s|/embed|/clip/<uuid> on a Suno host. */
-fun extractSunoSongId(url: String): String? {
-    val parsed = runCatching { URL(url) }.getOrNull() ?: return null
-    if (!SUNO_DOMAINS_RE.containsMatchIn(parsed.host)) return null
-    val match = Regex("""/(?:song|s|embed|clip)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})""", RegexOption.IGNORE_CASE)
-        .find(parsed.path) ?: return null
-    return match.groupValues[1].lowercase()
-}
-
-/** `sunoApi.js` `isSunoUrl`. */
-fun isSunoUrl(url: String): Boolean = extractSunoSongId(url) != null
+// Suno host / song-id helpers live in SunoApi.kt (parity #9).
 
 /**
  * A TeraBox link's file pointers (`teraBoxApi.js`
@@ -1469,7 +1500,10 @@ fun completeLinkExtraction(
     sizeBytes = file.length(),
     localFileName = file.name,
     title = file.nameWithoutExtension,
-    destination = defaultDestination,
+    // the pre-download multi-host pick survives extraction (#7);
+    // only a row with no pick takes the kind default
+    destination = destinations.firstOrNull() ?: defaultDestination,
+    destinations = destinations.ifEmpty { listOf(defaultDestination) },
     status = UploadStatus.QUEUED,
     mimeTypeSource = "File extension",
 )

@@ -3,6 +3,9 @@
 package com.imgvault.app.ui.gallery
 
 import android.util.Log
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
@@ -54,6 +58,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -132,6 +137,8 @@ fun GalleryScreen(
     onOpenTrash: () -> Unit = {},
     onOpenCollections: () -> Unit = {},
     onOpenItem: (MediaItem) -> Unit,
+    /** gallery intake queued a row — open the queue sheet on it (#5/#6) */
+    onQueuedItem: (String) -> Unit = {},
     collectionId: String? = null,
     collectionName: String? = null,
     /** a detail tag tap opens the gallery scoped to that exact tag (parity #22) */
@@ -218,6 +225,43 @@ fun GalleryScreen(
     var bulkVaultHosts by remember { mutableStateOf<List<String>>(listOf("terabox")) }
     var bulkTitle by remember { mutableStateOf("Bulk action") }
     val scope = rememberCoroutineScope()
+    var pasteOpen by remember { mutableStateOf(false) }
+    var pasteText by remember { mutableStateOf("") }
+    var pasteError by remember { mutableStateOf<String?>(null) }
+    var pasteBusy by remember { mutableStateOf(false) }
+    var intakeBusy by remember { mutableStateOf(false) }
+    val pickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        intakeBusy = true
+        scope.launch {
+            try {
+                val result = ServiceLocator.uploadQueue.enqueuePickedFiles(uris)
+                when {
+                    result.queued.isEmpty() -> Toast.makeText(
+                        context,
+                        "No picked file could be read — nothing was queued.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    result.unreadableFiles > 0 -> Toast.makeText(
+                        context,
+                        "${result.unreadableFiles} picked file(s) could not be read and were not queued.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                result.queued.firstOrNull()?.let { onQueuedItem(it.id) }
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "File picker intake failed: ${e.message ?: e::class.java.simpleName}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } finally {
+                intakeBusy = false
+            }
+        }
+    }
 
     fun exitSelection() {
         selectionMode = false
@@ -316,6 +360,15 @@ fun GalleryScreen(
                     OverflowMenu(
                         expanded = overflowOpen,
                         onDismiss = { overflowOpen = false },
+                        onAddFiles = {
+                            overflowOpen = false
+                            if (!intakeBusy) pickerLauncher.launch(arrayOf("*/*"))
+                        },
+                        onPasteUrl = {
+                            overflowOpen = false
+                            pasteError = null
+                            pasteOpen = true
+                        },
                         onOpenCollections = { overflowOpen = false; onOpenCollections() },
                         onOpenTrash = { overflowOpen = false; onOpenTrash() },
                         onOpenUpdate = { overflowOpen = false; onOpenUpdate() },
@@ -746,6 +799,62 @@ fun GalleryScreen(
         )
     }
 
+    if (pasteOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!pasteBusy) pasteOpen = false },
+            title = { Text("Paste URL") },
+            text = {
+                Column {
+                    Text(
+                        "The link queues exactly like a shared link — " +
+                            "you pick where it goes before anything downloads.",
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = pasteText,
+                        onValueChange = { pasteText = it; pasteError = null },
+                        label = { Text("https://…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    pasteError?.let { error ->
+                        Spacer(Modifier.height(10.dp))
+                        Text(error, color = Color(0xFFFF8A80))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !pasteBusy && pasteText.isNotBlank(),
+                    onClick = {
+                        pasteBusy = true
+                        pasteError = null
+                        scope.launch {
+                            try {
+                                val queued = ServiceLocator.uploadQueue
+                                    .enqueuePastedUrl(pasteText)
+                                pasteText = ""
+                                pasteOpen = false
+                                onQueuedItem(queued.id)
+                            } catch (e: Exception) {
+                                pasteError = e.message
+                                    ?: "That link could not be queued."
+                            } finally {
+                                pasteBusy = false
+                            }
+                        }
+                    },
+                ) { Text(if (pasteBusy) "Queueing…" else "Add link") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !pasteBusy,
+                    onClick = { pasteOpen = false },
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showTrashConfirm) {
         AlertDialog(
             onDismissRequest = { if (!trashing) showTrashConfirm = false },
@@ -830,11 +939,23 @@ private fun HeaderIconButton(
 private fun OverflowMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
+    onAddFiles: () -> Unit,
+    onPasteUrl: () -> Unit,
     onOpenCollections: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenUpdate: () -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text("Add files") },
+            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+            onClick = onAddFiles,
+        )
+        DropdownMenuItem(
+            text = { Text("Paste URL") },
+            leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+            onClick = onPasteUrl,
+        )
         DropdownMenuItem(
             text = { Text("Collections") },
             leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },

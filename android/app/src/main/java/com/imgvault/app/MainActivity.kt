@@ -255,6 +255,9 @@ fun AppRoot(
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    // gallery Add files / Paste URL (#5/#6) queue a row, then land
+    // on the queue with its sheet open — same auto-open as a share
+    var localAutoOpenItemId by remember { mutableStateOf<String?>(null) }
 
     // a link tile opens its URL in the browser, like the web gallery —
     // everything else opens the detail screen. When the URL cannot be
@@ -316,6 +319,10 @@ fun AppRoot(
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
                 onOpenItem = openItem,
+                onQueuedItem = { id ->
+                    localAutoOpenItemId = id
+                    openTab(Routes.QUEUE)
+                },
             )
         }
         composable(Routes.COLLECTIONS) {
@@ -343,6 +350,10 @@ fun AppRoot(
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
                 onOpenItem = openItem,
+                onQueuedItem = { id ->
+                    localAutoOpenItemId = id
+                    openTab(Routes.QUEUE)
+                },
                 collectionId = entry.arguments?.getString("collectionId"),
                 collectionName = entry.arguments?.getString("collectionName"),
             )
@@ -361,6 +372,10 @@ fun AppRoot(
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
                 onOpenItem = openItem,
+                onQueuedItem = { id ->
+                    localAutoOpenItemId = id
+                    openTab(Routes.QUEUE)
+                },
                 tag = entry.arguments?.getString("tag"),
             )
         }
@@ -370,8 +385,11 @@ fun AppRoot(
         composable(Routes.QUEUE) {
             QueueScreen(
                 onBack = { navController.popBackStack() },
-                autoOpenItemId = pendingShareItemId,
-                onAutoOpenConsumed = onShareItemConsumed,
+                autoOpenItemId = localAutoOpenItemId ?: pendingShareItemId,
+                onAutoOpenConsumed = {
+                    localAutoOpenItemId = null
+                    onShareItemConsumed()
+                },
             )
         }
         composable(Routes.VAULT) {

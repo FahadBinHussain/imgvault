@@ -37,7 +37,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
@@ -52,6 +51,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -102,6 +102,9 @@ import com.imgvault.app.data.collections.Collection
 import com.imgvault.app.data.withEdits
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.hostLabel
+import com.imgvault.app.data.upload.MissingHostRetryRunner
+import com.imgvault.app.data.upload.destinationForHostKey
+import com.imgvault.app.data.upload.missingHostRetryConfigFromSettings
 import com.imgvault.app.ui.common.BrandCard
 import com.imgvault.app.ui.common.BrandPageBackground
 import com.imgvault.app.ui.common.CardDivider
@@ -179,6 +182,12 @@ fun DetailScreen(
     var assignError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var downloadState by remember { mutableStateOf<DownloadState>(DownloadState.Idle) }
+    // parity #14: one missing-host retry at a time, progress + result
+    // named per host; success swaps the Ready item so the row flips
+    // Missing -> Stored in place
+    var retryHostKey by remember { mutableStateOf<String?>(null) }
+    var retryNote by remember { mutableStateOf<String?>(null) }
+    var retryFailed by remember { mutableStateOf(false) }
 
     // Download-to-device: the original file from the currently-playing /
     // shown source, into Downloads/ImgVault. One download at a time — a
@@ -196,6 +205,35 @@ fun DetailScreen(
                 downloadState = DownloadState.Failed(
                     e.message ?: "Download failed for an unknown reason.",
                 )
+            }
+        }
+    }
+
+    fun startHostRetry(item: MediaItem, hostKey: String) {
+        if (retryHostKey != null) return
+        val destination = destinationForHostKey(hostKey) ?: return
+        val context = ServiceLocator.appContextForWork()
+        retryHostKey = hostKey
+        retryFailed = false
+        retryNote = "Retrying ${hostLabel(hostKey)}…"
+        scope.launch {
+            try {
+                val updated = MissingHostRetryRunner.retry(
+                    context, item, destination,
+                ) { step -> retryNote = step }
+                if (currentId == item.id) {
+                    state = DetailLoadState.Ready(updated)
+                }
+                retryNote = "Stored on ${hostLabel(hostKey)}"
+                retryFailed = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                retryNote = e.message
+                    ?: "The ${hostLabel(hostKey)} retry failed for an unknown reason."
+                retryFailed = true
+            } finally {
+                retryHostKey = null
             }
         }
     }
@@ -242,6 +280,8 @@ fun DetailScreen(
 
     fun navigateTo(id: String) {
         downloadState = DownloadState.Idle
+        retryNote = null
+        retryFailed = false
         editError = null
         currentId = id
     }
@@ -388,6 +428,10 @@ fun DetailScreen(
                             onDownload = onDownload,
                             onEdit = { showEdit = true },
                             onOpenTag = onOpenTag,
+                            retryHostKey = retryHostKey,
+                            retryNote = retryNote,
+                            retryFailed = retryFailed,
+                            onRetryHost = { hostKey -> startHostRetry(item, hostKey) },
                         )
                         Spacer(Modifier.height(18.dp))
                     }
@@ -1576,6 +1620,10 @@ private fun DetailSections(
     onDownload: (url: String, sourceKey: String) -> Unit,
     onEdit: () -> Unit = {},
     onOpenTag: (String) -> Unit = {},
+    retryHostKey: String? = null,
+    retryNote: String? = null,
+    retryFailed: Boolean = false,
+    onRetryHost: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     // parity #35: copy feedback, named — a copy that silently did
@@ -1717,7 +1765,10 @@ private fun DetailSections(
         }
     }
 
-    val hostCopies = detailHostCopies(item)
+    val hostCopies = detailHostCopies(
+        item,
+        missingHostRetryConfigFromSettings(),
+    )
     if (hostCopies.isNotEmpty()) {
         SectionLabel("Host copies")
         BrandCard {
@@ -1725,6 +1776,8 @@ private fun DetailSections(
                 if (index > 0) CardDivider(startIndentDp = 68)
                 HostCopyRowView(
                     copy = copy,
+                    retrying = retryHostKey == copy.key,
+                    retryBusy = retryHostKey != null,
                     onOpen = {
                         if (!openExternalUrl(context, copy.openUrl)) {
                             copyNote = "That link could not be opened: ${copy.openUrl}"
@@ -1732,6 +1785,27 @@ private fun DetailSections(
                     },
                     onCopy = { copyUrl("${copy.label} link", copy.openUrl) },
                     onDownload = { onDownload(copy.downloadUrl, copy.key) },
+                    onRetry = { onRetryHost(copy.key) },
+                )
+            }
+        }
+        retryNote?.let { note ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                if (retryHostKey != null) {
+                    CircularProgressIndicator(
+                        color = BrandColors.Accent,
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (retryFailed) StatusBad else BrandColors.Muted,
                 )
             }
         }
@@ -1788,6 +1862,9 @@ private fun HostCopyRowView(
     onOpen: () -> Unit,
     onCopy: () -> Unit,
     onDownload: () -> Unit,
+    retrying: Boolean = false,
+    retryBusy: Boolean = false,
+    onRetry: () -> Unit = {},
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,

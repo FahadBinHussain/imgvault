@@ -14,6 +14,7 @@ import androidx.work.workDataOf
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.ImgVaultException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -68,20 +69,29 @@ class UploadWorker(
             // the reason named, instead of the upload dying at the end
             // after the bytes went out. A host with no published cap
             // passes through and its own server rejection surfaces.
-            if (!item.uploadToVault) {
-                // Kind guard (1.0.70): a host picked before a link
-                // extraction revealed the real kind (audio picked
-                // ImgBB while the kind was unknown) fails HERE with
-                // the reason named — never uploads to a host that
-                // cannot take the file.
-                val pickedKind = uploadKindOf(item.mimeType, item.fileName)
-                if (!hostSupportsKind(item.destination, pickedKind)) {
-                    throw ImgVaultException(
-                        "${item.destination.name.lowercase()} cannot take ${pickedKind.article} — " +
-                            "open the queue row and pick a host that can.",
+            val pickedKind = uploadKindOf(item.mimeType, item.fileName)
+            // Multi-host partition (parity #7): hosts that cannot
+            // take this kind, or whose published cap cannot take
+            // this file, become named missing legs — the eligible
+            // hosts still upload. Zero eligible legs fails loudly
+            // in the upload itself, naming every reason.
+            val kindPartition = if (item.uploadToVault) {
+                DestinationKindPartition(item.effectiveDestinations, emptyList())
+            } else {
+                partitionDestinationsForKind(item.effectiveDestinations, pickedKind)
+            }
+            val legFailures = kindPartition.rejected.toMutableList()
+            val eligibleDestinations = kindPartition.eligible.filter { destination ->
+                try {
+                    checkHostUploadLimit(destination, file.length(), item.fileName, item.mimeType)
+                    true
+                } catch (e: Exception) {
+                    legFailures += HostLegFailure(
+                        destination,
+                        e.message ?: e::class.java.simpleName,
                     )
+                    false
                 }
-                checkHostUploadLimit(item.destination, file.length(), item.fileName, item.mimeType)
             }
             // Duplicate check — the extension's rule, same thresholds: block
             // the upload when the file (or a visually identical image) is
@@ -121,24 +131,27 @@ class UploadWorker(
                         "Turn the vault toggle off and pick uDrop, TeraBox or Telegram.",
                 )
             }
-            if (item.uploadToVault) {
-                uploadToVault(queue, item, file, title, metadata)
-            } else if (kind == UploadKind.SCENE) {
-                uploadScene(queue, item, file, title, metadata)
-            } else {
-                when (item.destination) {
-                    UploadDestination.TERABOX -> uploadToTeraBox(queue, item, file, title, metadata)
-                    UploadDestination.TELEGRAM -> uploadToTelegram(queue, item, file, title, metadata)
-                    UploadDestination.IMGBB -> uploadToImgbb(queue, item, file, title, metadata)
-                    UploadDestination.PIXVID -> uploadToPixvid(queue, item, file, title, metadata)
-                    UploadDestination.FILEMOON -> uploadToFilemoon(queue, item, file, title, metadata)
-                    UploadDestination.UDROP -> uploadToUdrop(queue, item, file, title, metadata)
+            val outcome = when {
+                item.uploadToVault -> {
+                    uploadToVault(queue, item, file, title, metadata)
+                    multiHostOutcome(item.effectiveDestinations, emptyList())
                 }
+                kind == UploadKind.SCENE -> uploadSceneMulti(
+                    queue, item, file, title, metadata,
+                    eligibleDestinations, legFailures,
+                )
+                else -> uploadMultiHost(
+                    queue, item, file, title, metadata,
+                    eligibleDestinations, legFailures,
+                )
             }
-            queue.update(item.copy(status = UploadStatus.DONE, progress = 100, error = ""))
+            if (!outcome.succeeded) {
+                throw ImgVaultException(outcome.failureLine)
+            }
+            queue.update(item.copy(status = UploadStatus.DONE, progress = 100, error = "", warning = outcome.warningLine))
             // the file now lives on the host — drop the local copy
             queue.queueDir(item.id).deleteRecursively()
-            val where = if (item.uploadToVault) "secret vault" else item.destination.name.lowercase()
+            val where = if (item.uploadToVault) "secret vault" else outcome.landed.joinToString(",") { it.name.lowercase() }
             Log.d(tag, "upload done: ${item.fileName} -> $where")
             Result.success()
         } catch (e: Exception) {
@@ -233,21 +246,70 @@ class UploadWorker(
         )
     }
 
-    private suspend fun uploadToTeraBox(
+    /**
+     * Multi-host upload (parity #7): every eligible picked host
+     * gets the file, one leg at a time; a failed leg is named and
+     * the rest continue. The row inserts ONCE with every landed
+     * copy. Partial success returns its warning; zero landed legs
+     * returns the failure outcome for the caller to throw.
+     */
+    private suspend fun uploadMultiHost(
         queue: UploadQueue,
         item: QueuedUpload,
         file: java.io.File,
         title: String,
         metadata: NewFileMetadata,
-    ) {
-        val uploader = com.imgvault.app.core.terabox.TeraBoxUploader(
-            ServiceLocator.teraBoxClient,
-            ServiceLocator.http,
-        )
-        val result = uploader.uploadFile(file, item.fileName) { uploaded, total ->
-            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-            runCatching { queue.update(item.copy(progress = pct)) }
+        destinations: List<UploadDestination>,
+        initialFailures: List<HostLegFailure>,
+    ): MultiHostUploadOutcome {
+        val failures = initialFailures.toMutableList()
+        val copies = mutableListOf<UploadedHostCopy>()
+        destinations.forEachIndexed { index, destination ->
+            try {
+                copies += uploadHostCopy(
+                    destination = destination,
+                    file = file,
+                    fileName = item.fileName,
+                    mimeType = item.mimeType,
+                    title = title,
+                    settings = ServiceLocator.settings,
+                    http = ServiceLocator.http,
+                    teraBoxUploader = com.imgvault.app.core.terabox.TeraBoxUploader(
+                        ServiceLocator.teraBoxClient,
+                        ServiceLocator.http,
+                    ),
+                ) { uploaded, total ->
+                    val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+                    val pct = if (destinations.isEmpty()) 0
+                    else ((index * 100 + legPct) / destinations.size)
+                    runCatching { queue.update(item.copy(progress = pct)) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += HostLegFailure(
+                    destination,
+                    e.message ?: e::class.java.simpleName,
+                )
+                Log.w(tag, "upload leg failed: ${item.fileName} -> $destination: ${e.message}")
+            }
         }
+        if (copies.isNotEmpty()) {
+            insertCopies(item, title, metadata, copies)
+        }
+        return multiHostOutcome(copies.map { it.destination }, failures)
+    }
+
+    /** the one gallery insert for a multi-host upload */
+    private suspend fun insertCopies(
+        item: QueuedUpload,
+        title: String,
+        metadata: NewFileMetadata,
+        copies: List<UploadedHostCopy>,
+        spzFileSize: Long? = null,
+        textureFileSize: Long? = null,
+        configJson: String? = null,
+    ) {
         ServiceLocator.galleryRepository.insertUploadedItem(
             id = "android-share-${item.id}",
             title = title,
@@ -256,11 +318,6 @@ class UploadWorker(
             sizeBytes = item.sizeBytes,
             isVideo = item.mimeType.startsWith("video/"),
             kind = uploadKindName(item),
-            teraboxPath = result.path,
-            teraboxFsId = result.fsId,
-            teraboxDirectUrl = result.dlink,
-            teraboxWatchUrl = "https://www.terabox.com/main?category=all&path=${result.path}",
-            thumbUrl = result.thumbUrl,
             sha256 = metadata.sha256,
             pHash = metadata.pHash,
             aHash = metadata.aHash,
@@ -275,261 +332,10 @@ class UploadWorker(
             exifJson = metadata.exifJson,
             collectionId = item.collectionId.ifBlank { null },
             tags = item.tags,
-        )
-    }
-
-    /**
-     * Telegram: mp4 goes out as sendVideo with the public CDN hotlink
-     * nested under `extra_metadata.videoHosts.telegram` (the
-     * extension's shape — a top-level-only URL is invisible to the
-     * grid); everything else goes as sendDocument under the 20 MB
-     * getFile gate (enforced in the uploader + the pre-flight check
-     * above). The method is picked from the file itself, never a
-     * silent fallback.
-     */
-    private suspend fun uploadToTelegram(
-        queue: UploadQueue,
-        item: QueuedUpload,
-        file: java.io.File,
-        title: String,
-        metadata: NewFileMetadata,
-    ) {
-        val settings = ServiceLocator.settings
-        val token = settings.telegramBotToken
-            ?: throw ImgVaultException("No Telegram bot token is configured — add it in Settings.")
-        val channel = settings.telegramChannel
-            ?: throw ImgVaultException("No Telegram channel is configured — add it in Settings.")
-        val result = TelegramUploader(ServiceLocator.http).upload(
-            token = token,
-            channelId = channel,
-            file = file,
-            fileName = item.fileName,
-            mimeType = item.mimeType,
-            caption = title,
-        ) { uploaded, total ->
-            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-            runCatching { queue.update(item.copy(progress = pct)) }
-        }
-        ServiceLocator.galleryRepository.insertUploadedItem(
-            id = "android-share-${item.id}",
-            title = title,
-            fileName = item.fileName,
-            mimeType = item.mimeType,
-            sizeBytes = item.sizeBytes,
-            isVideo = item.mimeType.startsWith("video/"),
-            kind = uploadKindName(item),
-            telegramFileId = result.fileId,
-            telegramMessageId = result.messageId,
-            telegramDirectUrl = result.directUrl,
-            telegramWatchUrl = result.watchUrl,
-            telegramThumbUrl = result.thumbUrl,
-            sha256 = metadata.sha256,
-            pHash = metadata.pHash,
-            aHash = metadata.aHash,
-            dHash = metadata.dHash,
-            width = metadata.width,
-            height = metadata.height,
-            sourcePageUrl = metadata.sourcePageUrl,
-            durationSec = metadata.durationSec,
-            fileTypeSource = metadata.fileTypeSource,
-            creationDate = metadata.creationDate,
-            creationDateSource = metadata.creationDateSource,
-            exifJson = metadata.exifJson,
-            collectionId = item.collectionId.ifBlank { null },
-            tags = item.tags,
-        )
-    }
-
-    /**
-     * ImgBB (1.0.46): the extension's image host. The key lives in
-     * Settings (SecureStore) — the app ships with zero secrets, so a
-     * missing key fails loudly naming the field instead of posting
-     * without one. ImgBB caps at 32 MB (enforced in the uploader).
-     */
-    private suspend fun uploadToImgbb(
-        queue: UploadQueue,
-        item: QueuedUpload,
-        file: java.io.File,
-        title: String,
-        metadata: NewFileMetadata,
-    ) {
-        val apiKey = ServiceLocator.settings.imgbbApiKey
-            ?: throw ImgVaultException("No ImgBB API key is configured — add it in Settings.")
-        val result = ImgbbUploader(ServiceLocator.http).uploadImage(apiKey, file) { uploaded, total ->
-            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-            runCatching { queue.update(item.copy(progress = pct)) }
-        }
-        ServiceLocator.galleryRepository.insertUploadedItem(
-            id = "android-share-${item.id}",
-            title = title,
-            fileName = item.fileName,
-            mimeType = item.mimeType,
-            sizeBytes = item.sizeBytes,
-            isVideo = false,
-            imgbbUrl = result.url,
-            imgbbDeleteUrl = result.deleteUrl,
-            imgbbThumbUrl = result.thumbUrl,
-            imgbbDisplayUrl = result.displayUrl,
-            sha256 = metadata.sha256,
-            pHash = metadata.pHash,
-            aHash = metadata.aHash,
-            dHash = metadata.dHash,
-            width = metadata.width,
-            height = metadata.height,
-            sourcePageUrl = metadata.sourcePageUrl,
-            durationSec = metadata.durationSec,
-            fileTypeSource = metadata.fileTypeSource,
-            creationDate = metadata.creationDate,
-            creationDateSource = metadata.creationDateSource,
-            exifJson = metadata.exifJson,
-            collectionId = item.collectionId.ifBlank { null },
-            tags = item.tags,
-        )
-    }
-
-    /**
-     * Pixvid: the extension's other image host (the modal offers it for
-     * images only). The key lives in Settings (SecureStore) — the app
-     * ships with zero secrets, so a missing key fails loudly naming
-     * the field instead of posting without one. Links nest under
-     * `extra_metadata.imageHosts.pixvid`, like ImgBB — a top-level
-     * pixvidUrl alone is invisible to the grid.
-     */
-    private suspend fun uploadToPixvid(
-        queue: UploadQueue,
-        item: QueuedUpload,
-        file: java.io.File,
-        title: String,
-        metadata: NewFileMetadata,
-    ) {
-        val apiKey = ServiceLocator.settings.pixvidApiKey
-            ?: throw ImgVaultException("No Pixvid API key is configured — add it in Settings.")
-        val result = PixvidUploader(ServiceLocator.http, apiKey).uploadImage(file, item.fileName) { uploaded, total ->
-            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-            runCatching { queue.update(item.copy(progress = pct)) }
-        }
-        ServiceLocator.galleryRepository.insertUploadedItem(
-            id = "android-share-${item.id}",
-            title = title,
-            fileName = item.fileName,
-            mimeType = item.mimeType,
-            sizeBytes = item.sizeBytes,
-            isVideo = false,
-            pixvidUrl = result.url,
-            pixvidDeleteUrl = result.deleteUrl,
-            pixvidDisplayUrl = result.displayUrl,
-            sha256 = metadata.sha256,
-            pHash = metadata.pHash,
-            aHash = metadata.aHash,
-            dHash = metadata.dHash,
-            width = metadata.width,
-            height = metadata.height,
-            sourcePageUrl = metadata.sourcePageUrl,
-            durationSec = metadata.durationSec,
-            fileTypeSource = metadata.fileTypeSource,
-            creationDate = metadata.creationDate,
-            creationDateSource = metadata.creationDateSource,
-            exifJson = metadata.exifJson,
-            collectionId = item.collectionId.ifBlank { null },
-            tags = item.tags,
-        )
-    }
-
-    /**
-     * Filemoon: the extension's default video host (GET the upload
-     * server, then POST the file; watch + direct URLs from the
-     * filecode). The key lives in Settings (SecureStore) — a missing
-     * key fails loudly naming the field. Links nest under
-     * `extra_metadata.videoHosts.filemoon`, like TeraBox — a top-level
-     * filemoonWatchUrl alone is invisible to the grid.
-     *
-     * The Filemoon account is DISABLED (restore appeal pending) — this
-     * is the port, never exercised live while the account stays down.
-     */
-    private suspend fun uploadToFilemoon(
-        queue: UploadQueue,
-        item: QueuedUpload,
-        file: java.io.File,
-        title: String,
-        metadata: NewFileMetadata,
-    ) {
-        val apiKey = ServiceLocator.settings.filemoonApiKey
-            ?: throw ImgVaultException("No Filemoon API key is configured — add it in Settings.")
-        val result = FilemoonUploader(ServiceLocator.http, apiKey).uploadVideo(file, item.fileName) { uploaded, total ->
-            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-            runCatching { queue.update(item.copy(progress = pct)) }
-        }
-        ServiceLocator.galleryRepository.insertUploadedItem(
-            id = "android-share-${item.id}",
-            title = title,
-            fileName = item.fileName,
-            mimeType = item.mimeType,
-            sizeBytes = item.sizeBytes,
-            isVideo = true,
-            filemoonWatchUrl = result.watchUrl,
-            filemoonDirectUrl = result.directUrl,
-            sha256 = metadata.sha256,
-            pHash = metadata.pHash,
-            aHash = metadata.aHash,
-            dHash = metadata.dHash,
-            width = metadata.width,
-            height = metadata.height,
-            sourcePageUrl = metadata.sourcePageUrl,
-            durationSec = metadata.durationSec,
-            fileTypeSource = metadata.fileTypeSource,
-            creationDate = metadata.creationDate,
-            creationDateSource = metadata.creationDateSource,
-            exifJson = metadata.exifJson,
-            collectionId = item.collectionId.ifBlank { null },
-            tags = item.tags,
-        )
-    }
-
-    /**
-     * uDrop: the extension's video host (API v2 — authorize with key1 +
-     * key2, upload, then the direct URL). Both keys live in Settings
-     * (SecureStore) — a missing one fails loudly naming the field.
-     * Links nest under `extra_metadata.videoHosts.udrop`, like TeraBox.
-     */
-    private suspend fun uploadToUdrop(
-        queue: UploadQueue,
-        item: QueuedUpload,
-        file: java.io.File,
-        title: String,
-        metadata: NewFileMetadata,
-    ) {
-        val key1 = ServiceLocator.settings.udropKey1
-            ?: throw ImgVaultException("No uDrop key 1 is configured — add it in Settings.")
-        val key2 = ServiceLocator.settings.udropKey2
-            ?: throw ImgVaultException("No uDrop key 2 is configured — add it in Settings.")
-        val result = UDropUploader(ServiceLocator.http, key1, key2).uploadVideo(file, item.fileName) { uploaded, total ->
-            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-            runCatching { queue.update(item.copy(progress = pct)) }
-        }
-        ServiceLocator.galleryRepository.insertUploadedItem(
-            id = "android-share-${item.id}",
-            title = title,
-            fileName = item.fileName,
-            mimeType = item.mimeType,
-            sizeBytes = item.sizeBytes,
-            isVideo = item.mimeType.startsWith("video/"),
-            kind = uploadKindName(item),
-            udropWatchUrl = result.watchUrl,
-            udropDirectUrl = result.directUrl,
-            sha256 = metadata.sha256,
-            pHash = metadata.pHash,
-            aHash = metadata.aHash,
-            dHash = metadata.dHash,
-            width = metadata.width,
-            height = metadata.height,
-            sourcePageUrl = metadata.sourcePageUrl,
-            durationSec = metadata.durationSec,
-            fileTypeSource = metadata.fileTypeSource,
-            creationDate = metadata.creationDate,
-            creationDateSource = metadata.creationDateSource,
-            exifJson = metadata.exifJson,
-            collectionId = item.collectionId.ifBlank { null },
-            tags = item.tags,
+            spzFileSize = spzFileSize,
+            textureFileSize = textureFileSize,
+            configJson = configJson,
+            hostCopies = copies,
         )
     }
 
@@ -542,28 +348,21 @@ class UploadWorker(
         }
 
     /**
-     * 3D scene upload (parity #1): the .spz (plus texture .webp /
-     * config .json when the bundle carried them) to the picked 3D
-     * host — uDrop, TeraBox or Telegram, the capability list's
-     * scene legs. The row is the extension's scene shape: kind
-     * `scene`, spz/texture/config columns, sceneFiles ids in extra.
-     * A host that cannot take a scene fails HERE with the reason
-     * named; a texture/config part that vanished from the queue
-     * dir fails loudly too — never a silently texture-less scene.
+     * 3D scene multi-host upload (parity #1 + #7): the bundle to
+     * every eligible 3D host (uDrop, TeraBox, Telegram), one row
+     * carrying every landed copy in sceneFiles. A texture/config
+     * part that vanished or does not parse fails the whole row
+     * loudly before any leg — never a silently texture-less scene.
      */
-    private suspend fun uploadScene(
+    private suspend fun uploadSceneMulti(
         queue: UploadQueue,
         item: QueuedUpload,
         file: java.io.File,
         title: String,
         metadata: NewFileMetadata,
-    ) {
-        if (!hostSupportsKind(item.destination, UploadKind.SCENE)) {
-            throw ImgVaultException(
-                "${item.destination.name.lowercase()} cannot take a 3D scene — " +
-                    "pick uDrop, TeraBox or Telegram in the queue.",
-            )
-        }
+        destinations: List<UploadDestination>,
+        initialFailures: List<HostLegFailure>,
+    ): MultiHostUploadOutcome {
         val dir = queue.queueDir(item.id)
         val textureFile = item.bundleTextureFileName.takeIf { it.isNotEmpty() }
             ?.let { java.io.File(dir, it) }
@@ -585,143 +384,48 @@ class UploadWorker(
                     "The scene config (${item.bundleConfigFileName}) is not valid JSON — fix it and re-share the bundle.",
                 )
         }
-        fun progress(part: Int, parts: Int): suspend (Long, Long) -> Unit = { uploaded, total ->
-            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-            runCatching { queue.update(item.copy(progress = ((part * 100 + pct) / parts))) }
+        val failures = initialFailures.toMutableList()
+        val copies = mutableListOf<UploadedHostCopy>()
+        destinations.forEachIndexed { index, destination ->
+            try {
+                copies += uploadSceneHostCopy(
+                    destination = destination,
+                    spzFile = file,
+                    spzFileName = item.fileName,
+                    textureFile = textureFile,
+                    textureFileName = item.bundleTextureFileName,
+                    title = title,
+                    settings = ServiceLocator.settings,
+                    http = ServiceLocator.http,
+                    teraBoxUploader = com.imgvault.app.core.terabox.TeraBoxUploader(
+                        ServiceLocator.teraBoxClient,
+                        ServiceLocator.http,
+                    ),
+                ) { uploaded, total ->
+                    val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+                    val pct = if (destinations.isEmpty()) 0
+                    else ((index * 100 + legPct) / destinations.size)
+                    runCatching { queue.update(item.copy(progress = pct)) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += HostLegFailure(
+                    destination,
+                    e.message ?: e::class.java.simpleName,
+                )
+                Log.w(tag, "scene upload leg failed: ${item.fileName} -> $destination: ${e.message}")
+            }
         }
-        val parts = if (textureFile != null) 2 else 1
-        var spzUrl = ""
-        var textureUrl = ""
-        var spzFileId = ""
-        var textureFileId = ""
-        var spzMessageId = 0L
-        var textureMessageId = 0L
-        var teraboxPath = ""
-        var teraboxFsId = ""
-        var teraboxDirectUrl = ""
-        var teraboxWatchUrl = ""
-        var udropWatchUrl = ""
-        var udropDirectUrl = ""
-        var telegramFileId = ""
-        var telegramMessageId = 0L
-        when (item.destination) {
-            UploadDestination.UDROP -> {
-                val key1 = ServiceLocator.settings.udropKey1
-                    ?: throw ImgVaultException("No uDrop key 1 is configured — add it in Settings.")
-                val key2 = ServiceLocator.settings.udropKey2
-                    ?: throw ImgVaultException("No uDrop key 2 is configured — add it in Settings.")
-                val uploader = UDropUploader(ServiceLocator.http, key1, key2)
-                val spz = uploader.uploadVideo(file, item.fileName, progress(0, parts))
-                spzUrl = spz.directUrl.ifEmpty { spz.watchUrl }
-                spzFileId = spz.fileId
-                udropWatchUrl = spz.watchUrl
-                udropDirectUrl = spz.directUrl
-                if (textureFile != null) {
-                    val texture = uploader.uploadVideo(
-                        textureFile, item.bundleTextureFileName, progress(1, parts),
-                    )
-                    textureUrl = texture.directUrl.ifEmpty { texture.watchUrl }
-                    textureFileId = texture.fileId
-                }
-            }
-            UploadDestination.TERABOX -> {
-                val uploader = com.imgvault.app.core.terabox.TeraBoxUploader(
-                    ServiceLocator.teraBoxClient,
-                    ServiceLocator.http,
-                )
-                val spz = uploader.uploadFile(file, item.fileName, progress(0, parts))
-                spzUrl = spz.dlink
-                spzFileId = spz.fsId
-                teraboxPath = spz.path
-                teraboxFsId = spz.fsId
-                teraboxDirectUrl = spz.dlink
-                teraboxWatchUrl = "https://www.terabox.com/main?category=all&path=${spz.path}"
-                if (textureFile != null) {
-                    val texture = uploader.uploadFile(
-                        textureFile, item.bundleTextureFileName, progress(1, parts),
-                    )
-                    textureUrl = texture.dlink
-                    textureFileId = texture.fsId
-                }
-            }
-            UploadDestination.TELEGRAM -> {
-                val token = ServiceLocator.settings.telegramBotToken
-                    ?: throw ImgVaultException("No Telegram bot token is configured — add it in Settings.")
-                val channel = ServiceLocator.settings.telegramChannel
-                    ?: throw ImgVaultException("No Telegram channel is configured — add it in Settings.")
-                val uploader = TelegramUploader(ServiceLocator.http)
-                val spz = uploader.upload(
-                    token = token,
-                    channelId = channel,
-                    file = file,
-                    fileName = item.fileName,
-                    mimeType = item.mimeType,
-                    caption = title,
-                    onProgress = progress(0, parts),
-                )
-                // telegram has no public direct column for documents —
-                // the post page is the stored URL, the ids in
-                // sceneFiles are the durable handle (extension shape)
-                spzUrl = spz.watchUrl
-                spzFileId = spz.fileId
-                spzMessageId = spz.messageId
-                telegramFileId = spz.fileId
-                telegramMessageId = spz.messageId
-                if (textureFile != null) {
-                    val texture = uploader.upload(
-                        token = token,
-                        channelId = channel,
-                        file = textureFile,
-                        fileName = item.bundleTextureFileName,
-                        mimeType = "image/webp",
-                        caption = "$title texture",
-                        onProgress = progress(1, parts),
-                    )
-                    textureUrl = texture.watchUrl
-                    textureFileId = texture.fileId
-                    textureMessageId = texture.messageId
-                }
-            }
-            else -> throw ImgVaultException(
-                "${item.destination.name.lowercase()} cannot take a 3D scene — " +
-                    "pick uDrop, TeraBox or Telegram in the queue.",
+        if (copies.isNotEmpty()) {
+            insertCopies(
+                item, title, metadata, copies,
+                spzFileSize = file.length(),
+                textureFileSize = textureFile?.length(),
+                configJson = configJson,
             )
         }
-        ServiceLocator.galleryRepository.insertUploadedItem(
-            id = "android-share-${item.id}",
-            title = title,
-            fileName = item.fileName,
-            mimeType = item.mimeType,
-            sizeBytes = item.sizeBytes,
-            isVideo = false,
-            kind = "scene",
-            teraboxPath = teraboxPath,
-            teraboxFsId = teraboxFsId,
-            teraboxDirectUrl = teraboxDirectUrl,
-            teraboxWatchUrl = teraboxWatchUrl,
-            telegramFileId = telegramFileId,
-            telegramMessageId = telegramMessageId,
-            udropWatchUrl = udropWatchUrl,
-            udropDirectUrl = udropDirectUrl,
-            sha256 = metadata.sha256,
-            sourcePageUrl = metadata.sourcePageUrl,
-            fileTypeSource = metadata.fileTypeSource,
-            creationDate = metadata.creationDate,
-            creationDateSource = metadata.creationDateSource,
-            exifJson = metadata.exifJson,
-            collectionId = item.collectionId.ifBlank { null },
-            tags = item.tags,
-            spzUrl = spzUrl,
-            spzFileSize = file.length(),
-            textureUrl = textureUrl,
-            textureFileSize = textureFile?.length(),
-            configJson = configJson,
-            sceneHostKey = item.destination.hostKey,
-            sceneSpzFileId = spzFileId,
-            sceneSpzMessageId = spzMessageId,
-            sceneTextureFileId = textureFileId,
-            sceneTextureMessageId = textureMessageId,
-        )
+        return multiHostOutcome(copies.map { it.destination }, failures)
     }
 
     /**

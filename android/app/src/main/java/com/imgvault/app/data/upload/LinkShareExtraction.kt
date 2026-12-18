@@ -53,7 +53,7 @@ suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
                 extra,
                 item.sourceApp,
                 item.sourceText,
-                imageMimeForFile(extra.name),
+                mimeForExtractedFile(extra.name),
                 UploadDestination.IMGBB,
                 // extra files inherit the sheet's collection/tag pick
                 // (parity #8) — it was stored on the row before the
@@ -61,6 +61,8 @@ suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
                 collectionId = ready.collectionId,
                 collectionName = ready.collectionName,
                 tags = ready.tags,
+                destinations = ready.effectiveDestinations,
+                batchId = ready.batchId,
             )
         }
         Log.d(
