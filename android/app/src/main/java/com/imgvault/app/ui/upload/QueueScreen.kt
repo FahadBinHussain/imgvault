@@ -75,7 +75,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -377,9 +379,6 @@ fun QueueScreen(
         onAutoOpenConsumed()
     }
 
-    val uploadingCount = items.count {
-        it.status == UploadStatus.UPLOADING || it.status == UploadStatus.EXTRACTING
-    }
     val hasFinished = items.any {
         it.status == UploadStatus.DONE || it.status == UploadStatus.FAILED
     }
@@ -392,11 +391,7 @@ fun QueueScreen(
         ) {
             TabPageHeader(
                 title = "Queue",
-                subtitle = when {
-                    items.isEmpty() -> "Nothing waiting"
-                    uploadingCount > 0 -> "${items.size} items · $uploadingCount uploading"
-                    else -> "${items.size} item${if (items.size == 1) "" else "s"} waiting"
-                },
+                subtitle = queueHeaderSubtitle(items),
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
                 actions = {
                     Box {
@@ -856,6 +851,24 @@ private fun QueueRow(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    // the link he shared (user order, 1.0.81) — from
+                    // the row's stored sourceText, so existing rows
+                    // show it too; direct file shares store no link
+                    // and show nothing. Tap copies the full URL.
+                    val sharedLink = queueSharedLink(item)
+                    if (sharedLink != null) {
+                        val clipboard = LocalClipboardManager.current
+                        Text(
+                            middleTruncate(sharedLink),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BrandColors.AccentSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable {
+                                clipboard.setText(AnnotatedString(sharedLink))
+                            },
+                        )
+                    }
                 }
                 when (item.status) {
                     UploadStatus.DONE -> Icon(
@@ -913,6 +926,37 @@ private fun QueueRow(
             }
         }
     }
+}
+
+/**
+ * Header counts only what is actually waiting/active (user bug,
+ * 1.0.81: "18 items waiting" over 18 uploaded rows — done rows
+ * were counted as waiting).
+ */
+internal fun queueHeaderSubtitle(items: List<QueuedUpload>): String {
+    if (items.isEmpty()) return "Nothing waiting"
+    val waiting = items.count { it.status == UploadStatus.QUEUED }
+    val active = items.count {
+        it.status == UploadStatus.UPLOADING || it.status == UploadStatus.EXTRACTING
+    }
+    val failed = items.count { it.status == UploadStatus.FAILED }
+    val parts = mutableListOf<String>()
+    if (waiting > 0) parts += "$waiting waiting"
+    if (active > 0) parts += "$active uploading"
+    if (failed > 0) parts += "$failed failed"
+    if (parts.isEmpty()) return "All uploaded"
+    return parts.joinToString(" · ")
+}
+
+/** the URL he shared, from the row's stored source text; null for direct file shares */
+internal fun queueSharedLink(item: QueuedUpload): String? =
+    com.imgvault.app.data.upload.extractFirstUrl(item.sourceText)
+
+/** middle-truncate so host + tail both stay visible */
+internal fun middleTruncate(text: String, maxLength: Int = 52): String {
+    if (text.length <= maxLength) return text
+    val keep = (maxLength - 1) / 2
+    return text.take(keep) + "…" + text.takeLast(maxLength - 1 - keep)
 }
 
 /** the row's second line — the real state, with the reason when it failed */

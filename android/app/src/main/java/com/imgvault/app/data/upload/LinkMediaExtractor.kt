@@ -220,13 +220,44 @@ class LinkMediaExtractor(
                     )
                 }
             }
-            // 3. Photo post: no video, but the page has images.
-            val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
             // The stale note rides on every failure message the user can
             // see from here on — the summary, the login-wall throw and the
             // no-media throw — never only in the log.
             val staleSuffix =
                 if (syncedUsed?.stale == true) " ${CookieSync.STALE_NOTE}" else ""
+            // 2b. Video-expectation gate (user bug, 1.0.81): a reel /
+            // watch URL is a VIDEO. When yt-dlp fails on it (Instagram
+            // login wall, stale synced cookies), the photo-post image
+            // fallback below used to download the og:image poster and
+            // insert it as an image — "Instagram.webp" in the queue
+            // where a reel should be. That silent degradation is
+            // banned: try the rendered page for a direct video URL
+            // (labelled 2nd method), else fail loudly naming the
+            // reason. The poster is never saved instead.
+            if (urlExpectsVideo(url)) {
+                val renderedVideo = try {
+                    val scraped = scrapeRenderedPage(url, cookies)
+                    scraped?.let { pickDirectMediaCandidate(it) }
+                        ?.takeIf { isDirectVideoUrl(it) }
+                } catch (e: Exception) {
+                    Log.w(tag, "link extraction: [rendered-video-resolve] scrape failed: ${e.message}")
+                    null
+                }
+                if (renderedVideo != null) {
+                    Log.w(tag, "link extraction: [rendered-video-resolve] yt-dlp failed on a video link — downloading the direct video URL from the rendered page (2nd method)")
+                    try {
+                        return listOf(runYtDlp(renderedVideo, cookiesFile, item, "bestvideo+bestaudio/best", merge = true))
+                    } catch (e: YtDlpFailure) {
+                        throw ImgVaultException(
+                            videoLinkFailureMessage(host, combined, staleSuffix) +
+                                " The 2nd method (rendered-video-resolve) also failed: ${e.message?.take(200)}",
+                        )
+                    }
+                }
+                throw ImgVaultException(videoLinkFailureMessage(host, combined, staleSuffix))
+            }
+            // 3. Photo post: no video, but the page has images.
+            val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
             // The plain fetch first — cheap, and it works for public
             // pages. A failure here is not the end: the rendered page,
             // logged in with the same cookies, may still expose the
@@ -1290,6 +1321,61 @@ fun parseTeraBoxTarget(url: String): TeraBoxTarget? {
     return TeraBoxTarget(path, fsId, fileName)
 }
 
+/**
+ * Does this URL promise a video? Reel/watch/shorts paths are
+ * video-only surfaces — extraction failure there must fail loudly,
+ * never degrade to the og:image poster (user bug, 1.0.81: an
+ * Instagram reel landed as "Instagram.webp"). Ambiguous post URLs
+ * (instagram.com/p/…, facebook.com/share/p/…) can be photo posts,
+ * so they keep the image fallback.
+ */
+fun urlExpectsVideo(url: String): Boolean {
+    val parsed = try {
+        java.net.URI(url)
+    } catch (_: Exception) {
+        return false
+    }
+    val host = parsed.host.orEmpty().lowercase().removePrefix("www.").removePrefix("m.")
+    val path = parsed.path.orEmpty().lowercase()
+    return when {
+        host == "instagram.com" ->
+            path.startsWith("/reel/") || path.startsWith("/reels/") || path.startsWith("/tv/")
+        host == "facebook.com" || host == "fb.watch" ->
+            host == "fb.watch" || path.startsWith("/reel/") || path.startsWith("/watch") ||
+                path.contains("/videos/")
+        host == "youtube.com" || host == "youtu.be" ->
+            host == "youtu.be" || path == "/watch" || path.startsWith("/shorts/") ||
+                path.startsWith("/live/")
+        host == "tiktok.com" -> path.contains("/video/")
+        else -> false
+    }
+}
+
+/** A direct media URL that is really a video stream, not a poster image. */
+fun isDirectVideoUrl(url: String): Boolean =
+    Regex("""\.(mp4|m3u8|mov|webm|mkv)(\?|#|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url)
+
+/**
+ * The loud failure for a video link whose video could not be
+ * downloaded. Names the cause and the fix; states plainly that the
+ * poster image was not saved instead.
+ */
+fun videoLinkFailureMessage(host: String, combined: String, staleSuffix: String): String {
+    val summary = summarizeYtDlpFailure(combined)
+    val cookieHint = when {
+        host.contains("instagram", ignoreCase = true) ->
+            " Instagram login cookies may have expired — push a fresh cookie sync from the extension, then tap Retry."
+        host.contains("facebook", ignoreCase = true) ->
+            " Facebook login may have expired — log in in Settings / push a fresh cookie sync from the extension, then tap Retry."
+        isRestrictedFailure(combined) ->
+            " The site wants a logged-in session — push a fresh cookie sync from the extension, then tap Retry."
+        else -> " Tap Retry to try again."
+    }
+    val cause = summary?.let { " $it" }.orEmpty()
+    return "This is a video link, but the video could not be downloaded.$cause" +
+        " The poster image was NOT saved instead.$cookieHint$staleSuffix"
+}
+
 /** The restricted / login-wall case of [summarizeYtDlpFailure]: the post needs a logged-in session. */
 fun isRestrictedFailure(combined: String): Boolean {
     val lower = combined.lowercase()
@@ -1297,6 +1383,11 @@ fun isRestrictedFailure(combined: String): Boolean {
         "log in for access" in lower ||
         "may not be comfortable for some audiences" in lower ||
         "sign in to confirm your age" in lower ||
+        // Instagram's login-wall shapes — without these the
+        // cookie-sync-refresh retry never ran for IG (1.0.81)
+        "login required" in lower ||
+        "empty media response" in lower ||
+        "requested content is not available" in lower ||
         Regex("""sign in to confirm you['’]?re not a bot""", RegexOption.IGNORE_CASE)
             .containsMatchIn(combined)
 }
@@ -1315,7 +1406,7 @@ fun summarizeYtDlpFailure(raw: String): String? {
             !trimmed.startsWith("[debug]", ignoreCase = true) &&
                 !Regex("""\[\w+\] Extracting URL""", RegexOption.IGNORE_CASE).containsMatchIn(line)
         }.joinToString("\n")
-    if (Regex("""raise_login_required|log in for access|may not be comfortable for some audiences""", RegexOption.IGNORE_CASE).containsMatchIn(details)) {
+    if (Regex("""raise_login_required|log in for access|may not be comfortable for some audiences|login required|empty media response|requested content is not available""", RegexOption.IGNORE_CASE).containsMatchIn(details)) {
         return "yt-dlp failed. This post is restricted and needs a logged-in session for that site — if it is Facebook, log in in Settings, then share it again."
     }
     if (details.contains("unable to extract universal data for rehydration", ignoreCase = true)) {

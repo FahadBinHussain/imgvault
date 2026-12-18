@@ -410,7 +410,7 @@ class UploadQueue(
                 val stream = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
                 if (stream != null) {
-                    enqueueStream(stream, sourceApp)?.let { queued.add(it) }
+                    enqueueStream(stream, sourceApp, sourceText = text)?.let { queued.add(it) }
                 } else if (text.isNotBlank()) {
                     queued.add(queueTextItem(text, sourceApp))
                 }
@@ -547,7 +547,7 @@ class UploadQueue(
     }
 
     /** copy one shared stream into internal storage and queue it; null when it cannot be copied */
-    private suspend fun enqueueStream(uri: Uri, sourceApp: String, batchId: String = ""): QueuedUpload? {
+    private suspend fun enqueueStream(uri: Uri, sourceApp: String, batchId: String = "", sourceText: String = ""): QueuedUpload? {
         val id = UUID.randomUUID().toString()
         val mime = context.contentResolver.getType(uri).orEmpty()
             .ifBlank { "application/octet-stream" }
@@ -563,6 +563,9 @@ class UploadQueue(
             mimeType = mime,
             sizeBytes = bytes,
             sourceApp = sourceApp,
+            // a file share can carry the post link as text — keep
+            // it on the row so the queue shows which link was shared
+            sourceText = sourceText,
             localFileName = name,
             title = name.substringBeforeLast('.'),
             // the extension's song default host (1.0.70)

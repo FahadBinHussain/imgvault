@@ -637,4 +637,62 @@ class LinkMediaExtractorTest {
         assertEquals("", extractionBatchId("", fileCount = 1) { "unused" })
         assertEquals("kept", extractionBatchId("kept", fileCount = 3) { "unused" })
     }
+
+    // --- video-expectation gate (1.0.81: reel must never become a poster image) ---
+
+    @Test
+    fun `instagram reel and tv urls expect video`() {
+        assertTrue(urlExpectsVideo("https://www.instagram.com/reel/DaBcDeFgHiJ/"))
+        assertTrue(urlExpectsVideo("https://instagram.com/reels/DaBcDeFgHiJ/"))
+        assertTrue(urlExpectsVideo("https://www.instagram.com/tv/DaBcDeFgHiJ/"))
+    }
+
+    @Test
+    fun `instagram photo post url does not force video`() {
+        assertFalse(urlExpectsVideo("https://www.instagram.com/p/DaBcDeFgHiJ/"))
+    }
+
+    @Test
+    fun `facebook youtube tiktok video urls expect video`() {
+        assertTrue(urlExpectsVideo("https://www.facebook.com/reel/123456"))
+        assertTrue(urlExpectsVideo("https://fb.watch/abc123/"))
+        assertTrue(urlExpectsVideo("https://www.youtube.com/watch?v=abc123"))
+        assertTrue(urlExpectsVideo("https://www.youtube.com/shorts/abc123"))
+        assertTrue(urlExpectsVideo("https://youtu.be/abc123"))
+        assertTrue(urlExpectsVideo("https://www.tiktok.com/@user/video/123456"))
+    }
+
+    @Test
+    fun `ambiguous and unknown urls do not force video`() {
+        assertFalse(urlExpectsVideo("https://www.facebook.com/share/p/abc123/"))
+        assertFalse(urlExpectsVideo("https://example.com/article"))
+        assertFalse(urlExpectsVideo("not a url"))
+    }
+
+    @Test
+    fun `direct video url check rejects poster images`() {
+        assertTrue(isDirectVideoUrl("https://cdn.example.com/v.mp4?token=1"))
+        assertTrue(isDirectVideoUrl("https://cdn.example.com/stream.m3u8"))
+        assertFalse(isDirectVideoUrl("https://scontent.cdninstagram.com/poster.webp"))
+        assertFalse(isDirectVideoUrl("https://scontent.cdninstagram.com/poster.jpg?x=.mp4"))
+    }
+
+    @Test
+    fun `instagram login wall is a restricted failure`() {
+        assertTrue(isRestrictedFailure("ERROR: [Instagram] Login required"))
+        assertTrue(isRestrictedFailure("empty media response"))
+        assertTrue(isRestrictedFailure("Requested content is not available"))
+    }
+
+    @Test
+    fun `video link failure names cookies and says poster not saved`() {
+        val msg = videoLinkFailureMessage(
+            "www.instagram.com",
+            "ERROR: [Instagram] Login required",
+            "",
+        )
+        assertTrue(msg.contains("poster image was NOT saved"))
+        assertTrue(msg.contains("Instagram login cookies may have expired"))
+        assertTrue(msg.contains("Retry"))
+    }
 }

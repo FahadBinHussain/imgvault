@@ -2661,3 +2661,44 @@ broken-copy plan in `MissingHostRetryTest` (+1). Suite 786
 @Test. CI is the verifier; live proof owed on phone: each host
 check against the real accounts, one broken re-upload, one
 orphan link, one orphan delete, Filemoon dismiss round-trip.
+
+## 1.0.81 — reel poster bug + queue link display (2026-12-18)
+
+**Root cause.** An Instagram reel shared to the app landed as
+"Instagram.webp" (image kind, uploaded to TeraBox). Extraction
+order was yt-dlp → 2nd-method fallbacks → photo-post image
+fallback, with no notion that a `/reel/` URL promises a video.
+When yt-dlp failed on the reel (IG login wall / stale synced
+cookies), the image fallback downloaded the og:image poster and
+inserted it as an image — silent degradation, exactly the banned
+class. `isRestrictedFailure` also missed Instagram's login-wall
+shapes ("Login required", "empty media response", "requested
+content is not available"), so the cookie-sync-refresh retry
+never ran for IG.
+
+**Fix.** `urlExpectsVideo(url)` classifies video-only surfaces
+(IG `/reel/` `/reels/` `/tv/`, FB reel/watch/videos + fb.watch,
+YouTube watch/shorts/live + youtu.be, TikTok `/video/`).
+Ambiguous post URLs (IG `/p/`, FB `/share/p/`) keep the image
+fallback — they can be photo posts. For a video-expectation URL
+whose yt-dlp run failed: labelled `[rendered-video-resolve]`
+2nd method (rendered page, seeded cookies, direct video URL
+only — `isDirectVideoUrl` rejects poster extensions), else a
+loud FAILED row via `videoLinkFailureMessage`: cause named,
+"poster image was NOT saved instead", cookie hint per host
+(IG: login cookies may have expired, push fresh sync, Retry).
+Image fallback never runs for these URLs.
+
+**Queue header + shared link.** Header subtitle counted every
+row as "waiting" ("18 items waiting" over 18 uploaded rows);
+`queueHeaderSubtitle` counts waiting/active/failed separately,
+all-done reads "All uploaded". Each queue row now shows the
+shared link (middle-truncated, tap copies full URL) from the
+row's stored `sourceText` — existing rows included; direct file
+shares store no link and show nothing. File+text shares
+previously dropped the text; `enqueueStream` now persists it as
+`sourceText`.
+
+**Tests:** `LinkMediaExtractorTest` +7 (classification, poster
+rejection, IG restricted shapes, failure message),
+`QueueHeaderTest` 6 (counts, shared-link mapping, truncate).
