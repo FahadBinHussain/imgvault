@@ -371,13 +371,14 @@ object MissingHostRetryRunner {
         context: Context,
         item: MediaItem,
         destination: UploadDestination,
-        onProgress: (String) -> Unit,
         /**
          * Resolve broken-copy re-upload: plan + source acquisition
          * run on the item with the dead destination blanked; the
          * landed copy overwrites the dead reference in place.
+         * Sits before [onProgress] so trailing-lambda callers bind.
          */
         replaceExisting: Boolean = false,
+        onProgress: (String) -> Unit,
     ): MediaItem {
         val effectiveItem = if (replaceExisting) {
             withoutHostCopy(item, destination)
