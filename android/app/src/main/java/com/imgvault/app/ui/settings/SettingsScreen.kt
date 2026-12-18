@@ -465,13 +465,11 @@ fun SettingsScreen(
                                         "and are never touched.",
                                 )
                                 NoteText(
-                                    if (cacheSizeBytes != null) {
+                                    cacheSizeBytes?.let { size ->
                                         "Cache now: " +
                                             com.imgvault.app.data.cache.AppCache
-                                                .formatBytes(cacheSizeBytes)
-                                    } else {
-                                        "Measuring cache…"
-                                    },
+                                                .formatBytes(size)
+                                    } ?: "Measuring cache…",
                                 )
                                 Button(
                                     onClick = viewModel::clearCache,
