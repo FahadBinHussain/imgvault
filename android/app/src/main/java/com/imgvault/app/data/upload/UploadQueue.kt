@@ -82,6 +82,17 @@ data class QueuedUpload(
      */
     val bundleTextureFileName: String = "",
     val bundleConfigFileName: String = "",
+    /**
+     * Collection + tags picked in the destination sheet (parity #8),
+     * stored on the row BEFORE any download so the worker, the
+     * extraction's extra files and a retry all apply the same pick.
+     * Empty = no collection / no tags, the pre-#8 behaviour. The
+     * name rides along only so the sheet can name the pick without
+     * a second lookup; the id is what the insert writes.
+     */
+    val collectionId: String = "",
+    val collectionName: String = "",
+    val tags: List<String> = emptyList(),
 ) {
     /** a share that carried only a URL / text, no file */
     val isLinkOnly: Boolean get() = localFileName.isEmpty() && sourceText.isNotBlank()
@@ -169,6 +180,10 @@ class UploadQueue(
         sourceText: String,
         mimeType: String,
         destination: UploadDestination,
+        /** the link row's sheet pick (parity #8) — extra files inherit it */
+        collectionId: String = "",
+        collectionName: String = "",
+        tags: List<String> = emptyList(),
     ): QueuedUpload {
         val item = QueuedUpload(
             id = UUID.randomUUID().toString(),
@@ -182,6 +197,9 @@ class UploadQueue(
             destination = destination,
             createdAtMs = System.currentTimeMillis(),
             mimeTypeSource = "File extension",
+            collectionId = collectionId,
+            collectionName = collectionName,
+            tags = tags,
         )
         val dest = File(queueDir(item.id).apply { mkdirs() }, file.name)
         if (!file.renameTo(dest)) {
@@ -301,6 +319,10 @@ class UploadQueue(
         destination: UploadDestination,
         title: String,
         uploadToVault: Boolean = false,
+        /** the sheet's collection/tag pick (parity #8); null = keep the row's */
+        collectionId: String? = null,
+        collectionName: String? = null,
+        tags: List<String>? = null,
     ) {
         update(
             item.copy(
@@ -310,6 +332,9 @@ class UploadQueue(
                 progress = 0,
                 error = "",
                 uploadToVault = uploadToVault,
+                collectionId = collectionId ?: item.collectionId,
+                collectionName = collectionName ?: item.collectionName,
+                tags = tags ?: item.tags,
             ),
         )
         val request = OneTimeWorkRequestBuilder<UploadWorker>()

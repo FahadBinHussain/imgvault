@@ -188,6 +188,69 @@ class GalleryRepositoryTest {
     }
 
     @Test
+    fun `insert stores the picked collection and tags`() {
+        // parity #8: the sheet's pick lands on the row; tags are
+        // normalized like the detail editor (trim, no dupes), and
+        // RETURNING id is what lets the caller count the collection
+        // only when the row actually landed
+        val (sql, params) = GalleryRepository.buildInsertUploadedItemQuery(
+            id = "android-share-q7",
+            title = "photo",
+            fileName = "photo.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 2048L,
+            isVideo = false,
+            extra = "{}",
+            now = "2026-12-18T10:00:00Z",
+            collectionId = "collection_123",
+            tags = listOf(" cat ", "Cat", "dhaka", ""),
+        )
+        assertTrue(sql.contains("tags, collection_id"))
+        assertTrue(sql.contains("returning id"))
+        assertEquals(JsonPrimitive("[\"cat\",\"dhaka\"]"), params[27])
+        assertEquals(JsonPrimitive("collection_123"), params[28])
+    }
+
+    @Test
+    fun `insert without a pick stores empty tags and null collection`() {
+        val (_, params) = build()
+        assertEquals(JsonPrimitive("[]"), params[27])
+        assertEquals(JsonNull, params[28])
+    }
+
+    @Test
+    fun `link insert stores the picked collection and tags`() {
+        val (sql, params) = GalleryRepository.buildInsertLinkItemQuery(
+            id = "android-share-q8",
+            linkUrl = "https://www.example.com/post",
+            pageTitle = "A post",
+            previewImageUrl = "",
+            faviconUrl = "",
+            now = "2026-12-18T10:00:00Z",
+            collectionId = "collection_123",
+            tags = listOf("read-later"),
+        )
+        assertTrue(sql.contains("collection_id"))
+        assertTrue(sql.contains("returning id"))
+        assertEquals(JsonPrimitive("[\"read-later\"]"), params[7])
+        assertEquals(JsonPrimitive("collection_123"), params[8])
+    }
+
+    @Test
+    fun `link insert without a pick stores empty tags and null collection`() {
+        val (_, params) = GalleryRepository.buildInsertLinkItemQuery(
+            id = "android-share-q9",
+            linkUrl = "https://www.example.com/post",
+            pageTitle = "A post",
+            previewImageUrl = "",
+            faviconUrl = "",
+            now = "2026-12-18T10:00:00Z",
+        )
+        assertEquals(JsonPrimitive("[]"), params[7])
+        assertEquals(JsonNull, params[8])
+    }
+
+    @Test
     fun `insert without exif stores null not empty object`() {
         val (_, params) = GalleryRepository.buildInsertUploadedItemQuery(
             id = "android-share-q6",

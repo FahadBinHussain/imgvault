@@ -145,10 +145,56 @@ object GalleryFilter {
         return counts
     }
 
+    /** one real tag and how many items carry it — the picker's row */
+    data class TagCount(val tag: String, val count: Int)
+
     /**
-     * The whole pipeline in the extension's order: collection scope, then
-     * search, then kind, then sort. The caller takes the kind counts from
-     * the searched list before this call if it shows them.
+     * Whether the item carries [tag] — exact, case-insensitive. A tag
+     * filter is not a search: "cat" must not pull in "category" the
+     * way the search box's substring match does.
+     */
+    fun MediaItem.hasTag(tag: String): Boolean {
+        val needle = tag.trim().lowercase()
+        if (needle.isEmpty()) return false
+        return tags.any { it.trim().lowercase() == needle }
+    }
+
+    /**
+     * The tag list, derived from the items themselves — never an
+     * invented catalogue. Case variants of one tag ("Cat" / "cat")
+     * are one row: the count adds up and the first-seen casing is
+     * the label. Order: most-used first, then A–Z, so the picker
+     * leads with the tags that actually hold things.
+     */
+    fun tagCounts(items: List<MediaItem>): List<TagCount> =
+        tagCountsOf(items.map { it.tags })
+
+    /** [tagCounts] over raw tag lists — the vault's decrypted tags ride the same rule */
+    fun tagCountsOf(tagsPerItem: List<List<String>>): List<TagCount> {
+        val byKey = LinkedHashMap<String, TagCount>()
+        for (tags in tagsPerItem) {
+            // one item counts once per tag, even if the row stored it twice
+            val seenInItem = mutableSetOf<String>()
+            for (raw in tags) {
+                val tag = raw.trim()
+                if (tag.isEmpty()) continue
+                val key = tag.lowercase()
+                if (!seenInItem.add(key)) continue
+                val current = byKey[key]
+                byKey[key] = TagCount(current?.tag ?: tag, (current?.count ?: 0) + 1)
+            }
+        }
+        return byKey.values.sortedWith(
+            compareByDescending<TagCount> { it.count }.thenBy { it.tag.lowercase() },
+        )
+    }
+
+    /**
+     * The whole pipeline in the extension's order: collection scope,
+     * then tag scope (parity #22 — the extension only searches tags;
+     * Android adds the exact-tag scope its detail chips tap into),
+     * then search, then kind, then sort. The caller takes the kind
+     * counts from the searched list before this call if it shows them.
      */
     fun applyFilters(
         items: List<MediaItem>,
@@ -156,9 +202,19 @@ object GalleryFilter {
         sortOrder: String,
         mediaFilter: String,
         collectionId: String?,
+        tag: String? = null,
     ): List<MediaItem> {
         require(mediaFilter in MEDIA_FILTERS) { "unknown media filter: $mediaFilter" }
-        val scoped = if (collectionId == null) items else items.filter { it.collectionId == collectionId }
+        val collectionScoped = if (collectionId == null) {
+            items
+        } else {
+            items.filter { it.collectionId == collectionId }
+        }
+        val scoped = if (tag.isNullOrBlank()) {
+            collectionScoped
+        } else {
+            collectionScoped.filter { it.hasTag(tag) }
+        }
         val searched = scoped.filter { it.matchesQuery(query) }
         val kindFiltered = if (mediaFilter == MEDIA_FILTER_ALL) {
             searched

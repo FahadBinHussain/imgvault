@@ -156,6 +156,8 @@ fun DetailScreen(
     itemId: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    /** a tag chip tap opens the gallery scoped to that exact tag (parity #22) */
+    onOpenTag: (String) -> Unit = {},
 ) {
     var reloadKey by remember { mutableIntStateOf(0) }
     // prev/next (parity #33) walks the list the grid handed over;
@@ -377,6 +379,7 @@ fun DetailScreen(
                             onAssign = { showAssign = true },
                             onDownload = onDownload,
                             onEdit = { showEdit = true },
+                            onOpenTag = onOpenTag,
                         )
                         Spacer(Modifier.height(18.dp))
                     }
@@ -1506,6 +1509,7 @@ private fun DetailSections(
     onAssign: () -> Unit,
     onDownload: (url: String, sourceKey: String) -> Unit,
     onEdit: () -> Unit = {},
+    onOpenTag: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     // parity #35: copy feedback, named — a copy that silently did
@@ -1588,9 +1592,11 @@ private fun DetailSections(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item.tags.forEach { tag ->
+                        // tap scopes the gallery to this exact tag (#22)
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = BrandColors.SurfaceVariant,
+                            modifier = Modifier.clickable { onOpenTag(tag) },
                         ) {
                             Text(
                                 text = tag,

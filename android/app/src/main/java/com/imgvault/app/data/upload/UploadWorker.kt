@@ -273,6 +273,8 @@ class UploadWorker(
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
             exifJson = metadata.exifJson,
+            collectionId = item.collectionId.ifBlank { null },
+            tags = item.tags,
         )
     }
 
@@ -333,6 +335,8 @@ class UploadWorker(
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
             exifJson = metadata.exifJson,
+            collectionId = item.collectionId.ifBlank { null },
+            tags = item.tags,
         )
     }
 
@@ -378,6 +382,8 @@ class UploadWorker(
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
             exifJson = metadata.exifJson,
+            collectionId = item.collectionId.ifBlank { null },
+            tags = item.tags,
         )
     }
 
@@ -424,6 +430,8 @@ class UploadWorker(
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
             exifJson = metadata.exifJson,
+            collectionId = item.collectionId.ifBlank { null },
+            tags = item.tags,
         )
     }
 
@@ -472,6 +480,8 @@ class UploadWorker(
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
             exifJson = metadata.exifJson,
+            collectionId = item.collectionId.ifBlank { null },
+            tags = item.tags,
         )
     }
 
@@ -518,6 +528,8 @@ class UploadWorker(
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
             exifJson = metadata.exifJson,
+            collectionId = item.collectionId.ifBlank { null },
+            tags = item.tags,
         )
     }
 
@@ -697,6 +709,8 @@ class UploadWorker(
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
             exifJson = metadata.exifJson,
+            collectionId = item.collectionId.ifBlank { null },
+            tags = item.tags,
             spzUrl = spzUrl,
             spzFileSize = file.length(),
             textureUrl = textureUrl,

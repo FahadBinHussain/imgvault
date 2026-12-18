@@ -2122,3 +2122,62 @@ honest null, rational, date priority), GalleryRepositoryTest +2
 title/tag/date on the phone and seeing it stick after reopen,
 arrows walking a filtered gallery + the vault, and a fresh camera
 photo share showing EXIF rows in Technical.
+
+## 1.0.72 — parity batch 4: tag filter + collection/tag pick at upload (2026-12-18)
+
+**What:** gaps #22 (remaining legs) and #8 from
+`~/workspace/imgvault-parity-gaps.md`. Tag display/edit shipped in
+detail (1.0.67/1.0.71); search already matched tags (verified in
+`GalleryFilter.matchesQuery`, extension fields) and still does.
+
+**#22 Tag filter + visibility.** Gallery: a tag chips row under the
+kind chips — every real tag in the current collection scope with
+its count, most-used first, derived from the loaded items
+(`GalleryFilter.tagCounts`, case variants one row, an item counts
+once per tag; no tags anywhere = no row, never an invented
+catalogue). Tap scopes the grid to that EXACT tag (case-insensitive,
+never substring — "cat" does not pull "category" the way search
+does), tap again clears; the banner names the scope with a loud
+"Show all", same as the collection banner. Detail tag chips are
+tappable now: `gallery-tag/{tag}` opens the gallery scoped to it.
+Pipeline order: collection → tag → search → kind → sort; kind
+counts are taken over the collection+tag+searched set. Vault: tags
+were already inside the encrypted metadata and the list state
+already decrypts it — `VaultItem.tags` surfaces them (empty when
+unreadable, never guessed), the unlocked pane gets the same chips
+row + banner, and vault search matches tags too.
+
+**#8 Collection + tag pick at upload.** The destination sheet
+gains a Collection picker (existing collections with counts,
+"No collection", inline "New collection…" create — a failed load
+or create is named in the sheet, nothing silently selected) and a
+Tags entry (picked chips with remove, free entry comma-splitting,
+existing-tag suggestions with counts from the gallery cache,
+typed-but-not-added text flushed on Upload/Save). The pick is
+stored on the queue row (`QueuedUpload.collectionId/Name/tags`,
+defaults keep old queue JSON decoding) BEFORE any download, so
+every sheet intake applies it: file, link extraction (extra files
+inherit the pick), save-as-link, scene, audio, vault. Defaults
+(none picked) = the old behaviour; dismiss still downloads
+nothing; pick-before-download unchanged. Inserts write the pick:
+gallery + link inserts gained `tags` (jsonb, normalized like the
+detail editor) + `collection_id` columns and `RETURNING id` — the
+collection count increments only when the row actually landed, so
+a retried worker / double-tap on ON CONFLICT DO NOTHING never
+counts twice. Vault upload: tags ride INSIDE the encrypted
+metadata (like a move-in's), `collection_id` is stored but the
+count does not move (vaulted items are excluded from it;
+move-out increments then — same as move-in keeping the id). A
+collection deleted between pick and insert fails the insert
+loudly on the FK; the row stays FAILED with the reason and the
+sheet can re-pick.
+
+**Tests:** GalleryFilterTest +6 (exact-tag scope, tag+collection
+combine, no-filter, counts derivation/casing/dedupe, empty,
+search-still-matches-tags), GalleryRepositoryTest +4 (upload/link
+insert pick shape + defaults), VaultUploadTest +2 (tags inside
+metadata + empty default), UploadQueuePickTest +2 (pick survives
+the queue JSON round-trip, pre-pick rows decode with no pick).
+CI is the verifier; live proof is a detail tag tap landing on a
+tag-scoped gallery, vault tag chips filtering, and a share picked
+into a collection + tags showing both on the landed item.

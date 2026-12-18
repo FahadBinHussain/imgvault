@@ -167,6 +167,48 @@ class VaultUploadTest {
     }
 
     @Test
+    fun `vault metadata json carries the picked tags inside the encryption`() {
+        // parity #8: sheet tags ride in the encrypted metadata,
+        // normalized like everywhere else — never a plaintext column
+        val json = parse(
+            buildVaultMetadataJson(
+                kind = "image",
+                isVideo = false,
+                fileName = "pic.jpg",
+                fileType = "image/jpeg",
+                sourcePageUrl = "",
+                creationDate = null,
+                width = null,
+                height = null,
+                durationSec = null,
+                tags = listOf(" cat ", "Cat", "dhaka"),
+            ),
+        )
+        assertEquals(
+            listOf("cat", "dhaka"),
+            json["tags"]?.jsonArray?.map { it.jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun `vault metadata json without a pick keeps empty tags`() {
+        val json = parse(
+            buildVaultMetadataJson(
+                kind = "image",
+                isVideo = false,
+                fileName = "pic.jpg",
+                fileType = "image/jpeg",
+                sourcePageUrl = "",
+                creationDate = null,
+                width = null,
+                height = null,
+                durationSec = null,
+            ),
+        )
+        assertEquals(emptyList<String>(), json["tags"]?.jsonArray?.map { it.jsonPrimitive.content })
+    }
+
+    @Test
     fun `vaulted extra json marks the row vaulted with every copy`() {
         val payload = buildVaultEncryptedPayload(
             copies = listOf(tbCopy(), tgCopy()),

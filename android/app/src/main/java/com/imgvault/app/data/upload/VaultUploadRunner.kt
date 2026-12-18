@@ -99,6 +99,7 @@ class VaultUploadRunner(
             height = height,
             durationSec = durationSec,
             exifJson = metadata.exifJson,
+            tags = item.tags,
         )
         val encryptedMetadata = VaultCrypto.encryptMetadata(masterKey, metadataJson)
         val payload = buildVaultEncryptedPayload(
@@ -120,6 +121,7 @@ class VaultUploadRunner(
             durationSec = durationSec,
             extraJson = extraJson,
             sourcePageUrl = metadata.sourcePageUrl,
+            collectionId = item.collectionId.ifBlank { null },
         )
         // Preview snapshot — best effort, never fails the upload.
         runCatching {

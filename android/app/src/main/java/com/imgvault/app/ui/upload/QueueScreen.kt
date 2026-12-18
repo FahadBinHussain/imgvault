@@ -26,10 +26,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Movie
@@ -98,12 +101,22 @@ import com.imgvault.app.ui.common.StatusOk
 import com.imgvault.app.ui.common.TabPageHeader
 import com.imgvault.app.ui.theme.BrandColors
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class QueueViewModel : ViewModel() {
     private val queue = ServiceLocator.uploadQueue
     val items = queue.items.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * The tags that already exist in the gallery (parity #8
+     * suggestions), most-used first, from the local cache — the
+     * sheet suggests real tags, never an invented catalogue.
+     */
+    val existingTags = ServiceLocator.galleryCache.observeAll()
+        .map { com.imgvault.app.ui.gallery.GalleryFilter.tagCounts(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val hasTelegramToken: Boolean get() = !ServiceLocator.settings.telegramBotToken.isNullOrBlank()
     val hasImgbbKey: Boolean get() = !ServiceLocator.settings.imgbbApiKey.isNullOrBlank()
     val hasPixvidKey: Boolean get() = !ServiceLocator.settings.pixvidApiKey.isNullOrBlank()
@@ -115,9 +128,19 @@ class QueueViewModel : ViewModel() {
     /** the vault toggle is only offered while the vault is unlocked (the key lives in memory) */
     val isVaultUnlocked: Boolean get() = ServiceLocator.vaultRepository.masterKey() != null
 
-    /** start (or re-start) the upload for one queued item */
-    fun startUpload(item: QueuedUpload, destination: UploadDestination, title: String, uploadToVault: Boolean = false) {
-        viewModelScope.launch { queue.startUpload(item, destination, title, uploadToVault) }
+    /** start (or re-start) the upload for one queued item, with the sheet's collection/tag pick (#8) */
+    fun startUpload(
+        item: QueuedUpload,
+        destination: UploadDestination,
+        title: String,
+        uploadToVault: Boolean = false,
+        collectionId: String? = null,
+        collectionName: String? = null,
+        tags: List<String>? = null,
+    ) {
+        viewModelScope.launch {
+            queue.startUpload(item, destination, title, uploadToVault, collectionId, collectionName, tags)
+        }
     }
 
     /** "Upload anyway" after a duplicate block — skips the check this once */
@@ -206,6 +229,7 @@ fun QueueScreen(
     onAutoOpenConsumed: () -> Unit = {},
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
+    val existingTags by viewModel.existingTags.collectAsStateWithLifecycle()
     var selected by remember { mutableStateOf<QueuedUpload?>(null) }
     var refreshingSession by remember { mutableStateOf(false) }
     var extracting by remember { mutableStateOf(false) }
@@ -337,8 +361,10 @@ fun QueueScreen(
         // file: refresh the TeraBox page context first when the upload
         // writes to TeraBox (or the vault), then enqueue the worker and
         // close the sheet.
-        val beginUpload: (QueuedUpload, UploadDestination, String, Boolean) -> Unit =
-            { ready, destination, title, uploadToVault ->
+        val beginUpload: (
+            QueuedUpload, UploadDestination, String, Boolean, String, String, List<String>,
+        ) -> Unit =
+            { ready, destination, title, uploadToVault, collectionId, collectionName, tags ->
                 if (destination == UploadDestination.TERABOX || uploadToVault) {
                     // TeraBox writes need a fresh page context (jsToken +
                     // bdstoken) — the vault save writes to TeraBox too, so
@@ -354,15 +380,15 @@ fun QueueScreen(
                         scope.launch {
                             runCatching { refresher.refresh(context) }
                             refreshingSession = false
-                            viewModel.startUpload(ready, destination, title, uploadToVault)
+                            viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags)
                             selected = null
                         }
                     } else {
-                        viewModel.startUpload(ready, destination, title, uploadToVault)
+                        viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags)
                         selected = null
                     }
                 } else {
-                    viewModel.startUpload(ready, destination, title, uploadToVault)
+                    viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags)
                     selected = null
                 }
             }
@@ -374,9 +400,10 @@ fun QueueScreen(
             filemoonAvailable = viewModel.hasFilemoonKey,
             udropAvailable = viewModel.hasUdropKeys,
             vaultUnlocked = viewModel.isVaultUnlocked,
+            existingTags = existingTags,
             onDismiss = { selected = null },
             refreshingSession = refreshingSession,
-            onUpload = { destination, title, uploadToVault ->
+            onUpload = { destination, title, uploadToVault, collectionId, collectionName, tags ->
                 if (item.needsExtractionBeforeUpload()) {
                     // Pre-download pick (1.0.59): the destination is
                     // already picked — extract NOW, then upload to it.
@@ -392,8 +419,26 @@ fun QueueScreen(
                     extracting = true
                     selected = item.copy(status = UploadStatus.EXTRACTING, error = "")
                     extractionScope.launch {
+                        // the collection/tag pick lands on the row
+                        // BEFORE the download (parity #8), so the
+                        // extraction's extra files inherit it and a
+                        // failed extraction keeps it for the retry
+                        ServiceLocator.uploadQueue.update(
+                            item.copy(
+                                collectionId = collectionId,
+                                collectionName = collectionName,
+                                tags = tags,
+                            ),
+                        )
                         try {
-                            extractLinkShare(context, item)
+                            extractLinkShare(
+                                context,
+                                item.copy(
+                                    collectionId = collectionId,
+                                    collectionName = collectionName,
+                                    tags = tags,
+                                ),
+                            )
                         } finally {
                             extracting = false
                         }
@@ -403,11 +448,17 @@ fun QueueScreen(
                         } else if (ready.status == UploadStatus.FAILED) {
                             selected = ready
                         } else {
-                            beginUpload(ready, destination, title, uploadToVault)
+                            beginUpload(
+                                ready, destination, title, uploadToVault,
+                                collectionId, collectionName, tags,
+                            )
                         }
                     }
                 } else {
-                    beginUpload(item, destination, title, uploadToVault)
+                    beginUpload(
+                        item, destination, title, uploadToVault,
+                        collectionId, collectionName, tags,
+                    )
                 }
             },
             onDelete = {
@@ -416,7 +467,7 @@ fun QueueScreen(
             },
             savingLink = savingLink,
             linkSaveError = linkSaveError,
-            onSaveLink = { typedTitle ->
+            onSaveLink = { typedTitle, collectionId, tags ->
                 // Save as link (parity #4): direct from the modal —
                 // the rendered-page preview scrape needs the Activity,
                 // and the work is one fetch + one insert. Dup re-check
@@ -445,6 +496,8 @@ fun QueueScreen(
                             pageTitle = typedTitle.ifBlank { scraped.title }.ifBlank { url },
                             previewImageUrl = scraped.previewImageUrl,
                             faviconUrl = faviconUrlFor(url),
+                            collectionId = collectionId.ifBlank { null },
+                            tags = tags,
                         )
                         viewModel.remove(item)
                         selected = null
@@ -621,16 +674,30 @@ private fun UploadSheet(
     udropAvailable: Boolean,
     vaultUnlocked: Boolean,
     onDismiss: () -> Unit,
-    onUpload: (UploadDestination, String, Boolean) -> Unit,
+    /** destination, title, vault, collection id, collection name, tags (parity #8) */
+    onUpload: (UploadDestination, String, Boolean, String, String, List<String>) -> Unit,
     onDelete: () -> Unit,
     refreshingSession: Boolean = false,
-    onSaveLink: (String) -> Unit = {},
+    /** title, collection id, tags (parity #8) */
+    onSaveLink: (String, String, List<String>) -> Unit = { _, _, _ -> },
     savingLink: Boolean = false,
     linkSaveError: String? = null,
+    existingTags: List<com.imgvault.app.ui.gallery.GalleryFilter.TagCount> = emptyList(),
 ) {
     var title by remember(item.id) { mutableStateOf(item.title) }
     var destination by remember(item.id) { mutableStateOf(item.destination) }
     var uploadToVault by remember(item.id) { mutableStateOf(item.uploadToVault) }
+    // collection + tag pick (parity #8) — starts from the row's
+    // stored pick, so a retry sheet shows what was chosen before
+    var collectionId by remember(item.id) { mutableStateOf(item.collectionId) }
+    var collectionName by remember(item.id) { mutableStateOf(item.collectionName) }
+    var pickedTags by remember(item.id) { mutableStateOf(item.tags) }
+    // typed-but-not-added tag text — flushed into the pick on
+    // Upload/Save so a typed tag is never silently dropped
+    var newTagText by remember(item.id) { mutableStateOf("") }
+    val effectiveTags = com.imgvault.app.data.normalizeEditTags(
+        pickedTags + newTagText.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+    )
     // Save-as-link mode (parity #4) — only for a link row with a URL
     var saveAsLink by remember(item.id) { mutableStateOf(false) }
     val canSaveLink = item.canSaveAsLink()
@@ -764,6 +831,24 @@ private fun UploadSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(14.dp))
+                // collection + tags (parity #8) — applies to every
+                // intake the sheet serves: file, link download,
+                // save-as-link, scene, audio, vault. None picked =
+                // the old behaviour, nothing forced.
+                CollectionTagPick(
+                    collectionId = collectionId,
+                    collectionName = collectionName,
+                    onCollectionPicked = { id, name ->
+                        collectionId = id
+                        collectionName = name
+                    },
+                    pickedTags = pickedTags,
+                    onTagsChanged = { pickedTags = it },
+                    newTagText = newTagText,
+                    onNewTagTextChanged = { newTagText = it },
+                    existingTags = existingTags,
+                )
+                Spacer(Modifier.height(14.dp))
                 if (!saveAsLink) {
                 for (option in options) {
                     DestinationRow(
@@ -811,8 +896,14 @@ private fun UploadSheet(
                 if (canUpload) {
                     Button(
                         onClick = {
-                            if (saveAsLink) onSaveLink(title)
-                            else onUpload(destination, title, uploadToVault)
+                            if (saveAsLink) {
+                                onSaveLink(title, collectionId, effectiveTags)
+                            } else {
+                                onUpload(
+                                    destination, title, uploadToVault,
+                                    collectionId, collectionName, effectiveTags,
+                                )
+                            }
                         },
                         enabled = if (saveAsLink) {
                             !savingLink
@@ -976,6 +1067,301 @@ private fun DestinationRow(
                     disabledUnselectedColor = BrandColors.Faint.copy(alpha = 0.5f),
                 ),
             )
+        }
+    }
+}
+
+/**
+ * Collection + tag pick for the destination sheet (parity #8) —
+ * the extension upload modal's picker: existing collections with
+ * an inline create, tag chips with existing-tag suggestions and
+ * free entry. A failed collections load is named in the sheet and
+ * the pick stays usable (None / the row's stored pick) — never a
+ * silently empty list pretending no collections exist. A failed
+ * create is named too, and nothing is selected on failure.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun CollectionTagPick(
+    collectionId: String,
+    collectionName: String,
+    onCollectionPicked: (String, String) -> Unit,
+    pickedTags: List<String>,
+    onTagsChanged: (List<String>) -> Unit,
+    newTagText: String,
+    onNewTagTextChanged: (String) -> Unit,
+    existingTags: List<com.imgvault.app.ui.gallery.GalleryFilter.TagCount>,
+) {
+    val scope = rememberCoroutineScope()
+    var collections by remember {
+        mutableStateOf<List<com.imgvault.app.data.collections.Collection>?>(null)
+    }
+    var collectionsError by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
+    var newCollectionName by remember { mutableStateOf("") }
+    var createError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        try {
+            collections = ServiceLocator.collectionsRepository.listCollections()
+        } catch (e: Exception) {
+            collectionsError = "Collections could not be loaded: " +
+                (e.message ?: e::class.java.simpleName)
+        }
+    }
+
+    fun addTags(raw: String) {
+        val added = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (added.isNotEmpty()) {
+            onTagsChanged(com.imgvault.app.data.normalizeEditTags(pickedTags + added))
+        }
+        onNewTagTextChanged("")
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "Collection",
+            style = MaterialTheme.typography.labelLarge,
+            color = BrandColors.Muted,
+        )
+        Spacer(Modifier.height(8.dp))
+        Box {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.04f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        Color.White.copy(alpha = 0.09f),
+                        RoundedCornerShape(16.dp),
+                    )
+                    .clickable { menuOpen = true },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = BrandColors.AccentSoft,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = when {
+                            collectionId.isEmpty() -> "No collection"
+                            collectionName.isNotBlank() -> collectionName
+                            else -> "Collection picked"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = BrandColors.OnBackground,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Change",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BrandColors.AccentSoft,
+                    )
+                }
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("No collection") },
+                    onClick = {
+                        onCollectionPicked("", "")
+                        menuOpen = false
+                    },
+                )
+                collections.orEmpty().forEach { collection ->
+                    DropdownMenuItem(
+                        text = { Text("${collection.name} · ${collection.imageCount}") },
+                        onClick = {
+                            onCollectionPicked(collection.id, collection.name)
+                            menuOpen = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("New collection…") },
+                    leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    onClick = {
+                        creating = true
+                        menuOpen = false
+                    },
+                )
+            }
+        }
+        collectionsError?.let { error ->
+            Spacer(Modifier.height(8.dp))
+            Text(error, style = MaterialTheme.typography.bodySmall, color = StatusBad)
+        }
+        if (creating) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newCollectionName,
+                    onValueChange = { newCollectionName = it },
+                    label = { Text("New collection name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandColors.Accent,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                        focusedContainerColor = Color.White.copy(alpha = 0.05f),
+                        unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                        focusedTextColor = BrandColors.OnBackground,
+                        unfocusedTextColor = BrandColors.OnBackground,
+                        cursorColor = BrandColors.AccentSoft,
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                Button(
+                    onClick = {
+                        val name = newCollectionName.trim()
+                        if (name.isEmpty()) {
+                            createError = "A collection name is required."
+                            return@Button
+                        }
+                        createError = null
+                        scope.launch {
+                            try {
+                                val created = ServiceLocator.collectionsRepository
+                                    .createCollection(name)
+                                collections = (collections.orEmpty() + created)
+                                    .sortedBy { it.name.lowercase() }
+                                onCollectionPicked(created.id, created.name)
+                                newCollectionName = ""
+                                creating = false
+                            } catch (e: Exception) {
+                                createError = "Collection was not created: " +
+                                    (e.message ?: e::class.java.simpleName)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF7C3AED),
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Create")
+                }
+            }
+            createError?.let { error ->
+                Spacer(Modifier.height(8.dp))
+                Text(error, style = MaterialTheme.typography.bodySmall, color = StatusBad)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "Tags",
+            style = MaterialTheme.typography.labelLarge,
+            color = BrandColors.Muted,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (pickedTags.isNotEmpty()) {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                pickedTags.forEach { tag ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = BrandColors.DeepPurple.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .border(1.dp, BrandColors.Accent, RoundedCornerShape(16.dp))
+                            .clickable { onTagsChanged(pickedTags - tag) },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                tag,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = BrandColors.OnBackground,
+                            )
+                            Icon(
+                                Icons.Filled.Clear,
+                                contentDescription = "Remove tag $tag",
+                                tint = BrandColors.Muted,
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .size(15.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = newTagText,
+                onValueChange = onNewTagTextChanged,
+                label = { Text("Add a tag") },
+                placeholder = { Text("comma separates several", color = BrandColors.Faint) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = BrandColors.Accent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                    focusedContainerColor = Color.White.copy(alpha = 0.05f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                    focusedTextColor = BrandColors.OnBackground,
+                    unfocusedTextColor = BrandColors.OnBackground,
+                    cursorColor = BrandColors.AccentSoft,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            OutlinedButton(
+                onClick = { addTags(newTagText) },
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text("Add")
+            }
+        }
+        // existing tags suggest themselves — tap adds, picked ones hide
+        val suggestions = existingTags
+            .filter { suggestion ->
+                pickedTags.none { it.equals(suggestion.tag, ignoreCase = true) }
+            }
+            .take(12)
+        if (suggestions.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                suggestions.forEach { suggestion ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White.copy(alpha = 0.04f),
+                        modifier = Modifier
+                            .border(
+                                1.dp,
+                                Color.White.copy(alpha = 0.09f),
+                                RoundedCornerShape(16.dp),
+                            )
+                            .clickable { addTags(suggestion.tag) },
+                    ) {
+                        Text(
+                            "#${suggestion.tag} · ${suggestion.count}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BrandColors.Muted,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

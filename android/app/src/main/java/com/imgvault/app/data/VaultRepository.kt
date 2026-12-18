@@ -7,6 +7,7 @@ import com.imgvault.app.core.crypto.VaultKeyBinding
 import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.core.neon.NeonClient
 import com.imgvault.app.core.neon.asBooleanOrFalse
+import com.imgvault.app.core.neon.asJsonListOrEmpty
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asLongOrNull
 import com.imgvault.app.core.neon.asTextOrEmpty
@@ -50,6 +51,12 @@ data class VaultItem(
     val durationLabel: String = "",
     /** the day the item belongs to in the feed ("2026-11-26") */
     val dayKey: String? = null,
+    /**
+     * the item's tags, out of the decrypted metadata (parity #22) —
+     * empty when the metadata could not be read, never guessed from
+     * the blank plaintext columns
+     */
+    val tags: List<String> = emptyList(),
 ) {
     /**
      * The tile's shape — the picture's own, never squashed into a square.
@@ -264,6 +271,7 @@ class VaultRepository(
                     meta?.get("duration").asTextOrEmpty().ifEmpty { item.duration },
                 ),
                 dayKey = dayKey,
+                tags = meta?.get("tags").asJsonListOrEmpty(),
             )
         }
         VaultLoadResult(items = items, failed = failed, total = items.size)

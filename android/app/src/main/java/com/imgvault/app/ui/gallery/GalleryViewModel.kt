@@ -103,6 +103,22 @@ class GalleryViewModel : ViewModel() {
     private val _collectionName = MutableStateFlow<String?>(null)
     val collectionName: StateFlow<String?> = _collectionName.asStateFlow()
 
+    /**
+     * The exact tag the grid is scoped to (parity #22), or null for
+     * no tag scope. Set from the tag chips row or a detail tag tap;
+     * the banner names it with a loud clear, like the collection.
+     */
+    private val _tagFilter = MutableStateFlow<String?>(null)
+    val tagFilter: StateFlow<String?> = _tagFilter.asStateFlow()
+
+    /**
+     * Every real tag in the current collection scope, with counts —
+     * derived from the loaded items, never an invented catalogue.
+     * Empty when nothing is tagged; the chips row then does not draw.
+     */
+    private val _tagCounts = MutableStateFlow<List<GalleryFilter.TagCount>>(emptyList())
+    val tagCounts: StateFlow<List<GalleryFilter.TagCount>> = _tagCounts.asStateFlow()
+
     init {
         viewModelScope.launch {
             // the stored preference decides the order AND the host the grid asks
@@ -263,6 +279,19 @@ class GalleryViewModel : ViewModel() {
         recompute()
     }
 
+    /** scope the feed to one exact tag; the banner names it */
+    fun setTagFilter(tag: String) {
+        require(tag.isNotBlank()) { "a tag filter needs a tag" }
+        _tagFilter.value = tag.trim()
+        recompute()
+    }
+
+    /** back to every tag — the banner goes away with the scope */
+    fun clearTagFilter() {
+        _tagFilter.value = null
+        recompute()
+    }
+
     private fun applySettings(settings: AppSettings) {
         _sortOrder.value = AppSettings.normalizeSortOrder(settings.sortOrder)
         _provider.value = settings.defaultGallerySource
@@ -271,10 +300,19 @@ class GalleryViewModel : ViewModel() {
     }
 
     private fun recompute() {
-        val scoped = if (_collectionId.value == null) {
+        val collectionScoped = if (_collectionId.value == null) {
             _loaded.value
         } else {
             _loaded.value.filter { it.collectionId == _collectionId.value }
+        }
+        // the tag picker lists the tags that exist in this scope
+        _tagCounts.value = GalleryFilter.tagCounts(collectionScoped)
+        val scoped = if (_tagFilter.value == null) {
+            collectionScoped
+        } else {
+            with(GalleryFilter) {
+                collectionScoped.filter { it.hasTag(_tagFilter.value.orEmpty()) }
+            }
         }
         val searched = with(GalleryFilter) { scoped.filter { it.matchesQuery(_query.value) } }
         _kindCounts.value = GalleryFilter.kindCounts(searched)
@@ -284,6 +322,7 @@ class GalleryViewModel : ViewModel() {
             sortOrder = _sortOrder.value,
             mediaFilter = _mediaFilter.value,
             collectionId = _collectionId.value,
+            tag = _tagFilter.value,
         )
     }
 }

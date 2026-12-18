@@ -490,6 +490,111 @@ class GalleryFilterTest {
         }
     }
 
+    // ------------------------------------------------------------------
+    // tags (parity #22) — exact-tag scope + the derived tag list
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `a tag filter shows only items carrying that exact tag`() {
+        val items = listOf(
+            item(id = "a", tags = listOf("cat")),
+            item(id = "b", tags = listOf("category")),
+            item(id = "c", tags = listOf("dog", "Cat")),
+            item(id = "d"),
+        )
+        // exact, not substring: "cat" must not pull in "category";
+        // case does not matter
+        assertEquals(
+            listOf("a", "c"),
+            ids(
+                GalleryFilter.applyFilters(
+                    items,
+                    query = "",
+                    sortOrder = AppSettings.SORT_NEWEST,
+                    mediaFilter = GalleryFilter.MEDIA_FILTER_ALL,
+                    collectionId = null,
+                    tag = "cat",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `tag and collection scopes combine`() {
+        val items = listOf(
+            item(id = "a", tags = listOf("cat"), collectionId = "collection_1"),
+            item(id = "b", tags = listOf("cat"), collectionId = "collection_2"),
+            item(id = "c", tags = listOf("dog"), collectionId = "collection_1"),
+        )
+        assertEquals(
+            listOf("a"),
+            ids(
+                GalleryFilter.applyFilters(
+                    items,
+                    query = "",
+                    sortOrder = AppSettings.SORT_NEWEST,
+                    mediaFilter = GalleryFilter.MEDIA_FILTER_ALL,
+                    collectionId = "collection_1",
+                    tag = "cat",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `no tag filter shows every item`() {
+        val items = listOf(item(id = "a", tags = listOf("cat")), item(id = "b"))
+        assertEquals(
+            listOf("a", "b"),
+            ids(
+                GalleryFilter.applyFilters(
+                    items,
+                    query = "",
+                    sortOrder = AppSettings.SORT_NEWEST,
+                    mediaFilter = GalleryFilter.MEDIA_FILTER_ALL,
+                    collectionId = null,
+                    tag = null,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `tag counts derive from real items most-used first`() {
+        val counts = GalleryFilter.tagCounts(
+            listOf(
+                item(id = "a", tags = listOf("cat", "dhaka")),
+                item(id = "b", tags = listOf("Cat")),
+                item(id = "c", tags = listOf("dhaka", "cat", "cat")),
+                item(id = "d"),
+            ),
+        )
+        // case variants are one row (first-seen casing), an item
+        // counts once per tag, most-used first
+        assertEquals(
+            listOf(
+                GalleryFilter.TagCount("cat", 3),
+                GalleryFilter.TagCount("dhaka", 2),
+            ),
+            counts,
+        )
+    }
+
+    @Test
+    fun `tag counts are empty when nothing is tagged`() {
+        assertEquals(
+            emptyList<GalleryFilter.TagCount>(),
+            GalleryFilter.tagCounts(listOf(item(id = "a"), item(id = "b", tags = listOf(" ")))),
+        )
+    }
+
+    @Test
+    fun `search still matches tags`() {
+        // the extension's searchable-tags leg, already shipped —
+        // pinned so the tag scope never replaces it
+        assertTrue(item(tags = listOf("riverside")).matchesQuery("river"))
+    }
+
     @Test
     fun `a mis-kinded mp3 row heals to audio on read`() {
         // pre-1.0.69 Android inserted yt-dlp audio as kind image,

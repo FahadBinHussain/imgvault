@@ -140,13 +140,19 @@ fun buildVaultMetadataJson(
     durationSec: Double?,
     /** EXIF JSON text (parity #38) — inside the encryption, never a plaintext column */
     exifJson: String? = null,
+    /** tags picked in the sheet (parity #8) — inside the encryption, like a move-in's */
+    tags: List<String> = emptyList(),
 ): String = buildJsonObject {
     put("kind", kind)
     put("isVideo", isVideo)
     if (isAudio) put("isAudio", true)
     put("pageTitle", "")
     put("description", "")
-    putJsonArray("tags") {}
+    putJsonArray("tags") {
+        for (tag in com.imgvault.app.data.normalizeEditTags(tags)) {
+            add(JsonPrimitive(tag))
+        }
+    }
     put("fileName", fileName)
     put("fileType", fileType)
     put("originalFileName", fileName)

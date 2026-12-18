@@ -227,9 +227,13 @@ object Routes {
     const val TRASH = "trash"
     const val COLLECTIONS = "collections"
     const val GALLERY_COLLECTION = "gallery-collection/{collectionId}/{collectionName}"
+    const val GALLERY_TAG = "gallery-tag/{tag}"
 
     fun detail(itemId: String) = "detail/$itemId"
     fun vaultDetail(itemId: String) = "vault-detail/$itemId"
+
+    /** the gallery scoped to one exact tag — encoded, a tag may hold a slash */
+    fun galleryForTag(tag: String) = "gallery-tag/${Uri.encode(tag)}"
 
     /**
      * The gallery scoped to one collection. The name is URI-encoded —
@@ -298,7 +302,8 @@ fun AppRoot(
         ServiceLocator.uploadQueue.items.map { it.isNotEmpty() }
     }.collectAsState(initial = false)
     val showBottomNav = currentRoute in BOTTOM_NAV_ROUTES ||
-        currentRoute == Routes.GALLERY_COLLECTION
+        currentRoute == Routes.GALLERY_COLLECTION ||
+        currentRoute == Routes.GALLERY_TAG
 
     Box(modifier = Modifier.fillMaxSize()) {
     NavHost(navController = navController, startDestination = Routes.GALLERY) {
@@ -340,6 +345,23 @@ fun AppRoot(
                 onOpenItem = openItem,
                 collectionId = entry.arguments?.getString("collectionId"),
                 collectionName = entry.arguments?.getString("collectionName"),
+            )
+        }
+        composable(
+            route = Routes.GALLERY_TAG,
+            arguments = listOf(
+                navArgument("tag") { type = NavType.StringType },
+            ),
+        ) { entry ->
+            GalleryScreen(
+                onOpenVault = { openTab(Routes.VAULT) },
+                onOpenSettings = { openTab(Routes.SETTINGS) },
+                onOpenUpdate = { navController.navigate(Routes.UPDATE) },
+                onOpenQueue = { openTab(Routes.QUEUE) },
+                onOpenTrash = { navController.navigate(Routes.TRASH) },
+                onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
+                onOpenItem = openItem,
+                tag = entry.arguments?.getString("tag"),
             )
         }
         composable(Routes.TRASH) {
@@ -393,6 +415,7 @@ fun AppRoot(
             DetailScreen(
                 itemId = itemId,
                 onBack = { navController.popBackStack() },
+                onOpenTag = { tag -> navController.navigate(Routes.galleryForTag(tag)) },
             )
         }
     }

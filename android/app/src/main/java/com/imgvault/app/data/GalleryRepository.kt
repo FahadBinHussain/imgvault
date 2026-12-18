@@ -21,6 +21,7 @@ import com.imgvault.app.data.vault.buildMoveInMediaUpdate
 import com.imgvault.app.data.vault.buildMoveOutUpdate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -477,6 +478,9 @@ class GalleryRepository(
         sceneTextureMessageId: Long = 0L,
         /** EXIF extracted at intake (parity #38) — JSON text for exif_metadata, null when none */
         exifJson: String? = null,
+        /** collection + tags picked in the destination sheet (parity #8) */
+        collectionId: String? = null,
+        tags: List<String> = emptyList(),
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val isAudio = kind == "audio"
@@ -634,8 +638,16 @@ class GalleryRepository(
             textureFileSize = textureFileSize,
             configJson = configJson,
             exifJson = exifJson,
+            collectionId = collectionId,
+            tags = tags,
         )
-        client().query(sql, params)
+        val inserted = client().query(sql, params)
+        // the collection count moves only when the row actually
+        // landed (parity #8): a retried worker hits ON CONFLICT DO
+        // NOTHING, returns no id, and must not count twice
+        if (inserted.isNotEmpty() && !collectionId.isNullOrBlank()) {
+            adjustCollectionCount(collectionId, 1)
+        }
     }
 
     /**
@@ -653,6 +665,9 @@ class GalleryRepository(
         pageTitle: String,
         previewImageUrl: String,
         faviconUrl: String,
+        /** collection + tags picked in the destination sheet (parity #8) */
+        collectionId: String? = null,
+        tags: List<String> = emptyList(),
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val (sql, params) = buildInsertLinkItemQuery(
@@ -662,8 +677,15 @@ class GalleryRepository(
             previewImageUrl = previewImageUrl,
             faviconUrl = faviconUrl,
             now = now,
+            collectionId = collectionId,
+            tags = tags,
         )
-        client().query(sql, params)
+        val inserted = client().query(sql, params)
+        // count moves only when the row landed — a double-tap hits
+        // ON CONFLICT DO NOTHING and must not count twice (#8)
+        if (inserted.isNotEmpty() && !collectionId.isNullOrBlank()) {
+            adjustCollectionCount(collectionId, 1)
+        }
     }
 
     /**
@@ -686,16 +708,23 @@ class GalleryRepository(
         durationSec: Double?,
         extraJson: String,
         sourcePageUrl: String,
+        /**
+         * Collection picked in the sheet (parity #8). Stored on the
+         * row like a move-in keeps it, but the count does NOT move —
+         * vaulted items are excluded from their collection count;
+         * move-out increments it then.
+         */
+        collectionId: String? = null,
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val sql = """
             insert into public.media_items
               (id, kind, is_video, is_link, page_title, file_name, file_size,
                file_type, file_type_source, internal_added_timestamp, creation_date,
-               duration, extra_metadata, source_page_url)
+               duration, extra_metadata, source_page_url, collection_id)
             values (${'$'}1, ${'$'}2, ${'$'}3, false, '', ${'$'}4, ${'$'}5,
                     'application/octet-stream', 'Encrypted vault item', ${'$'}6, ${'$'}7,
-                    ${'$'}8, ${'$'}9::jsonb, ${'$'}10)
+                    ${'$'}8, ${'$'}9::jsonb, ${'$'}10, ${'$'}11)
             on conflict (id) do nothing
         """.trimIndent()
         client().query(
@@ -711,6 +740,7 @@ class GalleryRepository(
                 if (durationSec != null) JsonPrimitive(durationSec) else JsonNull,
                 JsonPrimitive(extraJson),
                 JsonPrimitive(sourcePageUrl),
+                if (collectionId.isNullOrBlank()) JsonNull else JsonPrimitive(collectionId),
             ),
         )
     }
@@ -789,6 +819,8 @@ class GalleryRepository(
             textureFileSize: Long? = null,
             configJson: String? = null,
             exifJson: String? = null,
+            collectionId: String? = null,
+            tags: List<String> = emptyList(),
         ): Pair<String, List<JsonElement>> {
             val storedKind = kind.ifBlank { if (isVideo) "video" else "image" }
             val extension = fileName.substringAfterLast('.', "").lowercase()
@@ -816,15 +848,16 @@ class GalleryRepository(
                    source_image_url, source_page_url,
                    duration, file_type_source, creation_date_source,
                    spz_url, spz_file_size, texture_url, texture_file_size, config_json,
-                   exif_metadata)
+                   exif_metadata, tags, collection_id)
                 values (${'$'}1, ${'$'}2, ${'$'}3, false, ${'$'}4, ${'$'}5, ${'$'}6,
                         ${'$'}7, ${'$'}8, ${'$'}20, ${'$'}9::jsonb,
                         ${'$'}10, ${'$'}11, ${'$'}12, ${'$'}13, ${'$'}14, ${'$'}15,
                         ${'$'}16, ${'$'}17,
                         ${'$'}18, ${'$'}19, ${'$'}21,
                         ${'$'}22, ${'$'}23, ${'$'}24, ${'$'}25, ${'$'}26,
-                        ${'$'}27::jsonb)
+                        ${'$'}27::jsonb, ${'$'}28::jsonb, ${'$'}29)
                 on conflict (id) do nothing
+                returning id
             """.trimIndent()
             val params = listOf(
                 JsonPrimitive(id),
@@ -854,6 +887,13 @@ class GalleryRepository(
                 if (textureFileSize != null) JsonPrimitive(textureFileSize) else JsonNull,
                 if (configJson.isNullOrBlank()) JsonNull else JsonPrimitive(configJson),
                 if (exifJson.isNullOrBlank()) JsonNull else JsonPrimitive(exifJson),
+                // tags the way both platforms store them (jsonb array,
+                // normalized like the detail editor) + the picked
+                // collection, null when none was picked (parity #8)
+                JsonPrimitive(
+                    JsonArray(normalizeEditTags(tags).map { JsonPrimitive(it) }).toString(),
+                ),
+                if (collectionId.isNullOrBlank()) JsonNull else JsonPrimitive(collectionId),
             )
             return sql to params
         }
@@ -874,6 +914,8 @@ class GalleryRepository(
             previewImageUrl: String,
             faviconUrl: String,
             now: String,
+            collectionId: String? = null,
+            tags: List<String> = emptyList(),
         ): Pair<String, List<JsonElement>> {
             val sql = """
                 insert into public.media_items
@@ -882,14 +924,15 @@ class GalleryRepository(
                    internal_added_timestamp, creation_date, extra_metadata,
                    source_image_url, source_page_url,
                    link_url, link_url_canonical, link_preview_image_url,
-                   favicon_url, last_visited_at)
-                values (${'$'}1, 'link', false, true, ${'$'}2, '', '[]'::jsonb,
+                   favicon_url, last_visited_at, collection_id)
+                values (${'$'}1, 'link', false, true, ${'$'}2, '', ${'$'}8::jsonb,
                         '', null, '', '',
                         ${'$'}3, null, '{}'::jsonb,
                         '', '',
                         ${'$'}4, ${'$'}5, ${'$'}6,
-                        ${'$'}7, ${'$'}3)
+                        ${'$'}7, ${'$'}3, ${'$'}9)
                 on conflict (id) do nothing
+                returning id
             """.trimIndent()
             val params = listOf(
                 JsonPrimitive(id),
@@ -899,6 +942,10 @@ class GalleryRepository(
                 JsonPrimitive(canonicalizeLinkUrl(linkUrl)),
                 JsonPrimitive(previewImageUrl),
                 JsonPrimitive(faviconUrl),
+                JsonPrimitive(
+                    JsonArray(normalizeEditTags(tags).map { JsonPrimitive(it) }).toString(),
+                ),
+                if (collectionId.isNullOrBlank()) JsonNull else JsonPrimitive(collectionId),
             )
             return sql to params
         }

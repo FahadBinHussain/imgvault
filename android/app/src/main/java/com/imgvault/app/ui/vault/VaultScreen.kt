@@ -330,9 +330,18 @@ private fun UnlockedPane(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by remember { mutableStateOf(VaultKindFilter.ALL) }
+    // exact-tag scope (parity #22) — screen-local like the kind
+    // filter, so locking the vault drops it with the decrypted list
+    var tagFilter by remember { mutableStateOf<String?>(null) }
+    val tagCounts = com.imgvault.app.ui.gallery.GalleryFilter
+        .tagCountsOf(items.map { it.tags })
     val visible = items.filter { item ->
         item.matchesKind(filter) &&
-            (query.isBlank() || item.title.contains(query.trim(), ignoreCase = true))
+            (tagFilter == null ||
+                item.tags.any { it.trim().equals(tagFilter, ignoreCase = true) }) &&
+            (query.isBlank() ||
+                item.title.contains(query.trim(), ignoreCase = true) ||
+                item.tags.any { it.contains(query.trim(), ignoreCase = true) })
     }
 
     Column(modifier = modifier) {
@@ -400,6 +409,49 @@ private fun UnlockedPane(
                     selected = filter == entry,
                     onClick = { filter = entry },
                 )
+            }
+        }
+        // tag chips (parity #22): the decrypted tags that actually
+        // exist, with counts; tap scopes, tap again clears. An
+        // unreadable item carries no tags and never matches a scope.
+        if (tagCounts.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+            ) {
+                tagCounts.forEach { tagCount ->
+                    val selected = tagFilter?.equals(tagCount.tag, ignoreCase = true) == true
+                    VaultChip(
+                        label = "#${tagCount.tag}",
+                        count = tagCount.count,
+                        selected = selected,
+                        onClick = {
+                            tagFilter = if (selected) null else tagCount.tag
+                        },
+                    )
+                }
+            }
+        }
+        if (tagFilter != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "Viewing tag: $tagFilter",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BrandColors.OnBackground,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                androidx.compose.material3.TextButton(onClick = { tagFilter = null }) {
+                    Text("Show all")
+                }
             }
         }
         error?.let { message ->

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -124,6 +125,8 @@ fun GalleryScreen(
     onOpenItem: (MediaItem) -> Unit,
     collectionId: String? = null,
     collectionName: String? = null,
+    /** a detail tag tap opens the gallery scoped to that exact tag (parity #22) */
+    tag: String? = null,
     modifier: Modifier = Modifier,
     viewModel: GalleryViewModel = viewModel(),
 ) {
@@ -141,6 +144,8 @@ fun GalleryScreen(
     val kindCounts by viewModel.kindCounts.collectAsStateWithLifecycle()
     val activeCollectionId by viewModel.collectionId.collectAsStateWithLifecycle()
     val activeCollectionName by viewModel.collectionName.collectAsStateWithLifecycle()
+    val activeTag by viewModel.tagFilter.collectAsStateWithLifecycle()
+    val tagCounts by viewModel.tagCounts.collectAsStateWithLifecycle()
 
     // A collection opens the gallery already scoped to it — the route
     // carries the id and the name, and the ViewModel holds the scope
@@ -149,6 +154,14 @@ fun GalleryScreen(
     LaunchedEffect(collectionId) {
         if (collectionId != null) {
             viewModel.setCollectionFilter(collectionId, collectionName ?: collectionId)
+        }
+    }
+
+    // Same for a tag scope from a detail tag tap — the ViewModel
+    // holds it, the banner below names it with its clear.
+    LaunchedEffect(tag) {
+        if (!tag.isNullOrBlank()) {
+            viewModel.setTagFilter(tag)
         }
     }
 
@@ -385,6 +398,31 @@ fun GalleryScreen(
                 }
             }
 
+            // the tag scope, when one is active (parity #22) — named
+            // loudly with its clear, never a silently narrowed grid
+            if (activeTag != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp, top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.LocalOffer, contentDescription = null, tint = BrandColors.AccentSoft)
+                    Text(
+                        text = "Viewing tag: $activeTag",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BrandColors.OnBackground,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = viewModel::clearTagFilter) {
+                        Text("Show all")
+                    }
+                }
+            }
+
             // kind chips with counts over the searched set
             Row(
                 modifier = Modifier
@@ -400,6 +438,36 @@ fun GalleryScreen(
                         selected = mediaFilter == kind,
                         onClick = { viewModel.setMediaFilter(kind) },
                     )
+                }
+            }
+
+            // tag chips (parity #22): every real tag in scope with
+            // its count, most-used first; tap scopes the grid to
+            // that exact tag, tap again clears. No tags anywhere =
+            // no row, never an invented catalogue.
+            if (tagCounts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    tagCounts.forEach { tagCount ->
+                        val selected = activeTag?.equals(tagCount.tag, ignoreCase = true) == true
+                        KindChip(
+                            label = "#${tagCount.tag}",
+                            count = tagCount.count,
+                            selected = selected,
+                            onClick = {
+                                if (selected) {
+                                    viewModel.clearTagFilter()
+                                } else {
+                                    viewModel.setTagFilter(tagCount.tag)
+                                }
+                            },
+                        )
+                    }
                 }
             }
 
