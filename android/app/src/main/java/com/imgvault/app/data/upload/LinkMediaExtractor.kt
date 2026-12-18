@@ -778,7 +778,7 @@ class LinkMediaExtractor(
                         var mediaUrls=[];var push=function(v){if(typeof v==='string'&&v)mediaUrls.push(v);};
                         document.querySelectorAll('video, audio').forEach(function(el){if(el.currentSrc)push(el.currentSrc);if(el.src)push(el.src);el.querySelectorAll('source').forEach(function(s){push(s.src);});});
                         var metaImages=[];document.querySelectorAll('meta[property="og:image"],meta[property="og:image:secure_url"],meta[property="og:image:url"],meta[name="twitter:image"],meta[name="twitter:image:src"]').forEach(function(m){var c=m.getAttribute('content');if(c)metaImages.push(c);});
-                        var contentImages=[];document.querySelectorAll('img').forEach(function(im){var s=im.currentSrc||im.src;if(!s)return;contentImages.push({src:s,w:im.naturalWidth||im.width||0,h:im.naturalHeight||im.height||0});});
+                        var contentImages=[];document.querySelectorAll('img').forEach(function(im){var s=im.currentSrc||im.src;var bw=im.naturalWidth||im.width||0;var ss=im.getAttribute('srcset')||'';ss.split(',').forEach(function(part){var bits=part.trim().split(/\s+/);if(bits.length>=2){var m=/^(\d+)w$/.exec(bits[bits.length-1]);if(m&&parseInt(m[1],10)>bw){bw=parseInt(m[1],10);s=bits[0];}}});if(!s)return;contentImages.push({src:s,w:bw,h:im.naturalHeight||im.height||0});});
                         var html=(document.documentElement?document.documentElement.outerHTML:'').replace(/&amp;/g,'&');
                         var htmlUrls=(html.match(/https?:\/\/[^"'\s<>()]+/g)||[]).filter(function(c){return /\.(mp4|m3u8|webm|mkv)(\?|#|$)/i.test(c);});
                         return JSON.stringify({href:location.href,title:document.title||'',mediaUrls:mediaUrls.slice(0,200),htmlUrls:htmlUrls.slice(0,400),metaImages:metaImages.slice(0,20),contentImages:contentImages.slice(0,200)});
@@ -948,7 +948,25 @@ class LinkMediaExtractor(
         val files = mutableListOf<File>()
         for ((index, imageUrl) in imageUrls.withIndex()) {
             try {
-                files += downloadImage(imageUrl, pageUrl, cookies, item, pageTitle, index)
+                // 1.0.82: meta images off IG/FB are square-cropped
+                // thumbnails (366x366 webp for a full post photo).
+                // The CDN size/crop tokens come off first
+                // ([full-size-variant], labelled); a signed URL that
+                // refuses the rewrite falls back to the original,
+                // named in the log — never a silent thumb when the
+                // full image is reachable.
+                val fullSize = fullSizeCdnImageUrl(imageUrl)
+                files += if (fullSize != imageUrl) {
+                    try {
+                        Log.d(tag, "link extraction: [full-size-variant] trying the uncropped CDN variant of image ${index + 1}")
+                        downloadImage(fullSize, pageUrl, cookies, item, pageTitle, index)
+                    } catch (e: Exception) {
+                        Log.w(tag, "link extraction: [full-size-variant] refused (${e.message}) — downloading the original URL as served")
+                        downloadImage(imageUrl, pageUrl, cookies, item, pageTitle, index)
+                    }
+                } else {
+                    downloadImage(imageUrl, pageUrl, cookies, item, pageTitle, index)
+                }
             } catch (e: Exception) {
                 Log.w(tag, "link extraction: image ${index + 1} of ${imageUrls.size} failed: ${e.message}")
             }
@@ -1190,9 +1208,8 @@ fun pickRenderedImageCandidates(scraped: ScrapedMedia): List<String> {
         .filter { it.startsWith("http", ignoreCase = true) }
         .distinct()
         .take(MAX_LINK_IMAGES)
-    if (meta.isNotEmpty()) return meta
     val bad = Regex("""sprite|icon|logo|avatar|emoji|rsrc\.php|static\.xx\.fbcdn\.net""", RegexOption.IGNORE_CASE)
-    return scraped.contentImages
+    val filteredContent = scraped.contentImages
         .filter { img ->
             val src = normalize(img.src)
             src.startsWith("http", ignoreCase = true) &&
@@ -1201,10 +1218,27 @@ fun pickRenderedImageCandidates(scraped: ScrapedMedia): List<String> {
                 !bad.containsMatchIn(src) &&
                 img.width >= MIN_RENDERED_IMAGE_SIDE && img.height >= MIN_RENDERED_IMAGE_SIDE
         }
+    val content = filteredContent
         .sortedByDescending { it.width * it.height }
         .map { normalize(it.src) }
         .distinct()
         .take(1)
+    // 1.0.82: a single meta image with an explicit small size
+    // token (IG og:image = 366px square crop) loses to a clearly
+    // larger rendered content image (the full post photo, largest
+    // srcset candidate). Several meta images = a carousel — meta
+    // order stands. Unknown meta size = meta stands (parity).
+    if (meta.size == 1 && content.isNotEmpty()) {
+        val metaSide = cdnImageSizeSide(meta.first())
+        val biggest = filteredContent.maxByOrNull { it.width * it.height }
+        if (metaSide in 1 until 720 && biggest != null &&
+            biggest.width >= 720 && normalize(biggest.src) == content.first()
+        ) {
+            return content
+        }
+    }
+    if (meta.isNotEmpty()) return meta
+    return content
 }
 
 private fun resolutionOf(u: String): Int {
@@ -1478,7 +1512,12 @@ fun extractImageUrlsFromHtml(html: String, baseUrl: String = ""): List<String> {
             if (found.size >= MAX_LINK_IMAGES) return found.toList()
         }
     }
-    if (found.isNotEmpty()) return found.toList()
+    if (found.isNotEmpty()) {
+        // 1.0.82: the same photo often appears in the page JSON at
+        // full size while og:image carries the square-cropped
+        // thumb. Same file stem + a bigger size token wins.
+        return found.map { preferLargerHtmlVariant(it, html) }.distinct()
+    }
     val imgPattern = Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     for (m in imgPattern.findAll(html)) {
         val raw = m.groupValues[1].trim()
@@ -1488,6 +1527,70 @@ fun extractImageUrlsFromHtml(html: String, baseUrl: String = ""): List<String> {
         return listOf(url)
     }
     return emptyList()
+}
+
+
+/**
+ * The explicit pixel side a CDN image URL declares in its size
+ * tokens (`s366x366`, `p1080x1080`, `stp=dst-jpg_e35_s640x640`),
+ * or 0 when it declares none. 1.0.82: this is how a thumbnail
+ * meta image is told apart from a full-size one.
+ */
+fun cdnImageSizeSide(url: String): Int =
+    Regex("""[sp](\d{2,5})x(\d{2,5})""")
+        .findAll(url)
+        .maxOfOrNull { maxOf(it.groupValues[1].toInt(), it.groupValues[2].toInt()) }
+        ?: 0
+
+/**
+ * The uncropped/full-size variant of an IG/FB CDN image URL
+ * (1.0.82): the `stp` size + crop tokens (`s366x366`,
+ * `c0.08.1080.1080a`, `p1080x1080`) come off, format tokens
+ * (`dst-jpg_e35`) stay. Non-CDN URLs return unchanged. A signed
+ * URL may refuse the rewrite — callers fall back to the original
+ * loudly, so this never loses an image the original would get.
+ */
+fun fullSizeCdnImageUrl(url: String): String {
+    val host = hostOf(url).lowercase()
+    if (!host.contains("cdninstagram") && !host.contains("fbcdn")) return url
+    val qIndex = url.indexOf('?')
+    if (qIndex < 0) return url
+    val base = url.substring(0, qIndex)
+    val params = url.substring(qIndex + 1).split('&').mapNotNull { param ->
+        if (!param.startsWith("stp=")) return@mapNotNull param
+        val kept = param.removePrefix("stp=").split('_').filter { token ->
+            !Regex("""[sp]\d+x\d+.*""").matches(token) &&
+                !Regex("""c[\d.]+a?""").matches(token)
+        }
+        if (kept.isEmpty()) null else "stp=" + kept.joinToString("_")
+    }
+    return if (params.isEmpty()) base else base + "?" + params.joinToString("&")
+}
+
+/**
+ * A meta image URL upgraded to the largest same-file variant the
+ * page HTML itself carries (1.0.82): IG embeds `display_url` /
+ * srcset entries at 1080px next to a 366px og:image crop, same
+ * file stem, bigger size token. No bigger variant = unchanged.
+ */
+fun preferLargerHtmlVariant(metaUrl: String, html: String): String {
+    val stem = metaUrl.substringBefore('?').substringAfterLast('/')
+    if (stem.isBlank()) return metaUrl
+    val metaSide = cdnImageSizeSide(metaUrl)
+    if (metaSide >= 1080) return metaUrl
+    val unescaped = unescapeJsonUrl(html)
+    var best = metaUrl
+    var bestSide = metaSide
+    for (m in Regex("""https?://[^\s"'<>\\]+""").findAll(unescaped)) {
+        val candidate = m.value.trimEnd('.', ',', ')', ']')
+        if (candidate.substringBefore('?').substringAfterLast('/') != stem) continue
+        val side = cdnImageSizeSide(candidate)
+        if (side > bestSide) {
+            best = candidate
+            bestSide = side
+        }
+    }
+    return best
 }
 
 /** How many images one shared link may queue (a photo post can carry several). */

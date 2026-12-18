@@ -102,6 +102,7 @@ import com.imgvault.app.data.DetailEdits
 import com.imgvault.app.data.collections.Collection
 import com.imgvault.app.data.withEdits
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.model.detailMediaAspectRatio
 import com.imgvault.app.data.model.hostLabel
 import com.imgvault.app.data.share.CreatedShareLink
 import com.imgvault.app.data.upload.MissingHostRetryRunner
@@ -912,8 +913,6 @@ private fun ZoomableImage(
     // image modal ("Showing from X — Y has no link for this image").
     val link = item.displayImage(provider)
     val url = link?.url.orEmpty()
-    val preferredKey = provider.trim().lowercase()
-    val isFallback = link != null && link.sourceKey != preferredKey
     // Parity #34: detail walks the SAME candidate chain + heal as
     // the gallery tile (rememberHealedImage) — the full-size display
     // URL rides first so zoom never starts from a thumbnail, then
@@ -1024,14 +1023,6 @@ private fun ZoomableImage(
                     }
                 }
             }
-        }
-        if (isFallback && link != null) {
-            Text(
-                text = "Showing from ${hostLabel(link.sourceKey)} — ${hostLabel(preferredKey)} has no link for this image",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
         }
     }
 }
@@ -1624,10 +1615,16 @@ private fun DetailMediaCard(
         }
         return
     }
+    Column {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(item.aspectRatio.coerceIn(0.65f, 1.8f))
+            // 1.0.82: original aspect (clamped only at extremes the
+            // card cannot hold; the pane Fits, never Crops). The old
+            // 0.65..1.8 clamp plus the fallback note INSIDE this box
+            // squeezed a square image into a landscape strip with
+            // purple side bars — it read as a cut image.
+            .aspectRatio(detailMediaAspectRatio(item.width, item.height))
             .clip(RoundedCornerShape(20.dp))
             .background(BrandColors.SurfaceVariant),
     ) {
@@ -1678,6 +1675,20 @@ private fun DetailMediaCard(
                 )
             }
         }
+    }
+    // The fallback note lives BELOW the card (1.0.82) — inside the
+    // aspect box it stole height from the image itself.
+    val preferredKey = hosts.image.trim().lowercase()
+    if (!item.isVideo && !item.isAudio && !item.isScene &&
+        servingHost != null && servingHost != preferredKey
+    ) {
+        Text(
+            text = "Showing from ${hostLabel(servingHost)} — ${hostLabel(preferredKey)} has no link for this image",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
     }
 }
 

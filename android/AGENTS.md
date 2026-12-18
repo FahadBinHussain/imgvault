@@ -2702,3 +2702,28 @@ previously dropped the text; `enqueueStream` now persists it as
 **Tests:** `LinkMediaExtractorTest` +7 (classification, poster
 rejection, IG restricted shapes, failure message),
 `QueueHeaderTest` 6 (counts, shared-link mapping, truncate).
+
+## 1.0.82 — detail image cut + thumbnail-grade source (2026-12-18)
+
+**Verdict: both layers.** (1) UI: the detail media card clamped
+aspect to 0.65..1.8 AND the "Showing from X" fallback note lived
+INSIDE the aspect box, stealing height — a square image rendered
+in a landscape strip with purple side bars and read as cut. The
+card now uses `detailMediaAspectRatio` (original aspect, clamp
+0.5..2.0, pane Fits never Crops) and the note sits below the
+card. (2) Source: the stored file really was 366x366 / 6.6 KB —
+IG og:image is a square-cropped thumbnail and meta images always
+won over rendered content images; the 1x1 scrape WebView also
+picked the smallest srcset candidate. Fixes: scrape collects the
+largest srcset candidate; a single small-token meta image loses
+to a clearly larger rendered content image; `extractImageUrlsFromHtml`
+upgrades a meta thumb to the largest same-stem variant the page
+JSON carries; downloads try the uncropped CDN variant first
+(`[full-size-variant]`, stp size/crop tokens off, IG/FB CDNs
+only) and fall back to the original URL loudly when a signed URL
+refuses the rewrite. The existing 366px item is left alone —
+re-share / missing-host retry is the manual route to a full copy.
+
+**Tests:** `LinkMediaExtractorTest` +4 (size token, variant
+rewrite, meta-vs-content, html variant), `JustifiedLayoutTest`
+detail aspect assertions.

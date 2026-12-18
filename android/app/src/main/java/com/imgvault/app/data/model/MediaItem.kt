@@ -559,6 +559,20 @@ fun tileAspectRatio(width: Int?, height: Int?): Float {
         .coerceIn(MediaItem.MIN_ASPECT_RATIO, MediaItem.MAX_ASPECT_RATIO)
 }
 
+/**
+ * The detail media card shape (1.0.82): the item's ORIGINAL aspect,
+ * clamped only at extremes a phone card cannot hold (a 9:16 portrait
+ * and a 16:9 landscape both pass through untouched). Outside the
+ * clamp the pane letterboxes with ContentScale.Fit on the brand
+ * surface — content is never cropped to fill the card.
+ */
+fun detailMediaAspectRatio(width: Int?, height: Int?): Float {
+    val w = width ?: return MediaItem.DEFAULT_ASPECT_RATIO
+    val h = height ?: return MediaItem.DEFAULT_ASPECT_RATIO
+    if (w <= 0 || h <= 0) return MediaItem.DEFAULT_ASPECT_RATIO
+    return (w.toFloat() / h.toFloat()).coerceIn(0.5f, 2.0f)
+}
+
 /** one host's link bundle */
 @Serializable
 data class HostLink(

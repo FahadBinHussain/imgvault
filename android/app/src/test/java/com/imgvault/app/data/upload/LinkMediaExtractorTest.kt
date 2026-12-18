@@ -491,6 +491,58 @@ class LinkMediaExtractorTest {
         )
     }
 
+    // --- full-size image selection (1.0.82) ---
+
+    @Test
+    fun `cdn size side reads the explicit token`() {
+        assertEquals(366, cdnImageSizeSide("https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_s366x366_tt6"))
+        assertEquals(1080, cdnImageSizeSide("https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_p1080x1080"))
+        assertEquals(0, cdnImageSizeSide("https://scontent.xx.fbcdn.net/post.jpg"))
+    }
+
+    @Test
+    fun `full size variant drops size and crop tokens only on meta cdns`() {
+        assertEquals(
+            "https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_tt6&oh=abc",
+            fullSizeCdnImageUrl(
+                "https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_c0.08.1080.1080a_s366x366_tt6&oh=abc",
+            ),
+        )
+        assertEquals(
+            "https://cdn.example.com/photo.jpg?stp=dst-jpg_s366x366",
+            fullSizeCdnImageUrl("https://cdn.example.com/photo.jpg?stp=dst-jpg_s366x366"),
+        )
+    }
+
+    @Test
+    fun `small single meta loses to larger rendered content image`() {
+        val scraped = ScrapedMedia(
+            title = "photo post",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            metaImages = listOf(
+                "https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_s366x366_tt6",
+            ),
+            contentImages = listOf(
+                RenderedImage("https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_p1080x1350", 1080, 1350),
+            ),
+        )
+        assertEquals(
+            listOf("https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_p1080x1350"),
+            pickRenderedImageCandidates(scraped),
+        )
+    }
+
+    @Test
+    fun `larger same stem variant in html replaces the meta thumb`() {
+        val html = """<meta property="og:image" content="https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_s366x366_tt6" />""" +
+            """<script>{"display_url":"https:\/\/scontent.cdninstagram.com\/v\/photo.jpg?stp=dst-jpg_e35_p1080x1350"}</script>"""
+        assertEquals(
+            listOf("https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_p1080x1350"),
+            extractImageUrlsFromHtml(html),
+        )
+    }
+
     @Test
     fun `rendered meta images are deduped and capped`() {
         val scraped = ScrapedMedia(

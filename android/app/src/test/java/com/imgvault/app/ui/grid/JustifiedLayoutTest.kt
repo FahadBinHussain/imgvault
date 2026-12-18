@@ -9,6 +9,7 @@
 package com.imgvault.app.ui.grid
 
 import com.imgvault.app.core.time.isoDayOf
+import com.imgvault.app.data.model.detailMediaAspectRatio
 import com.imgvault.app.data.model.tileAspectRatio
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -199,6 +200,13 @@ class JustifiedLayoutTest {
         // extremes clamp, ordinary shapes do not
         assertEquals(0.4f, tileAspectRatio(100, 1000), 0.001f)
         assertEquals(3f, tileAspectRatio(3000, 100), 0.001f)
+        // detail card: original aspect, extremes clamp (1.0.82)
+        assertEquals(1f, detailMediaAspectRatio(366, 366), 0.001f)
+        assertEquals(1080f / 1920f, detailMediaAspectRatio(1080, 1920), 0.001f)
+        assertEquals(16f / 9f, detailMediaAspectRatio(1920, 1080), 0.001f)
+        assertEquals(0.5f, detailMediaAspectRatio(100, 1000), 0.001f)
+        assertEquals(2f, detailMediaAspectRatio(3000, 100), 0.001f)
+        assertEquals(1f, detailMediaAspectRatio(null, null), 0.001f)
         // nonsense ratios handed to the layout itself sanitize too
         assertEquals(1f, sanitizedTileRatio(0f), 0.001f)
         assertEquals(1f, sanitizedTileRatio(Float.NaN), 0.001f)
