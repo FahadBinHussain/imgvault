@@ -23,9 +23,9 @@ class SceneConfigTest {
         )
         val obj = Json.parseToJsonElement(flat!!).jsonObject
         assertEquals(3, obj["position"]!!.jsonArray.size)
-        assertEquals("4.5", obj["cameraRadius"]!!.jsonPrimitive.content)
-        assertEquals("9", obj["radius"]!!.jsonPrimitive.content)
-        assertEquals("12", obj["duration"]!!.jsonPrimitive.content)
+        assertEquals(4.5, obj["cameraRadius"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        assertEquals(9.0, obj["radius"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        assertEquals(12.0, obj["duration"]!!.jsonPrimitive.content.toDouble(), 0.0)
     }
 
     @Test
