@@ -39,7 +39,8 @@ import kotlinx.serialization.json.buildJsonObject
 enum class ExifValueKind { TEXT, INT, DOUBLE, RATIONAL, DATE }
 
 /** raw tag name → (exifr key, revive kind) */
-val EXIF_TAG_MAP: Map<String, Pair<String, ExifValueKind>> = mapOf(
+val EXIF_TAG_MAP: Map<String, Pair<String, ExifValueKind>> =
+    mapOf<String, Pair<String, ExifValueKind>>(
     ExifInterface.TAG_MAKE to ("Make" to ExifValueKind.TEXT),
     ExifInterface.TAG_MODEL to ("Model" to ExifValueKind.TEXT),
     ExifInterface.TAG_SOFTWARE to ("Software" to ExifValueKind.TEXT),
@@ -58,8 +59,8 @@ val EXIF_TAG_MAP: Map<String, Pair<String, ExifValueKind>> = mapOf(
     ExifInterface.TAG_FOCAL_LENGTH to ("FocalLength" to ExifValueKind.RATIONAL),
     ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM to
         ("FocalLengthIn35mmFilm" to ExifValueKind.INT),
-    ExifInterface.TAG_LENS_MAKE to ("LensMake" to ExifValueKind.TEXT),
-    ExifInterface.TAG_LENS_MODEL to ("LensModel" to ExifValueKind.TEXT),
+    "LensMake" to ("LensMake" to ExifValueKind.TEXT),
+    "LensModel" to ("LensModel" to ExifValueKind.TEXT),
     ExifInterface.TAG_FLASH to ("Flash" to ExifValueKind.INT),
     ExifInterface.TAG_WHITE_BALANCE to ("WhiteBalance" to ExifValueKind.INT),
     ExifInterface.TAG_METERING_MODE to ("MeteringMode" to ExifValueKind.INT),
