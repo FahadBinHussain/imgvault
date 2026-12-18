@@ -279,6 +279,9 @@ data class MediaItem(
         val preferred = preferredProvider.trim().lowercase()
         val order = listOf(preferred) + links.keys.filter { it != preferred }
         val candidates = mutableListOf<String>()
+        // a scene's texture is its picture (1.0.70) — first, before
+        // any host link that points at the .spz itself
+        if (isScene && textureUrl.isNotEmpty()) candidates += textureUrl
         for (key in order) {
             links[key]?.thumbnailUrl?.let { candidates += it }
         }
@@ -289,7 +292,7 @@ data class MediaItem(
             candidates += link.directUrl
         }
         candidates += videoThumbnailUrl
-        if (!isVideo) {
+        if (!isVideo && !isAudio && !isScene) {
             candidates += videoHosts["terabox"]?.directUrl.orEmpty()
         }
         candidates += sourceImageUrl

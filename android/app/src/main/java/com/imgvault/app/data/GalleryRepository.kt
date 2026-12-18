@@ -476,12 +476,12 @@ class GalleryRepository(
             // page as the direct link (no public CDN url exists); the
             // player skips t.me post pages (MediaItem.displayVideo),
             // exactly like the extension's video link picker.
-            if (ridesVideoHosts && telegramDirectUrl.isNotEmpty()) {
+            if (ridesVideoHosts && (telegramDirectUrl.isNotEmpty() || telegramWatchUrl.isNotEmpty())) {
                 if (telegramWatchUrl.isNotEmpty()) append(",\"telegramWatchUrl\":\"${telegramWatchUrl.replace("\"", "")}\"")
-                append(",\"telegramDirectUrl\":\"${telegramDirectUrl.replace("\"", "")}\"")
+                append(",\"telegramDirectUrl\":\"${telegramDirectUrl.ifEmpty { telegramWatchUrl }.replace("\"", "")}\"")
                 val hostJson = "{\"url\":\"${telegramWatchUrl.replace("\"", "")}\"," +
                     "\"watchUrl\":\"${telegramWatchUrl.replace("\"", "")}\"," +
-                    "\"directUrl\":\"${telegramDirectUrl.replace("\"", "")}\"," +
+                    "\"directUrl\":\"${telegramDirectUrl.ifEmpty { telegramWatchUrl }.replace("\"", "")}\"," +
                     "\"fileId\":\"$telegramFileId\"," +
                     "\"messageId\":\"$telegramMessageId\"," +
                     "\"thumbnailUrl\":\"${telegramThumbUrl.replace("\"", "")}\"}"

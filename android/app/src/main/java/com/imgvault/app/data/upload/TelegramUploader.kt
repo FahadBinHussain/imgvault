@@ -127,7 +127,16 @@ class TelegramUploader(private val http: OkHttpClient) {
             throw ImgVaultException("Telegram sendDocument returned no file_id (message $messageId).")
         }
         onProgress(size, size)
-        TelegramUploadResult(fileId = fileId, messageId = messageId, fileName = fileName)
+        // The post page is the document's stored URL (1.0.70): a
+        // scene/audio document row with no watch URL had an empty
+        // spz_url and no host-copy link at all. The durable handle
+        // stays fileId/messageId; playback skips t.me pages.
+        TelegramUploadResult(
+            fileId = fileId,
+            messageId = messageId,
+            fileName = fileName,
+            watchUrl = telegramPostPageUrl(channelId, messageId),
+        )
     }
 
     /**

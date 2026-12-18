@@ -168,7 +168,11 @@ fun shortUrl(url: String, maxLength: Int = 42): String {
  * host-copy card (their rows live in Source / File sections).
  */
 fun detailHostCopies(item: MediaItem): List<HostCopyRow> = when (item.mediaKind) {
-    "video", "audio" -> listOf("terabox", "telegram", "filemoon", "udrop")
+    "video" -> listOf("terabox", "telegram", "filemoon", "udrop")
+        .map { key -> hostCopyRow(item, key, video = true) }
+    // filemoon rejects audio — a song never has a filemoon copy,
+    // so the row would be a permanent fake Missing
+    "audio" -> listOf("terabox", "telegram", "udrop")
         .map { key -> hostCopyRow(item, key, video = true) }
     "image" -> listOf("pixvid", "imgbb", "terabox", "telegram")
         .map { key -> hostCopyRow(item, key, video = false) }

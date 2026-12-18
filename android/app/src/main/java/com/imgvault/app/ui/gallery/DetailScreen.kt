@@ -1125,6 +1125,7 @@ private fun isTeraBoxDlink(url: String): Boolean {
 
 private val MEDIA_FILE_ENDINGS = listOf(
     ".mp4", ".webm", ".m3u8", ".mov", ".m4v", ".mkv", ".mp3", ".m4a", ".ogv",
+    ".opus", ".flac", ".wav", ".ogg", ".oga", ".aac", ".m4b", ".weba", ".aif", ".aiff",
 )
 
 /**

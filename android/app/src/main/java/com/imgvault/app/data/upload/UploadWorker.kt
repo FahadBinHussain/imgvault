@@ -69,6 +69,18 @@ class UploadWorker(
             // after the bytes went out. A host with no published cap
             // passes through and its own server rejection surfaces.
             if (!item.uploadToVault) {
+                // Kind guard (1.0.70): a host picked before a link
+                // extraction revealed the real kind (audio picked
+                // ImgBB while the kind was unknown) fails HERE with
+                // the reason named — never uploads to a host that
+                // cannot take the file.
+                val pickedKind = uploadKindOf(item.mimeType, item.fileName)
+                if (!hostSupportsKind(item.destination, pickedKind)) {
+                    throw ImgVaultException(
+                        "${item.destination.name.lowercase()} cannot take ${pickedKind.article} — " +
+                            "open the queue row and pick a host that can.",
+                    )
+                }
                 checkHostUploadLimit(item.destination, file.length(), item.fileName, item.mimeType)
             }
             // Duplicate check — the extension's rule, same thresholds: block

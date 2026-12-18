@@ -2039,3 +2039,17 @@ LinkPreview +1 (favicon), SceneConfig +3 (flatten port). CI is the
 verifier; live proof is an mp3 share landing under the Audio chip
 with a playing detail, a shared link saved as a link item with
 preview, and a .spz (+texture/config) share uploading as a scene.
+
+## 1.0.70 — kind foundation fix-forwards (2026-12-18)
+
+Same-day audit of the 1.0.69 paths found: Telegram document uploads
+(audio/scene) stored no watch URL (empty `spz_url`, no host-copy
+link) — the document result now carries the t.me post page and the
+insert nests `videoHosts.telegram` for document rows too. Scene
+tiles lead with the texture; audio/scene tiles no longer try the
+TeraBox direct file as a picture. The worker kind-guards the picked
+host (a pre-download pick that cannot take the extracted kind fails
+loudly before bytes go out). Audio shares default to uDrop at
+intake. Detail audio host copies drop Filemoon (it rejects audio —
+a permanent fake Missing). Player direct-media endings cover the
+full audio extension list.

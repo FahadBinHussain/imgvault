@@ -375,6 +375,12 @@ class UploadQueue(
             sourceApp = sourceApp,
             localFileName = name,
             title = name.substringBeforeLast('.'),
+            // the extension's song default host (1.0.70)
+            destination = if (uploadKindOf(mime, name) == UploadKind.AUDIO) {
+                UploadDestination.UDROP
+            } else {
+                UploadDestination.TERABOX
+            },
             createdAtMs = System.currentTimeMillis(),
             mimeTypeSource = "Share intent MIME type",
         )
