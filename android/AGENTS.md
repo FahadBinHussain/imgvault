@@ -2181,3 +2181,59 @@ the queue JSON round-trip, pre-pick rows decode with no pick).
 CI is the verifier; live proof is a detail tag tap landing on a
 tag-scoped gallery, vault tag chips filtering, and a share picked
 into a collection + tags showing both on the landed item.
+
+## 1.0.73 — parity batch 5: 3D scene viewer (2026-12-18)
+
+**What:** gap #2 from `~/workspace/imgvault-parity-gaps.md`. Scene
+detail's "viewer not built yet" note is gone: the texture card (tap
+anywhere, or the View in 3D button) opens a full-screen viewer with
+touch orbit / pinch zoom / two-finger pan, reset + fullscreen
+(immersive) buttons, and the extension/web hint line. Prev/next is
+untouched — the viewer is an overlay on the detail screen and
+closing it lands back exactly where the walk was.
+
+**Route: bundled core, native bytes.** Rendering is the shared
+`packages/scene-viewer/index.js` (Spark splats + OrbitControls, the
+same core the extension page and web `/scene-viewer` run), bundled
+with three + Spark (both MIT) into one minified IIFE committed at
+`app/src/main/assets/scene-viewer/scene-viewer.js` (3.0 MB raw,
+~1.0 MB gzipped in the APK). `android/scene-viewer/` holds the host
+entry + vite config + rebuild README; CI stays Gradle-only, the
+asset is committed like any other. The web route was rejected: it
+would put scene URLs in a remote page and depend on the deployment
+being up; bundled works offline once the scene is cached.
+
+**Data layer mirrors the extension's host split.** The page only
+ever loads `https://imgvault.scene/scene-viewer.html?id=…&title=…`
+and every request is intercepted: page/bundle from assets,
+`/scene.spz` from the native cache file, `/scene-config.json` from
+the stored `config_json`, anything else 403 + log. No host URL or
+credential reaches the WebView. Bytes are downloaded NATIVELY first
+(`data/scene/SceneFileStore.kt`, plan in `SceneViewerLogic.kt`,
+extension `getSceneDirectUrl` parity): uDrop `/file/` link as-is
+(never stale), TeraBox fresh dlink minted from stored path/fs_id
+with the 1.0.63 session-refresh retry (stored dlink only as the
+labelled last resort), Telegram via Bot API `getFile` by the
+`sceneFiles` file id (20 MB cap named before the call). Progress is
+named per step with real byte counts; failures name host + HTTP
+status / mint reason / Telegram's description, with Retry — page
+side parse/renderer failures cross the `AndroidSceneBridge` and get
+the same loud treatment, never a black pane.
+
+**Cache:** `cacheDir/scene_cache`, keyed by item id + stored link +
+stored size (a re-upload never serves old bytes), validated before
+use (≥1 KB, not HTML, size matches the stored spz size), 512 MB cap
+with oldest-first eviction that never evicts the just-opened scene.
+Settings → Clear cache clears it (AppCache). The core's IndexedDB
+cache is disabled in the Android entry — one store, clearable,
+instead of a second invisible copy inside the WebView. An
+unparseable stored config opens with auto-fit framing and says so
+on screen (extension policy, but named).
+
+**Tests:** SceneViewerLogicTest +10 (per-host fetch plan, cache key
+stability/change, HTML/tiny/size-mismatch validation, eviction,
+config parse/unreadable), SceneViewerUrlTest +3 (URL carries id +
+title only, no param smuggling, percent-encoding). Suite 662 @Test.
+CI is the verifier; live proof is opening a scene on the phone —
+orbit/pinch/pan, a second open loading from cache, and a TeraBox
+scene opening after its stored dlink has expired.

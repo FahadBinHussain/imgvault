@@ -264,6 +264,9 @@ fun DetailScreen(
 
     val readyItem = (state as? DetailLoadState.Ready)?.item
     var overflowOpen by remember { mutableStateOf(false) }
+    // 3D viewer overlay (parity #2) — per item, so prev/next to
+    // another item never inherits an open viewer
+    var showSceneViewer by remember(currentId) { mutableStateOf(false) }
 
     BrandPageBackground(modifier = modifier) {
         Column(
@@ -371,6 +374,7 @@ fun DetailScreen(
                             item = item,
                             hosts = hosts,
                             onDownload = onDownload,
+                            onViewScene = { showSceneViewer = true },
                         )
                         DownloadStatusRow(state = downloadState)
                         DetailSections(
@@ -488,6 +492,15 @@ fun DetailScreen(
             },
             error = assignError,
             onErrorDismissed = { assignError = null },
+        )
+    }
+
+    // the 3D viewer covers the whole detail screen; closing it
+    // lands back here with prev/next exactly where they were
+    if (showSceneViewer && readyItem != null && readyItem.isScene) {
+        SceneViewerOverlay(
+            item = readyItem,
+            onClose = { showSceneViewer = false },
         )
     }
 
@@ -1377,6 +1390,7 @@ private fun DetailMediaCard(
     item: MediaItem,
     hosts: HostDefaults,
     onDownload: (url: String, sourceKey: String) -> Unit,
+    onViewScene: () -> Unit = {},
 ) {
     val servingHost = when {
         item.isLink -> null
@@ -1404,10 +1418,9 @@ private fun DetailMediaCard(
                 provider = hosts.video,
                 onDownload = onDownload,
             )
-            // 3D scene: the texture is the only picture a scene has;
-            // the splat viewer is parity gap #2, not built yet — say
-            // so instead of drawing a fake viewer button.
-            item.isScene -> ScenePane(item = item)
+            // 3D scene: texture picture + the real splat viewer
+            // entry (parity #2) — tap the card or the button.
+            item.isScene -> ScenePane(item = item, onViewScene = onViewScene)
             else -> ZoomableImage(
                 item = item,
                 provider = hosts.image,
@@ -1451,13 +1464,18 @@ private fun DetailMediaCard(
 
 /**
  * A 3D scene's media card: the stored texture as the picture (when
- * the bundle had one) under a scene mark, and the honest line that
- * the in-app splat viewer is not built yet (parity gap #2). The
- * scene file / texture / config rows live in File & dates below.
+ * the bundle had one) under a scene mark and the View in 3D entry
+ * (parity #2 — the shared Spark splat viewer, bundled). Tapping
+ * anywhere on the card opens it too. The scene file / texture /
+ * config rows live in File & dates below.
  */
 @Composable
-private fun ScenePane(item: MediaItem) {
-    Box(modifier = Modifier.fillMaxSize()) {
+private fun ScenePane(item: MediaItem, onViewScene: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable { onViewScene() },
+    ) {
         if (item.textureUrl.isNotEmpty()) {
             AsyncImage(
                 model = item.textureUrl,
@@ -1484,12 +1502,20 @@ private fun ScenePane(item: MediaItem) {
                 style = MaterialTheme.typography.titleMedium,
                 color = BrandColors.OnBackground,
             )
-            Text(
-                "The in-app 3D viewer is not built yet — the scene file, " +
-                    "texture and config are listed below.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = BrandColors.Muted,
-            )
+            Button(
+                onClick = onViewScene,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(
+                    Icons.Filled.ViewInAr,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    "View in 3D",
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
         }
     }
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
  * names real freed bytes, never a guess:
  * - Coil's image disk cache (`cacheDir/image_cache`) + memory cache
  * - the video-thumbnail store (`filesDir/thumbs`)
+ * - downloaded 3D scene files (`cacheDir/scene_cache`, parity #2)
  *
  * NOT cleared: the upload queue (user files awaiting upload), the
  * gallery Room cache (the feed itself), settings, or secrets. Those
@@ -45,6 +46,7 @@ object AppCache {
     private fun cacheDirs(context: Context): List<File> = listOf(
         File(context.cacheDir, "image_cache"),
         File(context.filesDir, "thumbs"),
+        File(context.cacheDir, "scene_cache"),
     )
 
     private fun dirSize(dir: File): Long {
