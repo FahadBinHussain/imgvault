@@ -673,7 +673,7 @@ class GalleryRepository(
             sql,
             listOf(
                 JsonPrimitive(id),
-                JsonPrimitive(storedKind),
+                JsonPrimitive(kind),
                 JsonPrimitive(isVideo),
                 JsonPrimitive(opaqueFileName),
                 JsonPrimitive(plainSizeBytes),

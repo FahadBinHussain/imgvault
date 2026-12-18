@@ -343,14 +343,17 @@ class UploadQueue(
     }
 
     /** copy one shared stream to [outFile]; bytes copied, or null when unreadable */
-    private fun copyStream(uri: Uri, outFile: File): Long? = try {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(outFile).use { output -> input.copyTo(output) }
-        } ?: return null
-        outFile.length().takeIf { it > 0 }
-    } catch (e: Exception) {
-        Log.w(tag, "upload queue: could not copy shared file $uri: ${e.message}")
-        null
+    private fun copyStream(uri: Uri, outFile: File): Long? {
+        return try {
+            val input = context.contentResolver.openInputStream(uri) ?: return null
+            input.use {
+                FileOutputStream(outFile).use { output -> it.copyTo(output) }
+            }
+            outFile.length().takeIf { it > 0 }
+        } catch (e: Exception) {
+            Log.w(tag, "upload queue: could not copy shared file $uri: ${e.message}")
+            null
+        }
     }
 
     /** copy one shared stream into internal storage and queue it; null when it cannot be copied */
