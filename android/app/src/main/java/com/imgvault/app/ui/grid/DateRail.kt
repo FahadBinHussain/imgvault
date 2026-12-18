@@ -75,7 +75,8 @@ fun DateRail(
             .width(36.dp),
     ) {
         val density = LocalDensity.current
-        val trackHeightPx = with(density) { (maxHeight - 32.dp).toPx() }
+        val railHeight = maxHeight
+        val trackHeightPx = with(density) { (railHeight - 32.dp).toPx() }
             .coerceAtLeast(1f)
 
         fun scrubTo(fractionValue: Float) {
@@ -116,7 +117,7 @@ fun DateRail(
                 },
         ) {
             val handleY = (16.dp.value + fraction *
-                ((maxHeight.value - 32f).coerceAtLeast(1f)) -
+                ((railHeight.value - 32f).coerceAtLeast(1f)) -
                 22f).coerceAtLeast(0f)
             Surface(
                 shape = RoundedCornerShape(11.dp),
@@ -146,8 +147,8 @@ fun DateRail(
         }
         // the date bubble, only while scrubbing
         if (dragFraction != null && bubbleStop != null) {
-            val bubbleY = (fraction * (maxHeight.value - 32f) - 6f)
-                .coerceIn(0f, (maxHeight.value - 56f).coerceAtLeast(0f))
+            val bubbleY = (fraction * (railHeight.value - 32f) - 6f)
+                .coerceIn(0f, (railHeight.value - 56f).coerceAtLeast(0f))
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = BrandColors.Accent,
