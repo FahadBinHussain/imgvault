@@ -1,11 +1,11 @@
 {
   "app": "imgvault-android",
   "available": true,
-  "downloadUrl": "https://github.com/FahadBinHussain/imgvault/releases/download/android-v70/imgvault-android-1.0.69.apk",
+  "downloadUrl": "https://github.com/FahadBinHussain/imgvault/releases/download/android-v71/imgvault-android-1.0.70.apk",
   "minSupportedVersionCode": 1,
-  "notes": "ImgVault for Android 1.0.69.",
-  "sha256": "de15cceaaafe61d2c6cce6282c036c7981fb04ada4a59bcbfc004d9ae664f6c2",
-  "sizeBytes": 72485898,
-  "versionCode": 70,
-  "versionName": "1.0.69"
+  "notes": "ImgVault for Android 1.0.70.",
+  "sha256": "481a32d007994106d243cc18f15351cd015f465e031f1321fec42ce3a6c601df",
+  "sizeBytes": 72486194,
+  "versionCode": 71,
+  "versionName": "1.0.70"
 }
