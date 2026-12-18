@@ -24,7 +24,19 @@ import kotlinx.coroutines.withContext
  */
 suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
     val queue = ServiceLocator.uploadQueue
-    queue.update(item.copy(status = UploadStatus.EXTRACTING, error = ""))
+    val now = System.currentTimeMillis()
+    val extracting = item.copy(
+        status = UploadStatus.EXTRACTING,
+        error = "",
+        workRequestedAtMs = now,
+        startedAtMs = now,
+        heartbeatAtMs = now,
+        attemptCount = item.attemptCount + 1,
+    )
+    queue.update(extracting)
+    ServiceLocator.uploadLogStore.appendQuietly(
+        uploadLogEntry(extracting, UploadLogStatus.STARTED, "Link extraction started.", nowMs = now),
+    )
     try {
         val files = LinkMediaExtractor(context, ServiceLocator.http).extract(item)
         // The user may have deleted the row mid-extraction — then
@@ -65,6 +77,13 @@ suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
                 batchId = ready.batchId,
             )
         }
+        ServiceLocator.uploadLogStore.appendQuietly(
+            uploadLogEntry(
+                ready,
+                UploadLogStatus.INFO,
+                "Link extraction finished: ${files.size} file(s) ready to upload.",
+            ),
+        )
         Log.d(
             "ImgVault",
             "link share: ${files.size} file(s) extracted, waiting in the queue for the user to pick a destination",
@@ -83,6 +102,20 @@ suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
         val message = e.message ?: e::class.java.simpleName
         Log.w("ImgVault", "link share: extraction failed: $message")
         val current = queue.get(item.id) ?: return
-        queue.update(current.copy(status = UploadStatus.FAILED, error = message))
+        val failed = current.copy(
+            status = UploadStatus.FAILED,
+            error = message,
+            heartbeatAtMs = System.currentTimeMillis(),
+        )
+        queue.update(failed)
+        ServiceLocator.uploadLogStore.appendQuietly(
+            uploadLogEntry(failed, UploadLogStatus.FAILED, "Link extraction failed: $message"),
+        )
+        ServiceLocator.uploadNotifier.notifyFailure(
+            failed.id,
+            failed.title.ifBlank { failed.fileName },
+            uploadLogHosts(failed),
+            "Link extraction failed: $message",
+        )
     }
 }

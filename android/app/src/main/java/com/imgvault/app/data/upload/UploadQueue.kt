@@ -114,6 +114,13 @@ data class QueuedUpload(
      * these host legs did not land — named on the DONE row.
      */
     val warning: String = "",
+    /** journal identity for this start (parity #41); old rows decode empty */
+    val runId: String = "",
+    /** when the user actually started work; 0 = still waiting for the pick */
+    val workRequestedAtMs: Long = 0L,
+    val startedAtMs: Long = 0L,
+    val heartbeatAtMs: Long = 0L,
+    val attemptCount: Int = 0,
 ) {
     /** every picked host; old rows read their single [destination] */
     val effectiveDestinations: List<UploadDestination>
@@ -151,6 +158,7 @@ data class PickerIntakeResult(
 class UploadQueue(
     private val context: Context,
     private val savedLinkChecker: (suspend (String) -> Boolean)? = null,
+    private val logStore: UploadLogStore? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val key = stringPreferencesKey("queued_uploads")
@@ -185,6 +193,33 @@ class UploadQueue(
         val i = all.indexOfFirst { it.id == item.id }
         if (i >= 0) all[i] = item else all.add(0, item)
         saveAll(all)
+    }
+
+    /**
+     * Update only when [runId] is still the row's current run.
+     * WorkManager REPLACE can cancel an older worker after a newer
+     * start has already written its run id; the old worker must
+     * never overwrite the new run's state.
+     */
+    suspend fun updateIfRun(item: QueuedUpload, runId: String): Boolean {
+        if (runId.isNotEmpty()) {
+            val current = get(item.id) ?: return false
+            if (current.runId != runId) return false
+        }
+        update(item)
+        return true
+    }
+
+    /** progress + journal heartbeat, read-modify-write on the current row */
+    suspend fun updateProgress(id: String, runId: String, progress: Int) {
+        val current = get(id) ?: return
+        if (runId.isNotEmpty() && current.runId != runId) return
+        update(
+            current.copy(
+                progress = progress.coerceIn(0, 100),
+                heartbeatAtMs = System.currentTimeMillis(),
+            ),
+        )
     }
 
     suspend fun remove(id: String) {
@@ -305,6 +340,16 @@ class UploadQueue(
     }
 
     /**
+     * ACTION_VIEW intake (parity #44): another app asked ImgVault
+     * to open this file. It queues exactly like a share — copied
+     * into queue storage, destination picked in the sheet before
+     * anything uploads. Returns null when the file cannot be read.
+     */
+    suspend fun enqueueView(uri: Uri): QueuedUpload? = withContext(Dispatchers.IO) {
+        enqueueStream(uri, "Open with")
+    }
+
+    /**
      * In-app file picker intake (parity #5): every picked file is
      * copied into its own queue row under one batch id, so the
      * destination sheet's pick applies to the whole selection. A
@@ -421,24 +466,44 @@ class UploadQueue(
     ) {
         val picked = destinations?.distinct()?.ifEmpty { listOf(destination) }
             ?: listOf(destination)
-        update(
-            item.copy(
-                destination = picked.first(),
-                destinations = picked,
-                title = title.ifBlank { item.title },
-                status = UploadStatus.QUEUED,
-                progress = 0,
-                error = "",
-                warning = "",
-                uploadToVault = uploadToVault,
-                collectionId = collectionId ?: item.collectionId,
-                collectionName = collectionName ?: item.collectionName,
-                tags = tags ?: item.tags,
-                vaultHostKeys = vaultHostKeys ?: item.vaultHostKeys,
+        val now = System.currentTimeMillis()
+        val runId = UUID.randomUUID().toString()
+        val started = item.copy(
+            destination = picked.first(),
+            destinations = picked,
+            title = title.ifBlank { item.title },
+            status = UploadStatus.QUEUED,
+            progress = 0,
+            error = "",
+            warning = "",
+            uploadToVault = uploadToVault,
+            collectionId = collectionId ?: item.collectionId,
+            collectionName = collectionName ?: item.collectionName,
+            tags = tags ?: item.tags,
+            vaultHostKeys = vaultHostKeys ?: item.vaultHostKeys,
+            runId = runId,
+            workRequestedAtMs = now,
+            startedAtMs = 0L,
+            heartbeatAtMs = now,
+            attemptCount = item.attemptCount + 1,
+        )
+        update(started)
+        logStore?.appendQuietly(
+            uploadLogEntry(
+                started,
+                UploadLogStatus.STARTED,
+                "Upload started to ${uploadLogHosts(started).joinToString(", ")}.",
+                runId = runId,
+                nowMs = now,
             ),
         )
         val request = OneTimeWorkRequestBuilder<UploadWorker>()
-            .setInputData(workDataOf(UploadWorker.KEY_QUEUE_ID to item.id))
+            .setInputData(
+                workDataOf(
+                    UploadWorker.KEY_QUEUE_ID to item.id,
+                    UploadWorker.KEY_RUN_ID to runId,
+                ),
+            )
             .build()
         WorkManager.getInstance(context)
             .enqueueUniqueWork(

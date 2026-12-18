@@ -47,11 +47,25 @@ class UploadWorker(
         val queueId = inputData.getString(KEY_QUEUE_ID).orEmpty()
         if (queueId.isEmpty()) return@withContext Result.failure()
         val queue = ServiceLocator.uploadQueue
-        val item = queue.get(queueId)
+        val stored = queue.get(queueId)
             ?: return@withContext Result.failure(workDataOf(KEY_ERROR to "Queued item is gone."))
+        val runId = inputData.getString(KEY_RUN_ID).orEmpty()
+        if (runId.isNotEmpty() && stored.runId.isNotEmpty() && stored.runId != runId) {
+            Log.w(tag, "upload worker: stale run ignored for ${stored.fileName}")
+            return@withContext Result.success()
+        }
+        val now = System.currentTimeMillis()
+        val item = stored.copy(
+            runId = runId.ifEmpty { stored.runId },
+            startedAtMs = now,
+            heartbeatAtMs = now,
+        )
         setForeground(getForegroundInfo(item))
         try {
-            queue.update(item.copy(status = UploadStatus.UPLOADING, progress = 0, error = ""))
+            queue.updateIfRun(
+                item.copy(status = UploadStatus.UPLOADING, progress = 0, error = ""),
+                item.runId,
+            )
             val file = queue.localFile(item)
             if (item.isLinkOnly) {
                 throw ImgVaultException(
@@ -148,28 +162,107 @@ class UploadWorker(
             if (!outcome.succeeded) {
                 throw ImgVaultException(outcome.failureLine)
             }
-            queue.update(item.copy(status = UploadStatus.DONE, progress = 100, error = "", warning = outcome.warningLine))
+            val done = item.copy(
+                status = UploadStatus.DONE,
+                progress = 100,
+                error = "",
+                warning = outcome.warningLine,
+                heartbeatAtMs = System.currentTimeMillis(),
+            )
+            queue.updateIfRun(done, item.runId)
             // the file now lives on the host — drop the local copy
             queue.queueDir(item.id).deleteRecursively()
             val where = if (item.uploadToVault) "secret vault" else outcome.landed.joinToString(",") { it.name.lowercase() }
             Log.d(tag, "upload done: ${item.fileName} -> $where")
+            val landedHosts = if (item.uploadToVault) {
+                uploadLogHosts(item)
+            } else {
+                outcome.landed.map { it.name.lowercase() }
+            }
+            ServiceLocator.uploadLogStore.appendQuietly(
+                uploadLogEntry(
+                    done,
+                    if (outcome.warningLine.isBlank()) UploadLogStatus.SUCCESS else UploadLogStatus.WARNING,
+                    if (outcome.warningLine.isBlank()) {
+                        "Saved to ${landedHosts.joinToString(", ")}."
+                    } else {
+                        outcome.warningLine
+                    },
+                ).copy(hosts = landedHosts),
+            )
+            ServiceLocator.uploadNotifier.notifySuccess(
+                queueId = item.id,
+                itemId = if (item.uploadToVault) null else neonId(item.id),
+                itemTitle = done.title.ifBlank { done.fileName },
+                hosts = landedHosts,
+                warning = outcome.warningLine,
+            )
             Result.success()
+        } catch (e: CancellationException) {
+            // WorkManager REPLACE / process death is not an upload
+            // failure. Leave the journal row for the recovery sweep
+            // (or the newer run that replaced this one) and stop.
+            Log.w(tag, "upload cancelled: ${item.fileName}")
+            throw e
         } catch (e: Exception) {
             val message = e.message ?: e::class.java.simpleName
             Log.w(tag, "upload failed: ${item.fileName}: $message")
+            val current = queue.get(item.id)
+            if (current != null && item.runId.isNotEmpty() && current.runId != item.runId) {
+                return@withContext Result.success()
+            }
             // A duplicate block never retries — the file will not change —
             // and the row remembers it was a block so the queue can offer
             // "Upload anyway".
             if (e is DuplicateBlockedException) {
-                queue.update(item.copy(status = UploadStatus.FAILED, error = message, duplicateBlocked = true))
+                val failed = item.copy(
+                    status = UploadStatus.FAILED,
+                    error = message,
+                    duplicateBlocked = true,
+                    heartbeatAtMs = System.currentTimeMillis(),
+                )
+                queue.updateIfRun(failed, item.runId)
+                ServiceLocator.uploadLogStore.appendQuietly(
+                    uploadLogEntry(failed, UploadLogStatus.FAILED, message),
+                )
+                ServiceLocator.uploadNotifier.notifyFailure(
+                    item.id,
+                    failed.title.ifBlank { failed.fileName },
+                    uploadLogHosts(failed),
+                    message,
+                )
                 return@withContext Result.failure(workDataOf(KEY_ERROR to message))
             }
-            queue.update(item.copy(status = UploadStatus.FAILED, error = message))
-            // a retryable failure (network / host 5xx) gets one WorkManager
-            // retry; a loud, permanent failure (bad session, over-cap file)
-            // must NOT spin forever — the queue keeps it as FAILED with the
-            // reason, and the user retries it by hand.
-            if (isRetryable(e)) Result.retry() else Result.failure(workDataOf(KEY_ERROR to message))
+            val retryable = isRetryable(e) && runAttemptCount < 2
+            val failed = item.copy(
+                status = if (retryable) UploadStatus.QUEUED else UploadStatus.FAILED,
+                error = message,
+                heartbeatAtMs = System.currentTimeMillis(),
+            )
+            queue.updateIfRun(failed, item.runId)
+            ServiceLocator.uploadLogStore.appendQuietly(
+                uploadLogEntry(
+                    failed,
+                    if (retryable) UploadLogStatus.RETRY else UploadLogStatus.FAILED,
+                    if (retryable) "Temporary failure, retrying: $message" else message,
+                ),
+            )
+            // a retryable failure (network / host 5xx) gets WorkManager
+            // retries; a loud, permanent failure (bad session, over-cap
+            // file) must NOT spin forever — the queue keeps it as FAILED
+            // with the reason, and the user retries it by hand. Only the
+            // terminal failure notifies.
+            if (retryable) {
+                Result.retry()
+            } else {
+                ServiceLocator.uploadNotifier.notifyFailure(
+                    item.id,
+                    failed.title.ifBlank { failed.fileName },
+                    uploadLogHosts(failed),
+                    message,
+                )
+                Result.failure(workDataOf(KEY_ERROR to message))
+            }
         }
     }
 
@@ -282,7 +375,7 @@ class UploadWorker(
                     val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
                     val pct = if (destinations.isEmpty()) 0
                     else ((index * 100 + legPct) / destinations.size)
-                    runCatching { queue.update(item.copy(progress = pct)) }
+                    runCatching { queue.updateProgress(item.id, item.runId, pct) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -405,7 +498,7 @@ class UploadWorker(
                     val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
                     val pct = if (destinations.isEmpty()) 0
                     else ((index * 100 + legPct) / destinations.size)
-                    runCatching { queue.update(item.copy(progress = pct)) }
+                    runCatching { queue.updateProgress(item.id, item.runId, pct) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -462,7 +555,7 @@ class UploadWorker(
             ),
         )
         runner.run(item, file, title, metadata, key) { pct ->
-            runCatching { queue.update(item.copy(progress = pct)) }
+            runCatching { queue.updateProgress(item.id, item.runId, pct) }
         }
     }
 
@@ -506,6 +599,7 @@ class UploadWorker(
 
     companion object {
         const val KEY_QUEUE_ID = "queue_id"
+        const val KEY_RUN_ID = "run_id"
         const val KEY_ERROR = "error"
         private const val CHANNEL_ID = "imgvault_upload"
         private const val NOTIFICATION_ID = 1001

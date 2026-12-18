@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -102,6 +103,7 @@ import com.imgvault.app.data.collections.Collection
 import com.imgvault.app.data.withEdits
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.hostLabel
+import com.imgvault.app.data.share.CreatedShareLink
 import com.imgvault.app.data.upload.MissingHostRetryRunner
 import com.imgvault.app.data.upload.destinationForHostKey
 import com.imgvault.app.data.upload.missingHostRetryConfigFromSettings
@@ -114,6 +116,9 @@ import com.imgvault.app.ui.common.PushedPageHeader
 import com.imgvault.app.ui.common.SectionLabel
 import com.imgvault.app.ui.common.StatusBad
 import com.imgvault.app.ui.common.StatusOk
+import com.imgvault.app.ui.share.ShareLinkDialog
+import com.imgvault.app.ui.share.shareItemFile
+import com.imgvault.app.ui.share.shareText
 import com.imgvault.app.ui.theme.BrandColors
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -188,6 +193,12 @@ fun DetailScreen(
     var retryHostKey by remember { mutableStateOf<String?>(null) }
     var retryNote by remember { mutableStateOf<String?>(null) }
     var retryFailed by remember { mutableStateOf(false) }
+    // parity #36/#44: public share link + share-out state
+    var shareBusy by remember { mutableStateOf(false) }
+    var shareNote by remember { mutableStateOf<String?>(null) }
+    var shareFailed by remember { mutableStateOf(false) }
+    var createdShareLink by remember { mutableStateOf<CreatedShareLink?>(null) }
+    val detailContext = LocalContext.current
 
     // Download-to-device: the original file from the currently-playing /
     // shown source, into Downloads/ImgVault. One download at a time — a
@@ -205,6 +216,57 @@ fun DetailScreen(
                 downloadState = DownloadState.Failed(
                     e.message ?: "Download failed for an unknown reason.",
                 )
+            }
+        }
+    }
+
+    fun createShareLink(item: MediaItem, album: Boolean) {
+        if (shareBusy) return
+        shareBusy = true
+        shareFailed = false
+        shareNote = if (album) "Creating album share link…" else "Creating share link…"
+        scope.launch {
+            try {
+                createdShareLink = if (album) {
+                    val collectionId = item.collectionId.orEmpty()
+                    ServiceLocator.shareLinksRepository.createCollectionLink(collectionId)
+                } else {
+                    ServiceLocator.shareLinksRepository.createItemLink(item.id)
+                }
+                shareNote = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                shareFailed = true
+                shareNote = "Share link failed: " + (e.message ?: e::class.java.simpleName)
+            } finally {
+                shareBusy = false
+            }
+        }
+    }
+
+    fun shareFile(item: MediaItem) {
+        if (shareBusy) return
+        shareBusy = true
+        shareFailed = false
+        shareNote = "Preparing file to share…"
+        scope.launch {
+            try {
+                val settings = ServiceLocator.settings.current()
+                shareItemFile(
+                    detailContext,
+                    item,
+                    settings.defaultGallerySource,
+                    settings.defaultVideoSource,
+                )
+                shareNote = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                shareFailed = true
+                shareNote = "Share failed: " + (e.message ?: e::class.java.simpleName)
+            } finally {
+                shareBusy = false
             }
         }
     }
@@ -281,6 +343,9 @@ fun DetailScreen(
 
     fun navigateTo(id: String) {
         downloadState = DownloadState.Idle
+        shareNote = null
+        shareFailed = false
+        createdShareLink = null
         retryNote = null
         retryFailed = false
         editError = null
@@ -369,6 +434,63 @@ fun DetailScreen(
                                     },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Share link") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Link, contentDescription = null)
+                                    },
+                                    enabled = !shareBusy,
+                                    onClick = {
+                                        overflowOpen = false
+                                        createShareLink(readyItem, album = false)
+                                    },
+                                )
+                                if (!readyItem.collectionId.isNullOrBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share album") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Folder, contentDescription = null)
+                                        },
+                                        enabled = !shareBusy,
+                                        onClick = {
+                                            overflowOpen = false
+                                            createShareLink(readyItem, album = true)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Share file…") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Share, contentDescription = null)
+                                    },
+                                    enabled = !shareBusy,
+                                    onClick = {
+                                        overflowOpen = false
+                                        shareFile(readyItem)
+                                    },
+                                )
+                                val sourceLink = readyItem.linkUrl
+                                    .ifEmpty { readyItem.sourcePageUrl }
+                                if (sourceLink.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share source link…") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.OpenInNew, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            overflowOpen = false
+                                            if (!shareText(
+                                                    detailContext,
+                                                    readyItem.title.ifEmpty { "ImgVault link" },
+                                                    sourceLink,
+                                                )
+                                            ) {
+                                                shareFailed = true
+                                                shareNote = "Share failed: no app accepted the source link."
+                                            }
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
                                     text = { Text("Move to trash") },
                                     leadingIcon = {
                                         Icon(Icons.Filled.Delete, contentDescription = null)
@@ -422,6 +544,14 @@ fun DetailScreen(
                             onViewScene = { showSceneViewer = true },
                         )
                         DownloadStatusRow(state = downloadState)
+                        if (shareNote != null) {
+                            Text(
+                                shareNote.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (shareFailed) StatusBad else BrandColors.Muted,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        }
                         DetailSections(
                             item = item,
                             collection = collections.find { it.id == item.collectionId },
@@ -518,6 +648,10 @@ fun DetailScreen(
             onDismiss = { showEdit = false },
             onSave = ::saveEdits,
         )
+    }
+
+    createdShareLink?.let { link ->
+        ShareLinkDialog(link = link, onDismiss = { createdShareLink = null })
     }
 
     if (showAssign && state is DetailLoadState.Ready) {

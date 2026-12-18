@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -99,6 +100,8 @@ import com.imgvault.app.core.terabox.TeraBoxMintOutcome
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.core.time.isoDayOf
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.share.CreatedShareLink
+import com.imgvault.app.ui.share.ShareLinkDialog
 import com.imgvault.app.ui.common.BulkProgressDialog
 import com.imgvault.app.ui.common.BulkSummaryDialog
 import com.imgvault.app.ui.common.ViewModeToggle
@@ -136,6 +139,7 @@ fun GalleryScreen(
     onOpenQueue: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenCollections: () -> Unit = {},
+    onOpenSharedLinks: () -> Unit = {},
     onOpenItem: (MediaItem) -> Unit,
     /** gallery intake queued a row — open the queue sheet on it (#5/#6) */
     onQueuedItem: (String) -> Unit = {},
@@ -230,6 +234,8 @@ fun GalleryScreen(
     var pasteError by remember { mutableStateOf<String?>(null) }
     var pasteBusy by remember { mutableStateOf(false) }
     var intakeBusy by remember { mutableStateOf(false) }
+    var shareBusy by remember { mutableStateOf(false) }
+    var createdShareLink by remember { mutableStateOf<CreatedShareLink?>(null) }
     val pickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -370,6 +376,41 @@ fun GalleryScreen(
                             pasteOpen = true
                         },
                         onOpenCollections = { overflowOpen = false; onOpenCollections() },
+                        shareLabel = if (activeCollectionId != null) {
+                            "Share collection"
+                        } else {
+                            "Share ${KIND_FILTER_LABELS[mediaFilter] ?: mediaFilter}"
+                        },
+                        shareBusy = shareBusy,
+                        onShareView = {
+                            overflowOpen = false
+                            if (!shareBusy) {
+                                shareBusy = true
+                                scope.launch {
+                                    try {
+                                        createdShareLink = if (activeCollectionId != null) {
+                                            ServiceLocator.shareLinksRepository.createCollectionLink(
+                                                activeCollectionId,
+                                                activeCollectionName,
+                                                mediaFilter,
+                                            )
+                                        } else {
+                                            ServiceLocator.shareLinksRepository
+                                                .createFilterLink(mediaFilter)
+                                        }
+                                    } catch (e: Exception) {
+                                        Toast.makeText(
+                                            context,
+                                            "Share link failed: ${e.message ?: e::class.java.simpleName}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    } finally {
+                                        shareBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        onOpenSharedLinks = { overflowOpen = false; onOpenSharedLinks() },
                         onOpenTrash = { overflowOpen = false; onOpenTrash() },
                         onOpenUpdate = { overflowOpen = false; onOpenUpdate() },
                     )
@@ -799,6 +840,10 @@ fun GalleryScreen(
         )
     }
 
+    createdShareLink?.let { link ->
+        ShareLinkDialog(link = link, onDismiss = { createdShareLink = null })
+    }
+
     if (pasteOpen) {
         AlertDialog(
             onDismissRequest = { if (!pasteBusy) pasteOpen = false },
@@ -944,6 +989,10 @@ private fun OverflowMenu(
     onOpenCollections: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenUpdate: () -> Unit,
+    shareLabel: String = "Share All",
+    shareBusy: Boolean = false,
+    onShareView: () -> Unit = {},
+    onOpenSharedLinks: () -> Unit = {},
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
@@ -960,6 +1009,17 @@ private fun OverflowMenu(
             text = { Text("Collections") },
             leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
             onClick = onOpenCollections,
+        )
+        DropdownMenuItem(
+            text = { Text(if (shareBusy) "Creating share link…" else shareLabel) },
+            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+            enabled = !shareBusy,
+            onClick = onShareView,
+        )
+        DropdownMenuItem(
+            text = { Text("Shared links") },
+            leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+            onClick = onOpenSharedLinks,
         )
         DropdownMenuItem(
             text = { Text("Trash") },

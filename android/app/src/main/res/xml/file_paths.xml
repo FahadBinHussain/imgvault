@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- share-out downloads only (parity #44); nothing else is exposed -->
+    <cache-path
+        name="share_out"
+        path="share-out/" />
+</paths>

@@ -2,6 +2,9 @@
 
 package com.imgvault.app.ui.upload
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,7 +91,9 @@ import com.imgvault.app.data.upload.QueuedUpload
 import com.imgvault.app.data.upload.UploadDestination
 import com.imgvault.app.data.upload.UploadKind
 import com.imgvault.app.data.upload.UploadStatus
+import com.imgvault.app.data.upload.UploadLogStatus
 import com.imgvault.app.data.upload.UploadWorker
+import com.imgvault.app.data.upload.uploadLogEntry
 import android.widget.Toast
 import com.imgvault.app.data.link.faviconUrlFor
 import com.imgvault.app.data.upload.LinkMediaExtractor
@@ -263,6 +269,7 @@ fun QueueScreen(
     viewModel: QueueViewModel = viewModel(),
     autoOpenItemId: String? = null,
     onAutoOpenConsumed: () -> Unit = {},
+    onOpenLogs: () -> Unit = {},
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val existingTags by viewModel.existingTags.collectAsStateWithLifecycle()
@@ -279,6 +286,42 @@ fun QueueScreen(
     var intakeBusy by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var notificationPermissionAsked by remember { mutableStateOf<Boolean?>(null) }
+    var pendingUploadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        // Granted or denied, the upload proceeds — permission only
+        // controls the result notification, never the upload.
+        notificationPermissionAsked = true
+        scope.launch { ServiceLocator.settings.setNotificationPermissionAsked(true) }
+        val action = pendingUploadAction
+        pendingUploadAction = null
+        action?.invoke()
+    }
+    fun withNotificationPermission(action: () -> Unit) {
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        if (granted || notificationPermissionAsked == true) {
+            action()
+        } else {
+            pendingUploadAction = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(Unit) {
+        notificationPermissionAsked =
+            ServiceLocator.settings.current().notificationPermissionAsked
+        val notes = runCatching {
+            ServiceLocator.uploadJournalReconciler.reconcile(processStart = false)
+        }.getOrDefault(emptyList())
+        if (notes.isNotEmpty()) {
+            Toast.makeText(context, notes.first(), Toast.LENGTH_LONG).show()
+        }
+    }
     // In-app file picker (parity #5): system multi-document picker,
     // every file type (scene bundle parts included). Files copy
     // into the queue at once; the sheet then opens on the batch.
@@ -378,6 +421,13 @@ fun QueueScreen(
                                     overflowOpen = false
                                     pasteError = null
                                     pasteOpen = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Upload logs") },
+                                onClick = {
+                                    overflowOpen = false
+                                    onOpenLogs()
                                 },
                             )
                             DropdownMenuItem(
@@ -598,6 +648,8 @@ fun QueueScreen(
             onDismiss = { selected = null },
             refreshingSession = refreshingSession,
             onUpload = { destinations, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys ->
+                if (extracting) return@UploadSheet
+              withNotificationPermission {
                 if (item.needsExtractionBeforeUpload()) {
                     // Pre-download pick (1.0.59): the destination is
                     // already picked — extract NOW, then upload to it.
@@ -609,7 +661,6 @@ fun QueueScreen(
                     // hides the Upload button. Dismissing the sheet
                     // without Upload downloads NOTHING — the row stays
                     // QUEUED for a later tap.
-                    if (extracting) return@UploadSheet
                     extracting = true
                     selected = item.copy(status = UploadStatus.EXTRACTING, error = "")
                     extractionScope.launch {
@@ -659,6 +710,7 @@ fun QueueScreen(
                         collectionId, collectionName, tags, vaultHostKeys,
                     )
                 }
+              }
             },
             onDelete = {
                 viewModel.remove(item)
@@ -678,6 +730,7 @@ fun QueueScreen(
                     linkSaveError = "No URL found in the shared text — nothing to save as a link."
                     return@UploadSheet
                 }
+              withNotificationPermission {
                 savingLink = true
                 linkSaveError = null
                 extractionScope.launch {
@@ -698,16 +751,38 @@ fun QueueScreen(
                             collectionId = collectionId.ifBlank { null },
                             tags = tags,
                         )
+                        ServiceLocator.uploadLogStore.appendQuietly(
+                            uploadLogEntry(item, UploadLogStatus.SUCCESS, "Saved as a link item.")
+                                .copy(hosts = listOf("link")),
+                        )
+                        ServiceLocator.uploadNotifier.notifySuccess(
+                            queueId = item.id,
+                            itemId = "android-share-${item.id}",
+                            itemTitle = typedTitle.ifBlank { scraped.title }.ifBlank { url },
+                            hosts = listOf("link"),
+                        )
                         viewModel.remove(item)
                         selected = null
                         Toast.makeText(context, "Link saved to gallery", Toast.LENGTH_SHORT).show()
                     } catch (e: Exception) {
                         // loud, in the sheet, row kept for retry
-                        linkSaveError = "Save as link failed: ${e.message ?: e::class.java.simpleName}"
+                        val reason = e.message ?: e::class.java.simpleName
+                        linkSaveError = "Save as link failed: $reason"
+                        ServiceLocator.uploadLogStore.appendQuietly(
+                            uploadLogEntry(item, UploadLogStatus.FAILED, "Save as link failed: $reason")
+                                .copy(hosts = listOf("link")),
+                        )
+                        ServiceLocator.uploadNotifier.notifyFailure(
+                            item.id,
+                            item.title.ifBlank { item.fileName },
+                            listOf("link"),
+                            "Save as link failed: $reason",
+                        )
                     } finally {
                         savingLink = false
                     }
                 }
+              }
             },
         )
     }

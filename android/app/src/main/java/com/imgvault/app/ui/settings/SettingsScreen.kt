@@ -2,7 +2,10 @@
 
 package com.imgvault.app.ui.settings
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,7 +33,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Facebook
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Storage
@@ -57,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,10 +85,14 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.imgvault.app.R
+import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.data.backup.backupFileName
+import com.imgvault.app.data.cache.AppCache
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.parseSyncKey
 import com.imgvault.app.ui.theme.BrandColors
+import kotlinx.coroutines.launch
 
 /**
  * Settings (redesigned 1.0.66 to the approved mockup).
@@ -111,6 +121,8 @@ fun SettingsScreen(
     onOpenFacebookLogin: () -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenUpdate: () -> Unit = {},
+    onOpenSharedLinks: () -> Unit = {},
+    onOpenLogs: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -128,6 +140,10 @@ fun SettingsScreen(
     val clearingCache by viewModel.clearingCache.collectAsStateWithLifecycle()
     // parity #43: the secret awaiting clear confirmation
     var pendingClear by remember { mutableStateOf<SecretField?>(null) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var backupResult by remember { mutableStateOf<String?>(null) }
+    var backupFailed by remember { mutableStateOf(false) }
+    val settingsScope = rememberCoroutineScope()
 
     var page by remember { mutableStateOf(SettingsPage.HOME) }
     var neonVisible by remember { mutableStateOf(false) }
@@ -141,6 +157,38 @@ fun SettingsScreen(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         } catch (e: Exception) {
             ""
+        }
+    }
+
+    // Backup export (parity #39): user-picked file via SAF; the
+    // export itself excludes every secret/key and reports counts.
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) {
+            backupResult = "Backup export cancelled — no file was written."
+            backupFailed = false
+            return@rememberLauncherForActivityResult
+        }
+        backupBusy = true
+        backupResult = "Exporting backup…"
+        backupFailed = false
+        settingsScope.launch {
+            try {
+                val output = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("The picked file could not be opened for writing.")
+                val result = ServiceLocator.backupExportRepository.exportTo(output)
+                backupFailed = false
+                backupResult = "Backup saved: ${result.mediaItems} items, " +
+                    "${result.collections} collections, ${result.shareLinks} share links, " +
+                    "${AppCache.formatBytes(result.bytes)}. Secrets and keys were not included."
+                Toast.makeText(context, "Backup export saved", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                backupFailed = true
+                backupResult = "Backup export failed: ${e.message ?: e::class.java.simpleName}"
+            } finally {
+                backupBusy = false
+            }
         }
     }
 
@@ -218,6 +266,14 @@ fun SettingsScreen(
                     error = error,
                     onOpen = { page = it },
                     onOpenTrash = onOpenTrash,
+                    onOpenSharedLinks = onOpenSharedLinks,
+                    onOpenLogs = onOpenLogs,
+                    backupBusy = backupBusy,
+                    backupResult = backupResult,
+                    backupFailed = backupFailed,
+                    onBackupExport = {
+                        if (!backupBusy) backupLauncher.launch(backupFileName())
+                    },
                 )
                 else -> SettingsEditor(
                     page = page,
@@ -580,6 +636,12 @@ private fun SettingsHome(
     error: String?,
     onOpen: (SettingsPage) -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenSharedLinks: () -> Unit = {},
+    onOpenLogs: () -> Unit = {},
+    backupBusy: Boolean = false,
+    backupResult: String? = null,
+    backupFailed: Boolean = false,
+    onBackupExport: () -> Unit = {},
 ) {
     // header: the real icon tile + title + subtitle (the approved mockup)
     Row(
@@ -744,6 +806,40 @@ private fun SettingsHome(
                 tone = StatusTone.NEUTRAL,
             ),
             onClick = onOpenTrash,
+        )
+        RowDivider()
+        SummaryRow(
+            icon = Icons.Filled.Link,
+            title = "Shared links",
+            status = RowStatus(
+                subtitle = "Public links you created — copy or revoke",
+                value = "Open",
+                tone = StatusTone.NEUTRAL,
+            ),
+            onClick = onOpenSharedLinks,
+        )
+        RowDivider()
+        SummaryRow(
+            icon = Icons.Filled.History,
+            title = "Upload logs",
+            status = RowStatus(
+                subtitle = "Every upload run, result and reason",
+                value = "Open",
+                tone = StatusTone.NEUTRAL,
+            ),
+            onClick = onOpenLogs,
+        )
+        RowDivider()
+        SummaryRow(
+            icon = Icons.Filled.Download,
+            title = "Backup export",
+            status = RowStatus(
+                subtitle = backupResult
+                    ?: "Library metadata JSON — secrets never included",
+                value = if (backupBusy) "Exporting…" else "Export",
+                tone = if (backupFailed) StatusTone.BAD else StatusTone.NEUTRAL,
+            ),
+            onClick = onBackupExport,
         )
         RowDivider()
         SummaryRow(

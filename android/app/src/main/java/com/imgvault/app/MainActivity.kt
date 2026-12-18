@@ -59,11 +59,14 @@ import androidx.navigation.navArgument
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.upload.LinkAlreadySavedException
+import com.imgvault.app.data.upload.UploadNotifier
 import com.imgvault.app.ui.collections.CollectionsScreen
 import com.imgvault.app.ui.facebook.FacebookLoginScreen
 import com.imgvault.app.ui.gallery.DetailScreen
 import com.imgvault.app.ui.gallery.GalleryScreen
 import com.imgvault.app.ui.gallery.openExternalUrl
+import com.imgvault.app.ui.logs.UploadLogsScreen
+import com.imgvault.app.ui.share.SharedLinksScreen
 import com.imgvault.app.ui.settings.SettingsScreen
 import com.imgvault.app.ui.terabox.TeraBoxLoginScreen
 import com.imgvault.app.ui.theme.BrandColors
@@ -91,6 +94,9 @@ class MainActivity : ComponentActivity() {
     /** the launch update check found a newer (or below-floor) build — the NavHost opens the Update screen once it lands */
     private var pendingUpdate by mutableStateOf(false)
 
+    /** a notification tap asked for a route (queue/detail, parity #42) */
+    private var pendingRoute by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -107,13 +113,16 @@ class MainActivity : ComponentActivity() {
                         onShareItemConsumed = { pendingShareItemId = null },
                         pendingUpdate = pendingUpdate,
                         onUpdateConsumed = { pendingUpdate = false },
+                        pendingRoute = pendingRoute,
+                        onRouteConsumed = { pendingRoute = null },
                     )
                 }
             }
         }
         // After setContent: the decor view exists, so the reel
         // extractor's invisible WebView can attach to it.
-        handleShareIntent(intent)
+        reconcileUploadJournal()
+        handleIncomingIntent(intent)
         checkForUpdateOnLaunch()
     }
 
@@ -122,7 +131,7 @@ class MainActivity : ComponentActivity() {
         // singleTop: a share while the app is already open arrives here,
         // not in a new activity — take it into the queue the same way
         setIntent(intent)
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     /**
@@ -189,6 +198,65 @@ class MainActivity : ComponentActivity() {
      * direct-to-TeraBox upload is gone too — a share must never upload
      * before the user picks.
      */
+    /** stuck-upload recovery sweep on app start (parity #41) */
+    private fun reconcileUploadJournal() {
+        lifecycleScope.launch {
+            try {
+                val notes = ServiceLocator.uploadJournalReconciler.reconcile(processStart = true)
+                if (notes.isNotEmpty()) {
+                    Toast.makeText(this@MainActivity, notes.first(), Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                Log.w("ImgVault", "upload journal reconcile failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        // notification tap (parity #42): open queue or the saved item
+        val openRoute = intent?.getStringExtra(UploadNotifier.EXTRA_OPEN_ROUTE)
+        if (openRoute != null) {
+            pendingRoute = when (openRoute) {
+                UploadNotifier.ROUTE_DETAIL -> {
+                    val itemId = intent.getStringExtra(UploadNotifier.EXTRA_ITEM_ID).orEmpty()
+                    if (itemId.isEmpty()) Routes.QUEUE else Routes.detail(itemId)
+                }
+                else -> Routes.QUEUE
+            }
+            return
+        }
+        // ACTION_VIEW (parity #44): another app opened a media/scene
+        // file with ImgVault — queue it exactly like a share, pick
+        // before anything uploads. Web links are never claimed.
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            if (uri == null) {
+                Toast.makeText(this, "That file could not be opened — no file was attached.", Toast.LENGTH_LONG).show()
+                return
+            }
+            lifecycleScope.launch {
+                val queued = try {
+                    ServiceLocator.uploadQueue.enqueueView(uri)
+                } catch (e: Exception) {
+                    Log.w("ImgVault", "view intake failed: ${e.message}")
+                    null
+                }
+                if (queued == null) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "That file could not be read — nothing was queued.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@launch
+                }
+                pendingShareItemId = queued.id
+                pendingShare = true
+            }
+            return
+        }
+        handleShareIntent(intent)
+    }
+
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return
         lifecycleScope.launch {
@@ -228,6 +296,8 @@ object Routes {
     const val COLLECTIONS = "collections"
     const val GALLERY_COLLECTION = "gallery-collection/{collectionId}/{collectionName}"
     const val GALLERY_TAG = "gallery-tag/{tag}"
+    const val SHARED_LINKS = "shared-links"
+    const val UPLOAD_LOGS = "upload-logs"
 
     fun detail(itemId: String) = "detail/$itemId"
     fun vaultDetail(itemId: String) = "vault-detail/$itemId"
@@ -252,6 +322,8 @@ fun AppRoot(
     onShareItemConsumed: () -> Unit = {},
     pendingUpdate: Boolean = false,
     onUpdateConsumed: () -> Unit = {},
+    pendingRoute: String? = null,
+    onRouteConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -292,6 +364,15 @@ fun AppRoot(
         }
     }
 
+    LaunchedEffect(pendingRoute) {
+        val route = pendingRoute
+        if (route != null) {
+            if (route == Routes.QUEUE) openTab(Routes.QUEUE)
+            else navController.navigate(route)
+            onRouteConsumed()
+        }
+    }
+
     LaunchedEffect(pendingUpdate) {
         if (pendingUpdate) {
             navController.navigate(Routes.UPDATE)
@@ -318,6 +399,7 @@ fun AppRoot(
                 onOpenQueue = { openTab(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
+                onOpenSharedLinks = { navController.navigate(Routes.SHARED_LINKS) },
                 onOpenItem = openItem,
                 onQueuedItem = { id ->
                     localAutoOpenItemId = id
@@ -349,6 +431,7 @@ fun AppRoot(
                 onOpenQueue = { openTab(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
+                onOpenSharedLinks = { navController.navigate(Routes.SHARED_LINKS) },
                 onOpenItem = openItem,
                 onQueuedItem = { id ->
                     localAutoOpenItemId = id
@@ -371,6 +454,7 @@ fun AppRoot(
                 onOpenQueue = { openTab(Routes.QUEUE) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenCollections = { navController.navigate(Routes.COLLECTIONS) },
+                onOpenSharedLinks = { navController.navigate(Routes.SHARED_LINKS) },
                 onOpenItem = openItem,
                 onQueuedItem = { id ->
                     localAutoOpenItemId = id
@@ -385,6 +469,7 @@ fun AppRoot(
         composable(Routes.QUEUE) {
             QueueScreen(
                 onBack = { navController.popBackStack() },
+                onOpenLogs = { navController.navigate(Routes.UPLOAD_LOGS) },
                 autoOpenItemId = localAutoOpenItemId ?: pendingShareItemId,
                 onAutoOpenConsumed = {
                     localAutoOpenItemId = null
@@ -414,7 +499,15 @@ fun AppRoot(
                 onOpenFacebookLogin = { navController.navigate(Routes.FACEBOOK_LOGIN) },
                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                 onOpenUpdate = { navController.navigate(Routes.UPDATE) },
+                onOpenSharedLinks = { navController.navigate(Routes.SHARED_LINKS) },
+                onOpenLogs = { navController.navigate(Routes.UPLOAD_LOGS) },
             )
+        }
+        composable(Routes.SHARED_LINKS) {
+            SharedLinksScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.UPLOAD_LOGS) {
+            UploadLogsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.TERABOX_LOGIN) {
             TeraBoxLoginScreen(onBack = { navController.popBackStack() })

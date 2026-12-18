@@ -2468,3 +2468,88 @@ expectations updated to the named retry reasons. Suite 733
 @Test. CI is the verifier; live proof is a mixed picker batch
 landing on two hosts, a pasted Suno link saving as audio, and
 a detail Retry flipping a Missing row to Stored.
+
+## 1.0.78 — parity batch 9: share links, logs, journal, backup, notifications, view/share-out (2026-12-18)
+
+**What:** gaps #36, #40, #41, #39, #42, #44 from
+`~/workspace/imgvault-parity-gaps.md`.
+
+**#36 Public share links.** Android mints/lists/revokes the same
+`public.share_links` rows web writes (32-hex token, item /
+`collection:<id>:<filter>` / `filter:<filter>` keys, frozen
+`image_data` snapshot, soft revoke, re-share refreshes the same
+URL). No web session: Neon direct, owner = sole `public.users`
+row, zero/multiple users refuse loudly instead of guessing.
+Payload sanitization is stronger than web: delete URLs and host
+file/message ids are stripped from both host maps and nested
+extra, plus `ai` and encrypted fields — the public viewer returns
+the whole JSON to anyone with the token. Audio/scene view-share
+refuses loudly; web would silently widen an unknown filter to
+`all`, Android must not publish the whole gallery by accident.
+Entry points: detail Share link / Share album, collection card
+Share album, gallery Share {view} / Share collection, Settings +
+gallery Shared links (copy/share/open/revoke, optimistic revoke
+with restore). Vault move-in revokes item links AND album/filter
+snapshots containing the item (web only revokes the item row);
+failure is a loud warning, the move stands.
+
+**#40 Upload logs/history.** Durable DataStore history
+(`UploadLog.kt`, 200 entries / 90 days): queue start, extraction
+start/finish/failure, save-as-link, worker success/warning/
+retry/failure/duplicate, journal recoveries — item, hosts,
+result, reason, time. Messages are sanitized before storage
+(URL queries and credential-shaped values stripped). Logs screen
+from Queue overflow and Settings, loud empty state, clear
+history with confirm.
+
+**#41 Upload journal recovery sweep.** Queue rows carry
+`runId` / `workRequestedAtMs` / `startedAtMs` / `heartbeatAtMs` /
+`attemptCount` (old rows decode with defaults). Reconciler runs
+on app start and queue open: a never-started row is untouched,
+live WorkManager work is left alone, a stuck UPLOADING/started
+QUEUED row with a surviving file requeues under a new run id,
+a missing file fails by name, interrupted extraction fails with
+the retry named. Worker progress is read-modify-write with
+heartbeat; a stale run can never overwrite a newer run;
+cancellation is no longer recorded as an upload failure.
+Retryable worker failures return the row to QUEUED (not FAILED)
+until retries exhaust.
+
+**#39 Backup export.** Settings → Backup export writes the
+extension export envelope (`backupVersion`, `source:
+neon-android`, timestamps, `rootCollectionsAttempted`,
+`collections`, `errors`, plus a named `excluded` list) for
+`media_items` / `collections` / `share_links` to a user-picked
+SAF file. Settings/accounts/sessions/users never export; share
+tokens, vault envelopes, host delete URLs and host file/message
+ids are stripped recursively. Result names item/collection/link
+counts and size; a failed table read fails the whole export by
+name, never a partial backup claimed complete. No import exists
+anywhere, same as extension.
+
+**#42 Completion/failure notifications.**
+`POST_NOTIFICATIONS` is asked in context at the first upload /
+save-as-link tap from the queue sheet, once; denial never nags
+and uploads proceed either way. Terminal success (with warning
+named) and failure (item/host/reason) notify on a separate
+results channel; tap opens the saved item detail or the queue.
+Retryable intermediate failures log but do not notify.
+
+**#44 ACTION_VIEW + share-out.** VIEW receiver for
+image/video/audio/model content+file URIs, plus `.spz`
+octet-stream by path pattern; web links are never claimed. A
+viewed file queues exactly like a share (copied in, destination
+picked before upload). Detail Share file… downloads the original
+into cache with downloader validation (fresh TeraBox dlink
+minted first), exposes only `cache/share-out/` through
+FileProvider, and opens the system sheet; link items and source
+links share as text. Widgets/shortcuts not built — not trivial
+enough to ride this batch, flagged.
+
+**Tests:** `ShareLinkLogicTest` (11), `UploadLogJournalTest`
+(11), `BackupExportTest` (4). Suite 759 @Test. CI is the
+verifier; live proof is a phone-minted item/album/view link
+opening logged-out, revoke returning the web 410 page, a
+web-created link appearing in-app, logs filling after an upload,
+a killed-upload recovery, a backup file with counts, a result
+notification tap, and Open-with + Share file round-trips.

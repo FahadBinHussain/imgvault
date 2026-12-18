@@ -34,6 +34,8 @@ data class AppSettings(
      * both draw the same feed, so both remember the same shape.
      */
     val feedLayout: String = FEED_LAYOUT_GRID,
+    /** POST_NOTIFICATIONS was asked once in context; denial never nags (parity #42) */
+    val notificationPermissionAsked: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_GALLERY_SOURCE = "imgbb"
@@ -155,6 +157,7 @@ class SettingsRepository(
                 prefs[KEY_GRID_DENSITY]?.toFloatOrNull(),
             ),
             feedLayout = AppSettings.normalizeFeedLayout(prefs[KEY_FEED_LAYOUT]),
+            notificationPermissionAsked = (prefs[KEY_NOTIFICATION_PERMISSION_ASKED] ?: "false").toBoolean(),
         )
     }
 
@@ -189,6 +192,12 @@ class SettingsRepository(
     suspend fun setFeedLayout(value: String) {
         require(value in AppSettings.FEED_LAYOUTS) { "unknown feed layout: $value" }
         context.settingsDataStore.edit { it[KEY_FEED_LAYOUT] = value }
+    }
+
+    suspend fun setNotificationPermissionAsked(value: Boolean) {
+        context.settingsDataStore.edit {
+            it[KEY_NOTIFICATION_PERMISSION_ASKED] = value.toString()
+        }
     }
 
     /** the current settings, read once (a suspend read of the DataStore) */
@@ -368,6 +377,7 @@ class SettingsRepository(
         val KEY_UPDATE_CHECK = stringPreferencesKey("updateCheckEnabled")
         val KEY_GRID_DENSITY = stringPreferencesKey("gridDensity")
         val KEY_FEED_LAYOUT = stringPreferencesKey("feedLayout")
+        val KEY_NOTIFICATION_PERMISSION_ASKED = stringPreferencesKey("notificationPermissionAsked")
         val KEY_SYNC_BASELINE = stringPreferencesKey("settingsSyncBaseline")
         val KEY_SYNC_LAST_AT = stringPreferencesKey("settingsSyncLastAtMs")
     }

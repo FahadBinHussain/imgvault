@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,9 +46,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -60,7 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.collections.Collection
+import com.imgvault.app.data.share.CreatedShareLink
+import com.imgvault.app.ui.share.ShareLinkDialog
 import com.imgvault.app.ui.common.BrandPageBackground
 import com.imgvault.app.ui.common.CircleIconButton
 import com.imgvault.app.ui.common.PushedPageHeader
@@ -87,6 +94,10 @@ fun CollectionsScreen(
     var showCreate by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Collection?>(null) }
     var deleting by remember { mutableStateOf<Collection?>(null) }
+    var shareBusyId by remember { mutableStateOf<String?>(null) }
+    var createdShareLink by remember { mutableStateOf<CreatedShareLink?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) { viewModel.load() }
 
@@ -176,6 +187,26 @@ fun CollectionsScreen(
                                 onOpen = { onOpenCollection(collection) },
                                 onRename = { renaming = collection },
                                 onDelete = { deleting = collection },
+                                onShare = {
+                                    if (shareBusyId == null) {
+                                        shareBusyId = collection.id
+                                        scope.launch {
+                                            try {
+                                                createdShareLink = ServiceLocator
+                                                    .shareLinksRepository
+                                                    .createCollectionLink(collection.id, collection.name)
+                                            } catch (e: Exception) {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "Share link failed: ${e.message ?: e::class.java.simpleName}",
+                                                    android.widget.Toast.LENGTH_LONG,
+                                                ).show()
+                                            } finally {
+                                                shareBusyId = null
+                                            }
+                                        }
+                                    }
+                                },
                             )
                         }
                         item(key = "new-collection") {
@@ -188,6 +219,10 @@ fun CollectionsScreen(
                 }
             }
         }
+    }
+
+    createdShareLink?.let { link ->
+        ShareLinkDialog(link = link, onDismiss = { createdShareLink = null })
     }
 
     if (showCreate) {
@@ -244,6 +279,7 @@ private fun CollectionCard(
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onShare: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
@@ -311,6 +347,14 @@ private fun CollectionCard(
                             onClick = {
                                 menuOpen = false
                                 onRename()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share album") },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onShare()
                             },
                         )
                         DropdownMenuItem(

@@ -13,6 +13,7 @@ import com.imgvault.app.data.ImgVaultException
 import com.imgvault.app.data.VaultItem
 import com.imgvault.app.data.VaultRepository
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.share.ShareLinksRepository
 import com.imgvault.app.data.upload.ImgbbUploader
 import com.imgvault.app.data.upload.VaultUploadRunner
 import com.imgvault.app.data.upload.buildVaultMetadataJson
@@ -66,6 +67,7 @@ class VaultMoveRunner(
     private val imgbbUploader: ImgbbUploader,
     private val settings: SettingsRepository,
     private val http: OkHttpClient,
+    private val shareLinksRepository: ShareLinksRepository? = null,
 ) {
     private val tag = "ImgVault"
 
@@ -87,9 +89,31 @@ class VaultMoveRunner(
         }
         if (item.isLink) {
             moveLinkToVault(item, key)
-            return emptyList()
+            return revokeShareLinks(item.id)
         }
-        return moveMediaToVault(item, key, selectedHosts)
+        val warnings = moveMediaToVault(item, key, selectedHosts)
+        return warnings + revokeShareLinks(item.id)
+    }
+
+    /**
+     * A public link must not keep serving an item that just entered
+     * the vault. Failure is a loud warning; the move itself stands
+     * (web vault/move shape), and album snapshots containing the
+     * item are revoked too.
+     */
+    private suspend fun revokeShareLinks(itemId: String): List<String> {
+        val repository = shareLinksRepository ?: return emptyList()
+        return try {
+            repository.revokeLinksContainingItem(itemId)
+            emptyList()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            listOf(
+                "Moved to vault, but public share links containing this item could not be revoked: " +
+                    (error.message ?: error::class.java.simpleName),
+            )
+        }
     }
 
     /** move one vault item out — same row, a gallery item again */

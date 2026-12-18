@@ -116,6 +116,76 @@ class ItemDownloader(
     }
 
 
+    data class CachedDownload(
+        val file: java.io.File,
+        val fileName: String,
+        val mimeType: String,
+        val sourceKey: String,
+    )
+
+    /**
+     * Download the original into cache for the system share sheet
+     * (parity #44). Same validation as download-to-device: an HTML
+     * watch page or empty body is refused and the partial cache
+     * file is deleted, never handed to another app.
+     */
+    suspend fun downloadToCache(
+        item: MediaItem,
+        url: String,
+        sourceKey: String,
+    ): CachedDownload = withContext(Dispatchers.IO) {
+        val target = url.trim()
+        if (target.isEmpty()) {
+            throw DownloadValidationException(
+                "No ${hostLabel(sourceKey)} URL stored — there is no file to share.",
+            )
+        }
+        val request = Request.Builder().url(target).get().build()
+        val response = try {
+            http.newCall(request).execute()
+        } catch (error: Exception) {
+            throw IOException(
+                "Share download from ${hostLabel(sourceKey)} failed: " +
+                    (error.message ?: error::class.java.simpleName),
+                error,
+            )
+        }
+        response.use { res ->
+            if (!res.isSuccessful) {
+                throw IOException("${hostLabel(sourceKey)} responded ${res.code}")
+            }
+            val contentType = res.header("Content-Type").orEmpty()
+            requireDownloadableContentType(contentType, sourceKey)
+            val fileName = downloadFileName(item, target, contentType)
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .ifBlank { "imgvault-file" }
+            val mimeType = contentType.split(";")[0].trim().lowercase()
+                .ifEmpty { mimeTypeFor(fileName) }
+            val dir = java.io.File(context.cacheDir, "share-out").apply { mkdirs() }
+            val file = java.io.File(dir, fileName)
+            try {
+                val body = res.body ?: throw IOException("${hostLabel(sourceKey)} returned no body")
+                var bytesRead = 0L
+                file.outputStream().use { out ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            bytesRead += read
+                        }
+                    }
+                }
+                requireDownloadedBytes(bytesRead, sourceKey)
+                CachedDownload(file, fileName, mimeType, sourceKey)
+            } catch (error: Exception) {
+                file.delete()
+                throw error
+            }
+        }
+    }
+
     /**
      * Save already-decrypted bytes to Downloads/ImgVault (parity
      * #28): the vault download streams plaintext through [write]

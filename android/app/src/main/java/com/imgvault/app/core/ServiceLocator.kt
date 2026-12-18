@@ -11,12 +11,17 @@ import com.imgvault.app.data.VaultRepository
 import com.imgvault.app.data.cache.GalleryCache
 import com.imgvault.app.data.cache.VideoThumbStore
 import com.imgvault.app.data.collections.CollectionsRepository
+import com.imgvault.app.data.backup.BackupExportRepository
 import com.imgvault.app.data.download.ItemDownloader
 import com.imgvault.app.data.link.LinkPreviewRefresher
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.upload.CookieSync
 import com.imgvault.app.data.upload.ImgbbUploader
 import com.imgvault.app.data.upload.TelegramUploader
+import com.imgvault.app.data.share.ShareLinksRepository
+import com.imgvault.app.data.upload.UploadJournalReconciler
+import com.imgvault.app.data.upload.UploadLogStore
+import com.imgvault.app.data.upload.UploadNotifier
 import com.imgvault.app.data.upload.UploadQueue
 import com.imgvault.app.data.upload.VaultUploadRunner
 import com.imgvault.app.data.vault.VaultMoveRunner
@@ -66,6 +71,27 @@ object ServiceLocator {
     /** the collections table — list / create / rename / delete / assign */
     val collectionsRepository: CollectionsRepository by lazy { CollectionsRepository(settings, http) }
 
+    /** public share links — same Neon table/shape as web (parity #36) */
+    val shareLinksRepository: ShareLinksRepository by lazy {
+        ShareLinksRepository(settings, http, galleryRepository, collectionsRepository)
+    }
+
+    /** library metadata backup export, secrets excluded (parity #39) */
+    val backupExportRepository: BackupExportRepository by lazy {
+        BackupExportRepository(settings, http)
+    }
+
+    /** durable upload history (parity #40) */
+    val uploadLogStore: UploadLogStore by lazy { UploadLogStore(appContext) }
+
+    /** terminal upload notifications (parity #42) */
+    val uploadNotifier: UploadNotifier by lazy { UploadNotifier(appContext) }
+
+    /** stuck-upload recovery sweep (parity #41) */
+    val uploadJournalReconciler: UploadJournalReconciler by lazy {
+        UploadJournalReconciler(appContext, uploadQueue, uploadLogStore, uploadNotifier)
+    }
+
     /** removes an item's host copies before its Neon row is dropped (trash) */
     val hostDeleter: HostDeleter by lazy { HostDeleter(settings, http, teraBoxClient) }
 
@@ -107,12 +133,17 @@ object ServiceLocator {
             imgbbUploader,
             settings,
             http,
+            shareLinksRepository,
         )
     }
 
     /** the share-intent queue: shared files wait here until the user uploads them */
     val uploadQueue: UploadQueue by lazy {
-        UploadQueue(appContext) { url -> galleryRepository.hasSavedLinkByUrl(url) }
+        UploadQueue(
+            appContext,
+            savedLinkChecker = { url -> galleryRepository.hasSavedLinkByUrl(url) },
+            logStore = uploadLogStore,
+        )
     }
 
     /**
