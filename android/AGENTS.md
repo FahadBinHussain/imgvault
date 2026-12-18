@@ -2576,3 +2576,88 @@ recursive scrub also removes `wrappedMasterKey`, `salt`,
 `kdfSalt`, `kdfIterations`, `vaultVersion`. The vault-config row
 (wrapped key + salts + pass hash = offline passcode brute-force
 material) can no longer ride in a backup file. Suite 763 @Test.
+
+## 1.0.80 — Resolve / host integrity (2026-12-18)
+
+Parity #15, the extension's Resolve page on the phone. Settings →
+Resolve (also Queue overflow → Resolve host copies). One tab per
+host (TeraBox, Telegram, Filemoon, uDrop, Pixvid, ImgBB) instead
+of the extension's Images/Videos/3D split; buckets Found /
+Broken / Missing / Orphan / Unverified / Unsupported / Dismissed
+with named reasons, search, check-all, resolve-all broken+missing
+sequentially with failures counted, never hidden.
+
+**Listing completeness is the safety rule.** Every check loads
+fresh rows first (gallery + vault-hidden + trash, system rows
+excluded with the correct 11-char prefix) and a listing failure
+throws with no counts — a partial listing would flip healthy
+files to broken. A failed check clears that host's stale result.
+uDrop lists recursively per folder (trash/deleted dropped),
+Filemoon paginates `/file/list` by `results_total` and keeps
+going past an exact multiple of 100 when the total is absent
+(the extension truncates there), TeraBox lists every folder
+paginated and throws on any errno/non-list answer.
+
+**Orphan protection is wider than the extension's.** Trash,
+vault-blob (`encryptedBlobHosts`), scene-part and multi-link
+(`<host>Links`) references all protect a host file from the
+orphan list — the extension never loads trash, so its Resolve
+puts delete buttons on trashed items' live files. TeraBox
+orphans are root-folder only (non-root files belong to another
+tool, excluded count shown) and duplicate-aware: stored fs_id is
+authoritative, a same-name different-fs_id file is an orphan, a
+name-only claim is a reference. Scene orphans group model +
+texture mates; a standalone texture stays separate.
+
+**Unlistable means unknown, never zero.** ImgBB/Pixvid have no
+account-listing API in app or extension: stored URLs are probed
+live (HEAD, one-byte GET when HEAD is refused; 404/410 broken,
+403/429/5xx/HTML-challenge unverified) and the orphan note says
+UNKNOWN. A private (numeric) Telegram channel cannot be
+enumerated: orphans unknown, stored copies verified by Bot API
+`getFile` where a file id exists, message-only copies unverified,
+the over-20 MB getFile gate unverified (never broken). A public
+channel walks `t.me/s/<channel>` media posts; a ref absent from
+the listing is broken only when its post page also lacks it, and
+a probe outage is unverified, not gone.
+
+**Actions.** Broken/missing re-upload reuses the missing-host
+retry machinery; broken rows plan from the item with the dead
+destination blanked (`withoutHostCopy`) so the dead copy is
+never its own source, and the landed copy overwrites the dead
+reference (stale `<host>Links` dropped in the same merge).
+Remove-dead-reference clears columns + nested entry + aliases +
+multi-links + sceneFiles entry, never vault-blob refs, and says
+the host file itself is not deleted. Orphan link ranks pending
+reservations and name/title/slug/size matches first, search
+picker, explicit pick + confirm, already-stored overwrite
+warned, pending flags cleared in the same write; a Telegram
+orphan knows only its message id, so the copy records the post
+page with no file id and read-back stays unavailable until a
+re-upload. Orphan delete re-reads fresh rows and re-proves the
+file unreferenced before the host call (fail-closed), group
+partial failures named exactly, TeraBox deletes by exact listed
+root path into the recycle bin only. Filemoon unsupported
+(duration rejection) dismiss/undismiss re-reads the fresh row
+and never deletes the flag key.
+
+**#13 Telegram MTProto — not built this batch, decision owed.**
+TDLib has no official Android AAR: official route is building
+the native library from `tdlib/td` source (CMake + NDK +
+OpenSSL, JNI bindings) in CI, or trusting a community prebuilt
+AAR (e.g. `io.github.tdlib-android:core`, ~38.9 MB for four
+ABIs, Boost-1.0) with the user's Telegram session — that trust
+call is the user's, not an agent default. Either way it needs
+his own `api_id`/`api_hash` from my.telegram.org entered in
+Settings (zero-secrets) and a phone + code login that is his
+tap; Bot API stays default until MTProto is logged in and every
+MTProto leg would be labelled. Legs that benefit: vault blobs
+over 20 MB, large video/document upload+download to 2 GB,
+Resolve gate verification, private-channel enumeration. Until
+then Bot API caps stand and Resolve says so per copy.
+
+**Tests:** `ResolveLogicTest` (14), `ResolveParsersTest` (8),
+broken-copy plan in `MissingHostRetryTest` (+1). Suite 786
+@Test. CI is the verifier; live proof owed on phone: each host
+check against the real accounts, one broken re-upload, one
+orphan link, one orphan delete, Filemoon dismiss round-trip.

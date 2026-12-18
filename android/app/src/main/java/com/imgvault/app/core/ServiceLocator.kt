@@ -14,6 +14,7 @@ import com.imgvault.app.data.collections.CollectionsRepository
 import com.imgvault.app.data.backup.BackupExportRepository
 import com.imgvault.app.data.download.ItemDownloader
 import com.imgvault.app.data.link.LinkPreviewRefresher
+import com.imgvault.app.data.resolve.ResolveRepository
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.upload.CookieSync
 import com.imgvault.app.data.upload.ImgbbUploader
@@ -94,6 +95,11 @@ object ServiceLocator {
 
     /** removes an item's host copies before its Neon row is dropped (trash) */
     val hostDeleter: HostDeleter by lazy { HostDeleter(settings, http, teraBoxClient) }
+
+    /** host-integrity Resolve checks + orphan actions (parity #15) */
+    val resolveRepository: ResolveRepository by lazy {
+        ResolveRepository(settings, http, galleryRepository, teraBoxClient)
+    }
 
     val vaultRepository: VaultRepository by lazy { VaultRepository(settings, http) }
 

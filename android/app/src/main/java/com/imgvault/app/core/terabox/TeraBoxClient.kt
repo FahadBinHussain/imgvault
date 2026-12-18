@@ -68,6 +68,10 @@ class TeraBoxClient(
         val thumbUrl2: String,
         val thumbUrl1: String,
         val thumbIcon: String,
+        /** Resolve listing fields (parity #15); defaults keep old call sites */
+        val sizeBytes: Long? = null,
+        val folder: String = "root",
+        val isDirectory: Boolean = false,
     ) {
         /** the largest usable thumbnail, or empty */
         val bestThumb: String
@@ -356,7 +360,12 @@ class TeraBoxClient(
     }
 
     private fun parseFile(obj: JsonObject): TeraBoxFile? {
-        if (obj["isdir"]?.jsonPrimitive?.content?.toIntOrNull() == 1) return null
+        val entry = parseEntry(obj, "root")
+        return if (entry.isDirectory) null else entry
+    }
+
+    /** one `/api/list` entry, folder-tagged — directories included */
+    internal fun parseEntry(obj: JsonObject, folder: String): TeraBoxFile {
         val thumbs = obj["thumbs"]?.jsonObject
         return TeraBoxFile(
             fsId = obj["fs_id"]?.jsonPrimitive?.content.orEmpty(),
@@ -366,7 +375,92 @@ class TeraBoxClient(
             thumbUrl2 = thumbs?.get("url2")?.jsonPrimitive?.content.orEmpty(),
             thumbUrl1 = thumbs?.get("url1")?.jsonPrimitive?.content.orEmpty(),
             thumbIcon = thumbs?.get("icon")?.jsonPrimitive?.content.orEmpty(),
+            sizeBytes = obj["size"]?.jsonPrimitive?.content?.toLongOrNull(),
+            folder = folder,
+            isDirectory = obj["isdir"]?.jsonPrimitive?.content?.toIntOrNull() == 1,
         )
+    }
+
+    /**
+     * Every file on the account, recursively (parity #15 Resolve) —
+     * the extension's `listAllTeraBoxFiles`: `/api/list` per folder,
+     * paginated past the 100-per-page cap, BFS over subfolders,
+     * each file tagged with its folder (`root` for `/`). Any errno,
+     * non-list answer or page-cap hit THROWS with the reason — a
+     * partial listing would flip healthy files to broken. Orphan
+     * judgement stays root-only in the classifier; non-root files
+     * are listed so their references still count as found.
+     */
+    suspend fun listAllFilesStrict(
+        onProgress: (String) -> Unit = {},
+    ): List<TeraBoxFile> {
+        val cookie = cookie()
+            ?: throw ImgVaultException(teraBoxNoCookieFailure().message)
+        val token = jsToken(forceFresh = false)
+            ?: throw ImgVaultException(teraBoxNoTokenFailure().message)
+        val all = mutableListOf<TeraBoxFile>()
+        val queue = ArrayDeque<Pair<String, String>>()
+        queue.addLast("/" to "root")
+        val visited = linkedSetOf<String>()
+        while (queue.isNotEmpty()) {
+            if (visited.size > MAX_LISTING_FOLDERS) {
+                throw ImgVaultException(
+                    "TeraBox listing exceeded $MAX_LISTING_FOLDERS folders — " +
+                        "refusing to report integrity from a truncated listing.",
+                )
+            }
+            val (dir, folder) = queue.removeFirst()
+            if (!visited.add(dir)) continue
+            var page = 1
+            while (true) {
+                if (page > MAX_PAGES) {
+                    throw ImgVaultException(
+                        "TeraBox /api/list exceeded $MAX_PAGES pages for $dir — " +
+                            "aborting with no counts rather than a truncated listing.",
+                    )
+                }
+                onProgress("Listing TeraBox $dir… ${all.size} files so far")
+                val url = apiUrl("/api/list", token, mapOf(
+                    "dir" to dir,
+                    "order" to "time",
+                    "desc" to "1",
+                    "showempty" to "0",
+                    "web_tt" to "1",
+                    "num" to PAGE_SIZE.toString(),
+                    "page" to page.toString(),
+                ))
+                val obj = when (val result = apiGetDetailed(url, cookie)) {
+                    is ApiResult.Json -> result.obj
+                    is ApiResult.Failed -> throw ImgVaultException(result.failure.message)
+                }
+                val errno = obj["errno"]?.jsonPrimitive?.content?.toIntOrNull()
+                val list = obj["list"]?.jsonArray
+                if (errno != 0 || list == null) {
+                    throw ImgVaultException(
+                        teraBoxErrnoFailure(
+                            errno,
+                            obj["errmsg"]?.jsonPrimitive?.content,
+                        ).message,
+                    )
+                }
+                for (element in list) {
+                    val entry = parseEntry(element.jsonObject, folder)
+                    if (entry.isDirectory) {
+                        val subDir = entry.path.ifEmpty {
+                            (if (dir.endsWith("/")) dir else "$dir/") + entry.name
+                        }
+                        if (subDir.isNotEmpty() && subDir !in visited) {
+                            queue.addLast(subDir to entry.name.ifEmpty { subDir })
+                        }
+                    } else {
+                        all += entry
+                    }
+                }
+                if (list.size < PAGE_SIZE) break
+                page++
+            }
+        }
+        return all
     }
 
     private suspend fun filePath(fsId: String, fileName: String): String? {
@@ -706,6 +800,7 @@ class TeraBoxClient(
         private const val LISTING_TTL_MS = 60L * 1000
         private const val PAGE_SIZE = 100
         private const val MAX_PAGES = 100
+        private const val MAX_LISTING_FOLDERS = 1000
 
         /** fn("<token>") in the homepage HTML — the jsToken the extension scrapes from a tab */
         private val JS_TOKEN_RE = Regex("""fn\("([A-Za-z0-9]{10,})"\)""")

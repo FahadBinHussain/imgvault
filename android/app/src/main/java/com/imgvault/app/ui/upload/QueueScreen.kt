@@ -271,6 +271,7 @@ fun QueueScreen(
     autoOpenItemId: String? = null,
     onAutoOpenConsumed: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
+    onOpenResolve: () -> Unit = {},
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
     val existingTags by viewModel.existingTags.collectAsStateWithLifecycle()
@@ -429,6 +430,13 @@ fun QueueScreen(
                                 onClick = {
                                     overflowOpen = false
                                     onOpenLogs()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Resolve host copies") },
+                                onClick = {
+                                    overflowOpen = false
+                                    onOpenResolve()
                                 },
                             )
                             DropdownMenuItem(

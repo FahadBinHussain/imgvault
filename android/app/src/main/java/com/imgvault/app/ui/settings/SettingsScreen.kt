@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Facebook
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
@@ -123,6 +124,7 @@ fun SettingsScreen(
     onOpenUpdate: () -> Unit = {},
     onOpenSharedLinks: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
+    onOpenResolve: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -268,6 +270,7 @@ fun SettingsScreen(
                     onOpenTrash = onOpenTrash,
                     onOpenSharedLinks = onOpenSharedLinks,
                     onOpenLogs = onOpenLogs,
+                    onOpenResolve = onOpenResolve,
                     backupBusy = backupBusy,
                     backupResult = backupResult,
                     backupFailed = backupFailed,
@@ -638,6 +641,7 @@ private fun SettingsHome(
     onOpenTrash: () -> Unit,
     onOpenSharedLinks: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
+    onOpenResolve: () -> Unit = {},
     backupBusy: Boolean = false,
     backupResult: String? = null,
     backupFailed: Boolean = false,
@@ -828,6 +832,17 @@ private fun SettingsHome(
                 tone = StatusTone.NEUTRAL,
             ),
             onClick = onOpenLogs,
+        )
+        RowDivider()
+        SummaryRow(
+            icon = Icons.Filled.HealthAndSafety,
+            title = "Resolve",
+            status = RowStatus(
+                subtitle = "Host integrity — broken copies and orphan files",
+                value = "Open",
+                tone = StatusTone.NEUTRAL,
+            ),
+            onClick = onOpenResolve,
         )
         RowDivider()
         SummaryRow(

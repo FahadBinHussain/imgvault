@@ -22,6 +22,19 @@ data class FilemoonUploadResult(
     val directUrl: String,
 )
 
+/** one file in a Filemoon account listing (parity #15 Resolve) */
+data class FilemoonListedFile(
+    val filecode: String,
+    val name: String,
+    val sizeBytes: Long?,
+)
+
+/** one `/file/list` page: its files plus the reported account total */
+data class FilemoonListPage(
+    val files: List<FilemoonListedFile>,
+    val reportedTotal: Int?,
+)
+
 /**
  * Filemoon video upload — a port of `nextgen-extension/src/utils/uploaders.js`
  * `FilemoonUploader.upload`: two steps, GET
@@ -108,6 +121,54 @@ class FilemoonUploader(
      * `status` 200 in the JSON. Anything else throws with the server's
      * message — the trash flow keeps the row then (fail-closed).
      */
+    /**
+     * Every file on the account (parity #15 Resolve) — the
+     * extension's `listAllFilemoonFiles`: GET `/file/list` at 100
+     * per page, paginated by `results_total`. A listing failure
+     * THROWS; per-file probing is not a fallback, the check either
+     * has the full account list or reports nothing. When the total
+     * is absent, pages continue until a short page — an account at
+     * an exact multiple of 100 must not truncate silently (the
+     * extension's known trap, closed here).
+     */
+    suspend fun listAllFiles(
+        onProgress: (String) -> Unit = {},
+    ): List<FilemoonListedFile> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            throw ImgVaultException("No Filemoon API key is configured — add it in Settings.")
+        }
+        val all = mutableListOf<FilemoonListedFile>()
+        var page = 1
+        while (true) {
+            if (page > MAX_LISTING_PAGES) {
+                throw ImgVaultException(
+                    "Filemoon listing exceeded $MAX_LISTING_PAGES pages — " +
+                        "refusing to report integrity from a truncated listing.",
+                )
+            }
+            onProgress("Listing Filemoon page $page… ${all.size} files so far")
+            val url = "https://api.byse.sx/file/list".toHttpUrl().newBuilder()
+                .addQueryParameter("key", apiKey)
+                .addQueryParameter("per_page", LISTING_PAGE_SIZE.toString())
+                .addQueryParameter("page", page.toString())
+                .build()
+            val request = Request.Builder().url(url).build()
+            val parsed = http.newCall(request).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw ImgVaultException("Filemoon /file/list failed: HTTP ${resp.code}.")
+                }
+                parseFilemoonListPage(raw)
+            }
+            all += parsed.files
+            val total = parsed.reportedTotal
+            if (parsed.files.size < LISTING_PAGE_SIZE) break
+            if (total != null && all.size >= total) break
+            page++
+        }
+        all
+    }
+
     suspend fun deleteFile(filecode: String): Unit = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             throw ImgVaultException("No Filemoon API key is configured — add it in Settings.")
@@ -125,6 +186,49 @@ class FilemoonUploader(
             parseFilemoonDeleteResponse(raw)
         }
     }
+}
+
+private const val LISTING_PAGE_SIZE = 100
+private const val MAX_LISTING_PAGES = 1000
+
+/**
+ * Parse one Filemoon `/file/list` page. Throws loudly on a failed
+ * or malformed answer. The total rides `results_total` (the old
+ * extension code read `.total`, which the API never sends, and
+ * pagination stopped at page 1).
+ */
+fun parseFilemoonListPage(raw: String): FilemoonListPage {
+    val root = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        ?: throw ImgVaultException(
+            "Filemoon /file/list failed: the server answered with something that is not JSON.",
+        )
+    val status = root["status"]?.jsonPrimitive?.content.orEmpty()
+    if (status != "200") {
+        val message = root["msg"]?.jsonPrimitive?.content.orEmpty()
+            .ifBlank { "Filemoon API error (status $status)" }
+        throw ImgVaultException("Filemoon /file/list failed: $message")
+    }
+    val result = root["result"]?.jsonObject
+        ?: throw ImgVaultException("Filemoon /file/list failed: the answer has no result.")
+    fun text(obj: kotlinx.serialization.json.JsonObject, vararg keys: String): String {
+        for (key in keys) {
+            val value = obj[key]?.jsonPrimitive?.content.orEmpty().trim()
+            if (value.isNotEmpty()) return value
+        }
+        return ""
+    }
+    val files = (result["files"]?.jsonArray ?: emptyList()).mapNotNull { element ->
+        val file = element as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        val code = text(file, "file_code", "filecode")
+        if (code.isEmpty()) return@mapNotNull null
+        FilemoonListedFile(
+            filecode = code,
+            name = text(file, "file_title", "title", "name", "filename", "file_name"),
+            sizeBytes = text(file, "file_size", "size").toLongOrNull(),
+        )
+    }
+    val total = text(result, "results_total", "total").toIntOrNull()
+    return FilemoonListPage(files = files, reportedTotal = total)
 }
 
 /** Parse a Filemoon /file/delete answer. Throws loudly unless status is 200. */

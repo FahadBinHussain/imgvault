@@ -29,6 +29,22 @@ data class UdropUploadResult(
     val deleteUrl: String,
 )
 
+/** one file in a uDrop account listing (parity #15 Resolve) */
+data class UdropListedFile(
+    val fileId: String,
+    val code: String,
+    val name: String,
+    val sizeBytes: Long?,
+    val url: String,
+    val folderName: String,
+)
+
+/** one uDrop folder in a listing — the recursion queue entry */
+data class UdropListedFolder(
+    val id: String,
+    val name: String,
+)
+
 /**
  * uDrop video upload (API v2) — a port of
  * `nextgen-extension/src/utils/uploaders.js` `UDropUploader.upload`:
@@ -179,6 +195,63 @@ class UDropUploader(
         }
     }
 
+    /**
+     * Every file on the account, recursively (parity #15 Resolve) —
+     * the extension's `listAllUdropFiles`: POST `/folder/listing`
+     * per folder, BFS over subfolders, trash/deleted entries
+     * dropped. Any folder failure THROWS: a partial listing would
+     * report healthy files as broken, which is worse than a loud
+     * error. The API takes no pagination params, so one answer per
+     * folder is the whole folder as far as the API admits.
+     */
+    suspend fun listAllFiles(
+        onProgress: (String) -> Unit = {},
+    ): List<UdropListedFile> = withContext(Dispatchers.IO) {
+        requireKeys()
+        val auth = authorize()
+        val all = mutableListOf<UdropListedFile>()
+        val queue = ArrayDeque<Pair<String, String>>()
+        queue.addLast("" to "root")
+        val visited = linkedSetOf<String>()
+        while (queue.isNotEmpty()) {
+            if (visited.size > MAX_LISTING_FOLDERS) {
+                throw ImgVaultException(
+                    "uDrop listing exceeded $MAX_LISTING_FOLDERS folders — " +
+                        "refusing to report integrity from a truncated listing.",
+                )
+            }
+            val (folderId, folderName) = queue.removeFirst()
+            if (!visited.add(folderId)) continue
+            onProgress("Listing uDrop folder $folderName… ${all.size} files so far")
+            val body = FormBody.Builder()
+                .add("access_token", auth.accessToken)
+                .add("account_id", auth.accountId)
+                .apply { if (folderId.isNotEmpty()) add("folder_id", folderId) }
+                .build()
+            val request = Request.Builder()
+                .url("https://www.udrop.com/api/v2/folder/listing")
+                .post(body)
+                .build()
+            val listing = http.newCall(request).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw ImgVaultException(
+                        "uDrop folder/listing failed: HTTP ${resp.code}" +
+                            if (folderId.isNotEmpty()) " (folder $folderId)" else "",
+                    )
+                }
+                parseUdropFolderListing(raw, folderName)
+            }
+            all += listing.first
+            for (folder in listing.second) {
+                if (folder.id.isNotEmpty() && folder.id !in visited) {
+                    queue.addLast(folder.id to folder.name)
+                }
+            }
+        }
+        all
+    }
+
     private fun requireKeys() {
         if (key1.isBlank()) {
             throw ImgVaultException("No uDrop key 1 is configured — add it in Settings.")
@@ -187,6 +260,69 @@ class UDropUploader(
             throw ImgVaultException("No uDrop key 2 is configured — add it in Settings.")
         }
     }
+
+    private companion object {
+        const val MAX_LISTING_FOLDERS = 1000
+    }
+}
+
+/**
+ * Parse one uDrop `/folder/listing` answer into files + subfolders.
+ * Throws loudly on a failed or malformed answer — Resolve must
+ * never judge from a partial listing.
+ */
+fun parseUdropFolderListing(
+    raw: String,
+    folderName: String,
+): Pair<List<UdropListedFile>, List<UdropListedFolder>> {
+    val root = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        ?: throw ImgVaultException(
+            "uDrop folder/listing failed: the server answered with something that is not JSON.",
+        )
+    if (root["_status"]?.jsonPrimitive?.content != "success") {
+        val message = root["response"]?.jsonPrimitive?.content.orEmpty()
+            .ifBlank { root["msg"]?.jsonPrimitive?.content.orEmpty() }
+            .ifBlank { root["message"]?.jsonPrimitive?.content.orEmpty() }
+            .ifBlank { "listing failed" }
+        throw ImgVaultException("uDrop folder/listing failed: $message")
+    }
+    val data = root["data"]?.jsonObject
+        ?: throw ImgVaultException("uDrop folder/listing failed: the answer has no data.")
+    fun text(obj: kotlinx.serialization.json.JsonObject, vararg keys: String): String {
+        for (key in keys) {
+            val value = obj[key]?.jsonPrimitive?.content.orEmpty().trim()
+            if (value.isNotEmpty()) return value
+        }
+        return ""
+    }
+    val files = (data["files"]?.jsonArray ?: emptyList()).mapNotNull { element ->
+        val file = element as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        val status = text(file, "status").lowercase()
+        if (status == "trash" || status == "deleted") return@mapNotNull null
+        val shortUrl = text(file, "short_url", "shortUrl")
+        val url = text(file, "url", "watch_url", "watchUrl").ifBlank { shortUrl }
+        UdropListedFile(
+            fileId = text(file, "file_id", "id"),
+            code = lastPathSegment(shortUrl).ifBlank { lastPathSegment(url) },
+            name = text(file, "name", "filename", "file_name", "title"),
+            sizeBytes = text(file, "size", "file_size", "filesize").toLongOrNull(),
+            url = url,
+            folderName = folderName,
+        )
+    }
+    val folderArray = data["folders"]?.jsonArray
+        ?: data["subFolders"]?.jsonArray
+        ?: emptyList()
+    val folders = folderArray.mapNotNull { element ->
+        val folder = element as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        val id = text(folder, "id", "folder_id", "folderId")
+        if (id.isEmpty()) return@mapNotNull null
+        UdropListedFolder(
+            id = id,
+            name = text(folder, "name", "folder_name").ifBlank { id },
+        )
+    }
+    return files to folders
 }
 
 /** Parse a uDrop /file/delete answer. Throws loudly unless _status is success. */

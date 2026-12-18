@@ -190,4 +190,35 @@ class MissingHostRetryTest {
         assertFalse(plan.eligible)
         assertTrue(plan.reason.contains("texture cannot be recovered"))
     }
+
+    @Test
+    fun `broken copy re-upload plans from the surviving copy not the dead one`() {
+        // stored on TeraBox (broken) + uDrop (surviving): the plain
+        // plan refuses "already stored", the broken plan blanks the
+        // dead destination and sources from uDrop
+        val item = MediaItem(
+            id = "v9",
+            kind = "video",
+            isVideo = true,
+            fileName = "clip.mp4",
+            fileSize = 10_000_000L,
+            fileType = "video/mp4",
+            udropWatchUrl = "https://www.udrop.com/file/abc",
+            extra = extra(
+                """{"teraboxPath":"/clip.mp4","teraboxFsId":"123",
+                   "videoHosts":{
+                     "terabox":{"watchUrl":"https://www.terabox.com/main?path=/x"},
+                     "udrop":{"watchUrl":"https://www.udrop.com/file/abc","fileId":"u9"}}}""",
+            ),
+        )
+        val plain = missingHostRetryPlan(
+            item, UploadDestination.TERABOX, allConfigured,
+        )
+        assertFalse(plain.eligible)
+        val broken = brokenHostRetryPlan(
+            item, UploadDestination.TERABOX, allConfigured,
+        )
+        assertTrue(broken.eligible)
+        assertEquals("uDrop", broken.sourceLabel)
+    }
 }

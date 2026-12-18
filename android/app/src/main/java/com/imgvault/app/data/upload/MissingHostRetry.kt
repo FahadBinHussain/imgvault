@@ -8,6 +8,7 @@ import com.imgvault.app.core.neon.asTextOrEmpty
 import com.imgvault.app.core.terabox.TeraBoxMintOutcome
 import com.imgvault.app.data.ImgVaultException
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.resolve.withoutHostCopy
 import com.imgvault.app.data.model.hostLabel
 import com.imgvault.app.data.scene.SceneFetchPlan
 import com.imgvault.app.data.scene.SceneFileStore
@@ -330,6 +331,20 @@ fun missingHostRetryPlan(
     }
 }
 
+/**
+ * The eligibility verdict for RE-uploading a broken copy (parity
+ * #15 Resolve): the same plan, judged on the item with the dead
+ * destination blanked ([withoutHostCopy]) so the already-stored
+ * refusal does not fire and the dead copy is never its own source.
+ */
+fun brokenHostRetryPlan(
+    item: MediaItem,
+    destination: UploadDestination,
+    config: MissingHostRetryConfig,
+): MissingHostRetryPlan = missingHostRetryPlan(
+    withoutHostCopy(item, destination), destination, config,
+)
+
 /** the config snapshot the detail screen judges rows with */
 fun missingHostRetryConfigFromSettings(): MissingHostRetryConfig {
     val settings = ServiceLocator.settings
@@ -357,9 +372,20 @@ object MissingHostRetryRunner {
         item: MediaItem,
         destination: UploadDestination,
         onProgress: (String) -> Unit,
+        /**
+         * Resolve broken-copy re-upload: plan + source acquisition
+         * run on the item with the dead destination blanked; the
+         * landed copy overwrites the dead reference in place.
+         */
+        replaceExisting: Boolean = false,
     ): MediaItem {
+        val effectiveItem = if (replaceExisting) {
+            withoutHostCopy(item, destination)
+        } else {
+            item
+        }
         val plan = missingHostRetryPlan(
-            item, destination, missingHostRetryConfigFromSettings(),
+            effectiveItem, destination, missingHostRetryConfigFromSettings(),
         )
         if (!plan.eligible) throw ImgVaultException(plan.reason)
         val label = hostLabel(destination.hostKey)
@@ -368,10 +394,10 @@ object MissingHostRetryRunner {
             "missing-host-retry/${item.id}-${destination.hostKey}-${System.currentTimeMillis()}",
         ).apply { mkdirs() }
         try {
-            val copy = if (item.mediaKind == "scene") {
-                retryScene(context, item, destination, tempDir, onProgress)
+            val copy = if (effectiveItem.mediaKind == "scene") {
+                retryScene(context, effectiveItem, destination, tempDir, onProgress)
             } else {
-                retryRegular(context, item, destination, plan, tempDir, onProgress)
+                retryRegular(context, effectiveItem, destination, plan, tempDir, onProgress)
             }
             onProgress("Recording the $label copy…")
             val updated = ServiceLocator.galleryRepository.updateHostCopy(item.id, copy)

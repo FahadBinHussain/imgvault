@@ -333,6 +333,169 @@ class TelegramUploader(private val http: OkHttpClient) {
         parseDeleteMessageResponse(respBody)
     }
 
+    /**
+     * Every MEDIA post id in a public channel (parity #15 Resolve)
+     * — the extension's `listTelegramPosts`: walk `t.me/s/<channel>`
+     * preview pages backward with `?before=<oldest id>`, keep
+     * `data-post="<channel>/<id>"` markers whose segment carries
+     * media, skip service posts. Fails LOUD on HTTP/network errors
+     * and on the page cap — a truncated listing would misreport
+     * older posts as missing/extra. A private (numeric) channel
+     * throws naming the cause; the caller renders orphans unknown.
+     */
+    suspend fun listChannelPostIds(
+        channelId: String,
+        maxPages: Int = 400,
+        onProgress: (String) -> Unit = {},
+    ): Set<Long> = withContext(Dispatchers.IO) {
+        val cleanChannel = channelId.trim().removePrefix("@")
+        if (cleanChannel.isEmpty()) {
+            throw ImgVaultException("No Telegram channel is configured — add it in Settings.")
+        }
+        if (isNumericTelegramChannel(cleanChannel)) {
+            throw ImgVaultException(
+                "Telegram channel listing: channel $cleanChannel is private (numeric id) — " +
+                    "it has no public t.me/s page to enumerate",
+            )
+        }
+        val ids = linkedSetOf<Long>()
+        var before = ""
+        var exhausted = false
+        for (page in 1..maxPages) {
+            val url = "https://t.me/s/$cleanChannel?" +
+                (if (before.isNotEmpty()) "before=$before&" else "") +
+                "fresh=${System.currentTimeMillis()}"
+            val html = try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw ImgVaultException(
+                            "Telegram channel listing: HTTP ${resp.code} for " +
+                                "t.me/s/$cleanChannel (channel missing, renamed, or not public?)",
+                        )
+                    }
+                    resp.body?.string().orEmpty()
+                }
+            } catch (error: ImgVaultException) {
+                throw error
+            } catch (error: Exception) {
+                throw ImgVaultException(
+                    "Telegram channel listing: network error — " +
+                        (error.message ?: error::class.java.simpleName),
+                )
+            }
+            val parsed = parseTelegramChannelPage(html, cleanChannel)
+            if (parsed.allIds.isEmpty()) {
+                exhausted = true
+                break
+            }
+            ids += parsed.mediaIds
+            onProgress("Reading Telegram channel history… page $page, ${ids.size} media posts")
+            val oldest = parsed.allIds.minOrNull() ?: break
+            if (before.isNotEmpty() && oldest >= before.toLong()) {
+                exhausted = true
+                break
+            }
+            before = oldest.toString()
+        }
+        if (!exhausted) {
+            throw ImgVaultException(
+                "Telegram channel listing hit the $maxPages-page cap with more history " +
+                    "to read — refusing to return a truncated integrity list " +
+                    "(it would misreport older posts).",
+            )
+        }
+        ids
+    }
+
+    /**
+     * Is one public post page alive? The listing page is
+     * Fastly-cached and can lag a post by minutes, so a ref absent
+     * from the listing is broken only when its own post page also
+     * lacks it. A network/5xx probe failure is UNVERIFIED, never
+     * gone — an outage is not data loss.
+     */
+    suspend fun probePostPage(channelId: String, messageId: Long): TelegramPostProbe =
+        withContext(Dispatchers.IO) {
+            val cleanChannel = channelId.trim().removePrefix("@")
+            if (isNumericTelegramChannel(cleanChannel)) {
+                return@withContext TelegramPostProbe.Unverified(
+                    "private channel — the post page cannot be probed",
+                )
+            }
+            val pageUrl = "https://t.me/s/$cleanChannel/$messageId"
+            try {
+                val req = Request.Builder()
+                    .url(pageUrl)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    when {
+                        resp.code == 404 || resp.code == 410 -> TelegramPostProbe.Gone
+                        !resp.isSuccessful -> TelegramPostProbe.Unverified(
+                            "post page probe answered HTTP ${resp.code}",
+                        )
+                        else -> {
+                            val html = resp.body?.string().orEmpty()
+                            if ("data-post=\"$cleanChannel/$messageId\"" in html) {
+                                TelegramPostProbe.Alive
+                            } else {
+                                TelegramPostProbe.Gone
+                            }
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                TelegramPostProbe.Unverified(
+                    "post page probe failed: ${error.message ?: error::class.java.simpleName}",
+                )
+            }
+        }
+
+    /**
+     * Bot API `getFile` existence probe (parity #15 Resolve). The
+     * over-20 MB gate ("file is too big") is UNVERIFIED, never
+     * broken — the file exists, the Bot API just refuses to
+     * describe it. "invalid file id" is broken. Network/5xx is
+     * unverified. The token rides the URL path and is never logged
+     * or echoed in a message.
+     */
+    suspend fun probeFileId(token: String, fileId: String): TelegramFileProbe =
+        withContext(Dispatchers.IO) {
+            if (token.isBlank()) {
+                throw ImgVaultException("No Telegram bot token is configured — add it in Settings.")
+            }
+            if (fileId.isBlank()) {
+                return@withContext TelegramFileProbe.Broken("no file id stored")
+            }
+            val body = FormBody.Builder().add("file_id", fileId).build()
+            val req = Request.Builder()
+                .url("https://api.telegram.org/bot$token/getFile")
+                .post(body)
+                .build()
+            val respBody = try {
+                http.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (resp.code >= 500) {
+                        return@withContext TelegramFileProbe.Unverified(
+                            "Telegram getFile answered HTTP ${resp.code}",
+                        )
+                    }
+                    text
+                }
+            } catch (error: Exception) {
+                return@withContext TelegramFileProbe.Unverified(
+                    "Telegram getFile unreachable: ${error.message ?: error::class.java.simpleName}",
+                )
+            }
+            parseTelegramGetFileProbe(respBody)
+        }
+
     companion object {
         /**
          * Bot API send cap — kept for callers that still name it; the
@@ -415,4 +578,84 @@ fun parseDeleteMessageResponse(respBody: String): TelegramDeleteOutcome {
     }
     val description = root["description"]?.jsonPrimitive?.content.orEmpty()
     return TrashLogic.classifyTelegramDelete(description)
+}
+
+/** one public channel preview page: every post id + the media subset */
+data class TelegramChannelPage(
+    val allIds: List<Long>,
+    val mediaIds: List<Long>,
+)
+
+/**
+ * Pure parse of one `t.me/s/<channel>` preview page (parity #15):
+ * `data-post="<channel>/<id>"` markers, a post counting as media
+ * when its segment carries a media widget class or a telesco CDN
+ * url. Service posts (joins, "channel created") are in [allIds]
+ * for cursor maths but never in [mediaIds].
+ */
+fun parseTelegramChannelPage(html: String, channel: String): TelegramChannelPage {
+    val cleanChannel = channel.trim().removePrefix("@")
+    val pattern = Regex(
+        """data-post="${Regex.escape(cleanChannel)}/(\d+)"""",
+    )
+    val matches = pattern.findAll(html).toList()
+    val allIds = mutableListOf<Long>()
+    val mediaIds = mutableListOf<Long>()
+    for ((index, match) in matches.withIndex()) {
+        val id = match.groupValues[1].toLongOrNull() ?: continue
+        allIds += id
+        val segmentEnd = matches.getOrNull(index + 1)?.range?.first ?: html.length
+        val segment = html.substring(match.range.first, segmentEnd)
+        val isMedia =
+            Regex("""tgme_widget_message_(photo|video|document|animation|sticker|voice)""")
+                .containsMatchIn(segment) ||
+                Regex("""cdn\d*\.telesco\.pe""").containsMatchIn(segment)
+        if (isMedia) mediaIds += id
+    }
+    return TelegramChannelPage(allIds = allIds, mediaIds = mediaIds)
+}
+
+/** post-page existence verdict — unverified is never read as gone */
+sealed interface TelegramPostProbe {
+    data object Alive : TelegramPostProbe
+    data object Gone : TelegramPostProbe
+    data class Unverified(val reason: String) : TelegramPostProbe
+}
+
+/** getFile existence verdict — the 20 MB gate is unverified, never broken */
+sealed interface TelegramFileProbe {
+    data class Found(val fileSizeBytes: Long?) : TelegramFileProbe
+    data class Broken(val reason: String) : TelegramFileProbe
+    data class Unverified(val reason: String) : TelegramFileProbe
+}
+
+/**
+ * Pure parse of a Bot API `getFile` answer for Resolve: ok ⇒ found
+ * (existence is proven even when the file is over the read-back
+ * cap), "file is too big" ⇒ unverified, any other refusal ⇒
+ * broken with Telegram's description named.
+ */
+fun parseTelegramGetFileProbe(respBody: String): TelegramFileProbe {
+    val json = Json { ignoreUnknownKeys = true }
+    val root = runCatching { json.parseToJsonElement(respBody).jsonObject }.getOrNull()
+        ?: return TelegramFileProbe.Unverified(
+            "Telegram getFile answered with something that is not JSON",
+        )
+    if (root["ok"]?.jsonPrimitive?.content == "true") {
+        val size = root["result"]?.jsonObject?.get("file_size")
+            ?.jsonPrimitive?.content?.toLongOrNull()
+        return TelegramFileProbe.Found(size)
+    }
+    val description = root["description"]?.jsonPrimitive?.content.orEmpty()
+        .ifBlank { "unknown error" }
+    return if (Regex("""file is too big|getFile gate""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(description)
+    ) {
+        TelegramFileProbe.Unverified(
+            "over the Bot API 20 MB getFile gate — the file exists but " +
+                "cannot be verified from Android (no MTProto session)",
+        )
+    } else {
+        TelegramFileProbe.Broken("Telegram getFile refused the stored file id: $description")
+    }
 }

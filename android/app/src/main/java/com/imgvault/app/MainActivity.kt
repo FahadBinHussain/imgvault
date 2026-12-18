@@ -66,6 +66,7 @@ import com.imgvault.app.ui.gallery.DetailScreen
 import com.imgvault.app.ui.gallery.GalleryScreen
 import com.imgvault.app.ui.gallery.openExternalUrl
 import com.imgvault.app.ui.logs.UploadLogsScreen
+import com.imgvault.app.ui.resolve.ResolveScreen
 import com.imgvault.app.ui.share.SharedLinksScreen
 import com.imgvault.app.ui.settings.SettingsScreen
 import com.imgvault.app.ui.terabox.TeraBoxLoginScreen
@@ -298,6 +299,7 @@ object Routes {
     const val GALLERY_TAG = "gallery-tag/{tag}"
     const val SHARED_LINKS = "shared-links"
     const val UPLOAD_LOGS = "upload-logs"
+    const val RESOLVE = "resolve"
 
     fun detail(itemId: String) = "detail/$itemId"
     fun vaultDetail(itemId: String) = "vault-detail/$itemId"
@@ -470,6 +472,7 @@ fun AppRoot(
             QueueScreen(
                 onBack = { navController.popBackStack() },
                 onOpenLogs = { navController.navigate(Routes.UPLOAD_LOGS) },
+                onOpenResolve = { navController.navigate(Routes.RESOLVE) },
                 autoOpenItemId = localAutoOpenItemId ?: pendingShareItemId,
                 onAutoOpenConsumed = {
                     localAutoOpenItemId = null
@@ -501,6 +504,7 @@ fun AppRoot(
                 onOpenUpdate = { navController.navigate(Routes.UPDATE) },
                 onOpenSharedLinks = { navController.navigate(Routes.SHARED_LINKS) },
                 onOpenLogs = { navController.navigate(Routes.UPLOAD_LOGS) },
+                onOpenResolve = { navController.navigate(Routes.RESOLVE) },
             )
         }
         composable(Routes.SHARED_LINKS) {
@@ -508,6 +512,12 @@ fun AppRoot(
         }
         composable(Routes.UPLOAD_LOGS) {
             UploadLogsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.RESOLVE) {
+            ResolveScreen(
+                onBack = { navController.popBackStack() },
+                onOpenItem = { id -> navController.navigate(Routes.detail(id)) },
+            )
         }
         composable(Routes.TERABOX_LOGIN) {
             TeraBoxLoginScreen(onBack = { navController.popBackStack() })

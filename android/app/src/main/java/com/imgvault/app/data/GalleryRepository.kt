@@ -9,7 +9,12 @@ import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.data.cache.GalleryCache
 import com.imgvault.app.data.cache.GallerySyncOutcome
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.model.hostLabel
 import com.imgvault.app.data.model.toMediaItem
+import com.imgvault.app.data.resolve.hostUnsupportedDismissedExtra
+import com.imgvault.app.data.resolve.isPendingUploadItem
+import com.imgvault.app.data.resolve.removeHostCopyExtra
+import com.imgvault.app.data.resolve.withoutPendingUploadFlags
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.trash.TrashLogic
 import com.imgvault.app.data.upload.SavedLinkRow
@@ -81,6 +86,20 @@ class GalleryRepository(
     suspend fun loadItem(id: String): MediaItem? = withContext(Dispatchers.IO) {
         val rows = client().query(ITEM_SQL, listOf(JsonPrimitive(id)))
         rows.firstOrNull()?.toMediaItem()
+    }
+
+    /**
+     * Every media row for host-integrity Resolve (parity #15):
+     * gallery + vault-hidden + trash, full host columns. Judging
+     * filters inside the classifier; trash/vault rows ride along so
+     * their host files are never offered as orphans with delete
+     * buttons (the extension never loads trash — its Resolve puts
+     * delete buttons on trashed items' live files). System/config
+     * rows are excluded in SQL with the correct 11-char prefix.
+     */
+    suspend fun loadResolveRows(): List<MediaItem> = withContext(Dispatchers.IO) {
+        val rows = client().query(RESOLVE_SQL)
+        rows.map { it.toMediaItem() }
     }
 
     /**
@@ -615,13 +634,34 @@ class GalleryRepository(
      * The row must still be live — a trashed/deleted row refuses
      * instead of resurrecting a copy onto it.
      */
-    suspend fun updateHostCopy(itemId: String, copy: UploadedHostCopy): MediaItem =
+    suspend fun updateHostCopy(
+        itemId: String,
+        copy: UploadedHostCopy,
+        /**
+         * Orphan-link recovery of a pending-upload reservation: the
+         * pending flags clear in the same write that lands the copy,
+         * so the row stops claiming "pending" while carrying links
+         * (the extension's finalizeUploadedVideo rule).
+         */
+        clearPendingUpload: Boolean = false,
+    ): MediaItem =
         withContext(Dispatchers.IO) {
-            val current = loadItem(itemId)
+            val current = loadRowAny(itemId)
                 ?: throw ImgVaultException(
                     "That item is not in the gallery any more — the ${copy.hostKey} copy was uploaded but not recorded.",
                 )
-            val mergedExtra = mergeHostCopyExtra(current, copy)
+            if (current.deletedAt.isNotEmpty() || current.isVaulted) {
+                throw ImgVaultException(
+                    "That item is ${if (current.deletedAt.isNotEmpty()) "in trash" else "vaulted"} — " +
+                        "the ${copy.hostKey} copy was not recorded on it.",
+                )
+            }
+            val merged = mergeHostCopyExtra(current, copy)
+            val mergedExtra = if (clearPendingUpload || isPendingUploadItem(current)) {
+                withoutPendingUploadFlags(merged)
+            } else {
+                merged
+            }
             val sets = mutableListOf<String>()
             val params = mutableListOf<JsonElement>(JsonPrimitive(itemId))
             fun bind(value: JsonElement): String {
@@ -669,6 +709,124 @@ class GalleryRepository(
             }
             loadItem(itemId) ?: current
         }
+
+    /**
+     * Remove one dead host-copy reference (parity #15 Resolve): the
+     * host file is already gone/unreachable — this clears only the
+     * DB reference (columns + nested entry + aliases + multi-links
+     * + sceneFiles entry) so the item stops claiming a copy that
+     * does not exist. Vault-blob references are never touched; a
+     * trashed/vaulted row refuses instead of being edited through
+     * the Resolve door. The reloaded item comes back.
+     */
+    suspend fun removeHostCopy(
+        itemId: String,
+        destination: UploadDestination,
+    ): MediaItem = withContext(Dispatchers.IO) {
+        val current = loadRowAny(itemId)
+            ?: throw ImgVaultException("Item not found — it may already be deleted.")
+        if (current.deletedAt.isNotEmpty()) {
+            throw ImgVaultException("That item is in trash — restore it before removing host references.")
+        }
+        if (current.isVaulted) {
+            throw ImgVaultException("Vaulted items keep no plaintext host copies to remove.")
+        }
+        val label = hostLabel(destination.hostKey)
+        val scenePrimary = com.imgvault.app.data.scene.sceneHostKey(current) ==
+            destination.hostKey
+        val cleanedExtra = removeHostCopyExtra(
+            current.extra, destination, clearSceneTopLevelIds = scenePrimary,
+        )
+        val sets = mutableListOf<String>()
+        val params = mutableListOf<JsonElement>(JsonPrimitive(itemId))
+        fun bind(value: JsonElement): String {
+            params += value
+            return "$" + params.size
+        }
+        fun blank(column: String) {
+            sets += "$column = ${bind(JsonPrimitive(""))}"
+        }
+        when (destination) {
+            UploadDestination.PIXVID -> {
+                blank("pixvid_url")
+                blank("pixvid_delete_url")
+            }
+            UploadDestination.IMGBB -> {
+                blank("imgbb_url")
+                blank("imgbb_delete_url")
+                blank("imgbb_thumb_url")
+            }
+            UploadDestination.FILEMOON -> {
+                blank("filemoon_watch_url")
+                blank("filemoon_direct_url")
+            }
+            UploadDestination.UDROP -> {
+                blank("udrop_watch_url")
+                blank("udrop_direct_url")
+            }
+            else -> Unit
+        }
+        if (current.isScene) {
+            // the single-host pointers named the removed copy; the
+            // per-host sceneFiles entries that remain are the record
+            val hostNeedle = when (destination) {
+                UploadDestination.TERABOX -> "terabox.com"
+                UploadDestination.TELEGRAM -> "t.me/"
+                UploadDestination.UDROP -> "udrop.com"
+                else -> ""
+            }
+            if (scenePrimary || (hostNeedle.isNotEmpty() &&
+                    hostNeedle in current.spzUrl.lowercase())
+            ) {
+                blank("spz_url")
+            }
+            if (scenePrimary || (hostNeedle.isNotEmpty() &&
+                    hostNeedle in current.textureUrl.lowercase())
+            ) {
+                blank("texture_url")
+            }
+        }
+        sets += "extra_metadata = ${bind(JsonPrimitive(cleanedExtra.toString()))}::jsonb"
+        sets += "updated_at = now()"
+        val sql = "update public.media_items set ${sets.joinToString(", ")} " +
+            "where id = ${'$'}1 and deleted_at is null returning id"
+        val rows = client().query(sql, params)
+        if (rows.isEmpty()) {
+            throw ImgVaultException(
+                "The $label reference was not removed — the item left the gallery while editing.",
+            )
+        }
+        loadRowAny(itemId) ?: current
+    }
+
+    /**
+     * Dismiss / un-dismiss a host-unsupported flag (parity #15,
+     * Filemoon duration rejection): re-reads the fresh row so the
+     * extra spread cannot clobber another host's links, writes the
+     * flag with `dismissedAt` set/cleared, never deletes the key.
+     */
+    suspend fun setHostUnsupportedDismissed(
+        itemId: String,
+        destination: UploadDestination,
+        dismissed: Boolean,
+    ): MediaItem = withContext(Dispatchers.IO) {
+        val current = loadRowAny(itemId)
+            ?: throw ImgVaultException("Item not found — it may already be deleted.")
+        if (current.deletedAt.isNotEmpty() || current.isVaulted) {
+            throw ImgVaultException("That item is not in the gallery any more.")
+        }
+        val now = java.time.Instant.now().toString()
+        val extra = hostUnsupportedDismissedExtra(current, destination, dismissed, now)
+        val rows = client().query(
+            "update public.media_items set extra_metadata = ${'$'}2::jsonb, updated_at = now() " +
+                "where id = ${'$'}1 and deleted_at is null returning id",
+            listOf(JsonPrimitive(itemId), JsonPrimitive(extra.toString())),
+        )
+        if (rows.isEmpty()) {
+            throw ImgVaultException("The dismissal did not save — the item left the gallery.")
+        }
+        loadRowAny(itemId) ?: current
+    }
 
     /**
      * Save a link item (parity #4) — the extension's context-menu
@@ -1099,6 +1257,11 @@ class GalleryRepository(
                     else -> merged[key] = value
                 }
             }
+            // a freshly landed copy supersedes stale multi-link
+            // entries for the same host (Resolve re-upload / orphan
+            // link): keeping them would resurrect the dead code in
+            // the next integrity check's reference set
+            merged.remove("${copy.hostKey}Links")
             return JsonObject(merged)
         }
 
@@ -1310,6 +1473,31 @@ class GalleryRepository(
               and left(id, 9) <> '__imgvault_'
               and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig'
               and coalesce(lower(extra_metadata->>'isVaulted'), 'false') not in ('true', '1', 'yes')
+            order by internal_added_timestamp desc, created_at desc
+        """.trimIndent()
+
+        /**
+         * The Resolve fetch (parity #15): same columns as the
+         * gallery, but NO deleted/vault filter — trash and
+         * vault-hidden rows protect their host files from the
+         * orphan list. System rows excluded with the correct
+         * 11-char prefix (the older `left(id, 9)` filters elsewhere
+         * never match `__imgvault_`).
+         */
+        val RESOLVE_SQL = """
+            select
+              id, kind, is_video, is_link, page_title, description, tags, collection_id,
+              internal_added_timestamp, source_image_url, source_page_url, file_name, file_size,
+              width, height, duration, file_type, file_type_source, creation_date, creation_date_source,
+              sha256, p_hash, a_hash, d_hash,
+              pixvid_url, pixvid_delete_url, imgbb_url, imgbb_delete_url, imgbb_thumb_url,
+              filemoon_watch_url, filemoon_direct_url, udrop_watch_url, udrop_direct_url,
+              link_url, link_url_canonical, link_preview_image_url, favicon_url, last_visited_at,
+              spz_url, spz_file_size, texture_url, texture_file_size, config_json,
+              deleted_at, created_at, updated_at, extra_metadata
+            from public.media_items
+            where left(id, 11) <> '__imgvault_'
+              and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig'
             order by internal_added_timestamp desc, created_at desc
         """.trimIndent()
 
