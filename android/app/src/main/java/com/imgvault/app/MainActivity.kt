@@ -372,6 +372,8 @@ fun AppRoot(
                 onBack = { navController.popBackStack() },
                 onOpenTeraBoxLogin = { navController.navigate(Routes.TERABOX_LOGIN) },
                 onOpenFacebookLogin = { navController.navigate(Routes.FACEBOOK_LOGIN) },
+                onOpenTrash = { navController.navigate(Routes.TRASH) },
+                onOpenUpdate = { navController.navigate(Routes.UPDATE) },
             )
         }
         composable(Routes.TERABOX_LOGIN) {

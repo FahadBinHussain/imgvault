@@ -1800,3 +1800,44 @@ sets no gate, rendered dead URL gates, force bypasses claim+gate;
 fetch-failure/no-URL now named `Failed` results, not throws),
 `LinkPreviewTest` +1 (failure-note classes). Live proof is the
 Dec 4 link tile showing its preview, or naming the exact reason.
+
+## 1.0.66 — settings redesign: grouped summary cards, editors behind rows (2026-12-18)
+
+**What:** Settings is now the approved mockup — real icon tile +
+"Settings / Hosts, sync and updates", grouped cards (HOSTS & KEYS /
+SYNC / APP, 20dp radius, white-5% fill, section labels), each row an
+icon tile + title + subtitle + status value + chevron. Every control
+from the old one-long-form screen survives behind its row as an
+editor sub-page in the same screen (`SettingsPage` in
+`ui/settings/SettingsScreen.kt`, back handler returns home first):
+Neon connection string + Test, TeraBox login + cookie + jsToken,
+Telegram token + channel, Filemoon/uDrop×2/Pixvid/ImgBB keys,
+Facebook login, cookie sync (key + QR scan + Check sync + status),
+cloud sync (Sync now + status + conflict pick), the four defaults
+dropdowns, the update-check toggle + a manual-check button into the
+existing Update screen, Trash into the existing Trash screen, About
+(real icon + installed version). Same `SettingsViewModel`, same
+drafts, same global Save on every editor page — a UI restructure, no
+behaviour change. Rows the mockup did not draw but the old screen had
+(ImgBB, Neon database, Facebook, Defaults) are extra rows in the same
+cards — dropping them would have lost real controls.
+
+**Statuses are real state only** (`ui/settings/SettingsStatus.kt`,
+pure, pinned by `SettingsStatusTest`): a stored key reads "Key set",
+never "Connected" (no live check ran); Filemoon has NO disabled flag
+in app state, so the mockup's red "Disabled" / "PermaVid" is not
+shown — it reads like every other key host; settings cloud sync is
+manual-only (no on/off toggle exists), so its value is the last run's
+age ("Never synced" until then), never "On"; TeraBox shows the stored
+session ("Logged in" only with a cookie), not an account email (the
+app stores a cookie, not whose it is); cookie sync shows the real
+mailbox cookie count + push age (stale >48h warns, read failure says
+"Check failed", before the first read "Checking") via the new
+structured `cookieSyncSummary` flow beside the existing status line;
+the version is the PackageManager read, same as the update screen.
+Trash shows no count and no auto-delete note — neither is known
+cheaply in Settings and no auto-delete exists; the row opens Trash.
+
+**Trap:** the collected `cookieSyncStatus` String flow shadows the
+pure `cookieSyncStatus(summary, now)` function — the screen collects
+it as `cookieSyncText`. Keep it that way.

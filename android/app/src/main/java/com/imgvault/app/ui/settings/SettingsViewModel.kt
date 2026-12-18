@@ -100,6 +100,18 @@ class SettingsViewModel : ViewModel() {
     private val _settingsSyncConflict = MutableStateFlow<List<String>?>(null)
     val settingsSyncConflict: StateFlow<List<String>?> = _settingsSyncConflict.asStateFlow()
 
+    /**
+     * The structured cookie-sync state behind the summary row (1.0.66):
+     * key set, the mailbox push time + cookie count when read. Null
+     * until the first read lands — the row says "Checking", not a guess.
+     */
+    private val _cookieSyncSummary = MutableStateFlow<CookieSyncSummary?>(null)
+    val cookieSyncSummary: StateFlow<CookieSyncSummary?> = _cookieSyncSummary.asStateFlow()
+
+    /** when settings cloud sync last ran (epoch ms) — null/0 = never. */
+    private val _settingsSyncLastAtMs = MutableStateFlow<Long?>(null)
+    val settingsSyncLastAtMs: StateFlow<Long?> = _settingsSyncLastAtMs.asStateFlow()
+
     init {
         refreshSecretFlags()
         refreshCookieSyncStatus()
@@ -259,6 +271,7 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch {
             val hasKey = withContext(Dispatchers.IO) { !repository.cookieSyncKey.isNullOrBlank() }
             if (!hasKey) {
+                _cookieSyncSummary.value = CookieSyncSummary(hasKey = false)
                 _cookieSyncStatus.value =
                     "No sync key set — paste the key from the extension or scan its QR code."
                 return@launch
@@ -267,6 +280,12 @@ class SettingsViewModel : ViewModel() {
                 val synced = withContext(Dispatchers.IO) {
                     ServiceLocator.cookieSync.fetchSyncedCookies(forceRefresh)
                 }
+                _cookieSyncSummary.value = CookieSyncSummary(
+                    hasKey = true,
+                    pushedAtMs = synced?.pushedAt?.toEpochMilli(),
+                    cookieCount = synced?.cookies?.size,
+                    stale = synced?.stale ?: false,
+                )
                 _cookieSyncStatus.value = when {
                     synced == null ->
                         "Key set. No sync pushed yet — push one from the extension."
@@ -277,6 +296,7 @@ class SettingsViewModel : ViewModel() {
                         "Key set. Last sync pushed ${synced.pushedAt} (${synced.cookies.size} cookie(s))."
                 }
             } catch (e: Exception) {
+                _cookieSyncSummary.value = CookieSyncSummary(hasKey = true, readFailed = true)
                 _cookieSyncStatus.value =
                     "Key set, but the mailbox could not be read: ${e.message}"
             }
@@ -370,6 +390,7 @@ class SettingsViewModel : ViewModel() {
     fun refreshSettingsSyncStatus() {
         viewModelScope.launch {
             val lastAt = withContext(Dispatchers.IO) { repository.syncLastAtMs() }
+            _settingsSyncLastAtMs.value = lastAt
             _settingsSyncStatus.value = if (lastAt > 0L) {
                 "Last synced ${formatSyncTime(lastAt)}."
             } else {
@@ -380,6 +401,7 @@ class SettingsViewModel : ViewModel() {
 
     private suspend fun lastSyncText(): String {
         val lastAt = withContext(Dispatchers.IO) { repository.syncLastAtMs() }
+        _settingsSyncLastAtMs.value = lastAt
         return if (lastAt > 0L) "last synced ${formatSyncTime(lastAt)}" else "just now"
     }
 
