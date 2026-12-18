@@ -138,6 +138,8 @@ fun buildVaultMetadataJson(
     width: Int?,
     height: Int?,
     durationSec: Double?,
+    /** EXIF JSON text (parity #38) — inside the encryption, never a plaintext column */
+    exifJson: String? = null,
 ): String = buildJsonObject {
     put("kind", kind)
     put("isVideo", isVideo)
@@ -154,6 +156,18 @@ fun buildVaultMetadataJson(
     put("width", width)
     put("height", height)
     put("duration", durationSec)
+    // EXIF rides inside the encrypted metadata (parity #38): a
+    // vaulted row's exif_metadata column stays null, so GPS/camera
+    // data never sits in Neon plaintext for a vault item. Move-out
+    // writes it back to the column.
+    if (!exifJson.isNullOrBlank()) {
+        runCatching {
+            put(
+                "exifMetadata",
+                kotlinx.serialization.json.Json.parseToJsonElement(exifJson),
+            )
+        }
+    }
 }.toString()
 
 /**

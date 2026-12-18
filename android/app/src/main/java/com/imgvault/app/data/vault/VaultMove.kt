@@ -114,7 +114,7 @@ internal val MOVE_IN_STRIP_KEYS = listOf(
     "thumbnailUrl", "telegramFileId", "telegramMessageId",
     "pixvidUrl", "pixvidDeleteUrl", "imgbbUrl", "imgbbDeleteUrl", "imgbbThumbUrl",
     "filemoonWatchUrl", "filemoonDirectUrl", "udropWatchUrl", "udropDirectUrl",
-    "sourceImageUrl",
+    "sourceImageUrl", "exifMetadata",
 )
 
 /** every vault key a move-out clears — the extension's restore list, verbatim */
@@ -154,6 +154,7 @@ fun buildMoveInMediaUpdate(
             imgbb_url = '', imgbb_delete_url = '', imgbb_thumb_url = '',
             filemoon_watch_url = '', filemoon_direct_url = '',
             udrop_watch_url = '', udrop_direct_url = '',
+            exif_metadata = null,
             extra_metadata = (coalesce(extra_metadata, '{}'::jsonb) - ${stripKeysExpr(MOVE_IN_STRIP_KEYS)}) || ${'$'}3::jsonb,
             updated_at = now()
         where id = ${'$'}1
@@ -210,6 +211,8 @@ data class RestoredPlaintext(
     val linkPreviewImageUrl: String,
     val faviconUrl: String,
     val lastVisitedAt: String?,
+    /** EXIF object JSON text from inside the encryption, null when none was stored */
+    val exifJson: String? = null,
 )
 
 /** the decrypted metadata JSON back into plaintext columns — the same keys `buildVaultMetadataJson` writes */
@@ -234,6 +237,8 @@ fun restoredPlaintextFromMetadata(meta: JsonObject): RestoredPlaintext {
         linkPreviewImageUrl = text("linkPreviewImageUrl"),
         faviconUrl = text("faviconUrl"),
         lastVisitedAt = text("lastVisitedAt").ifEmpty { null },
+        exifJson = (meta["exifMetadata"] as? JsonObject)
+            ?.takeIf { it.isNotEmpty() }?.toString(),
     )
 }
 
@@ -327,6 +332,7 @@ fun buildMoveOutUpdate(
             link_preview_image_url = ${'$'}14,
             favicon_url = ${'$'}15,
             last_visited_at = ${'$'}16,
+            exif_metadata = ${'$'}18::jsonb,
             extra_metadata = (coalesce(extra_metadata, '{}'::jsonb) - ${stripKeysExpr(VAULT_KEYS)}) || ${'$'}17::jsonb,
             updated_at = now()
         where id = ${'$'}1
@@ -349,6 +355,7 @@ fun buildMoveOutUpdate(
         JsonPrimitive(restored.faviconUrl),
         restored.lastVisitedAt?.let { JsonPrimitive(it) } ?: JsonNull,
         JsonPrimitive(restoredHostExtraJson),
+        restored.exifJson?.let { JsonPrimitive(it) } ?: JsonNull,
     )
     return sql to params
 }

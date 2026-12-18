@@ -166,4 +166,39 @@ class GalleryRepositoryTest {
         assertEquals(JsonPrimitive("https://example.com/og.jpg"), params[5])
         assertEquals(JsonPrimitive("https://www.example.com/favicon.ico"), params[6])
     }
+
+    @Test
+    fun `image insert stores exif metadata column`() {
+        val (sql, params) = GalleryRepository.buildInsertUploadedItemQuery(
+            id = "android-share-q5",
+            title = "photo",
+            fileName = "photo.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 2048L,
+            isVideo = false,
+            extra = "{}",
+            now = "2026-12-18T10:00:00Z",
+            exifJson = "{\"Make\":\"samsung\",\"ISO\":400}",
+        )
+        assertTrue(sql.contains("exif_metadata"))
+        assertEquals(
+            JsonPrimitive("{\"Make\":\"samsung\",\"ISO\":400}"),
+            params[26],
+        )
+    }
+
+    @Test
+    fun `insert without exif stores null not empty object`() {
+        val (_, params) = GalleryRepository.buildInsertUploadedItemQuery(
+            id = "android-share-q6",
+            title = "photo",
+            fileName = "photo.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 2048L,
+            isVideo = false,
+            extra = "{}",
+            now = "2026-12-18T10:00:00Z",
+        )
+        assertEquals(kotlinx.serialization.json.JsonNull, params[26])
+    }
 }

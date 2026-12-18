@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -95,7 +97,9 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.settings.AppSettings
+import com.imgvault.app.data.DetailEdits
 import com.imgvault.app.data.collections.Collection
+import com.imgvault.app.data.withEdits
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.hostLabel
 import com.imgvault.app.ui.common.BrandCard
@@ -154,6 +158,11 @@ fun DetailScreen(
     modifier: Modifier = Modifier,
 ) {
     var reloadKey by remember { mutableIntStateOf(0) }
+    // prev/next (parity #33) walks the list the grid handed over;
+    // the route id is only where the walk starts
+    var currentId by remember(itemId) { mutableStateOf(itemId) }
+    var showEdit by remember { mutableStateOf(false) }
+    var editError by remember { mutableStateOf<String?>(null) }
     var showDelete by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
@@ -185,9 +194,11 @@ fun DetailScreen(
         }
     }
 
-    val state by produceState<DetailLoadState>(DetailLoadState.Loading, itemId, reloadKey) {
-        value = try {
-            val item = ServiceLocator.galleryRepository.loadItem(itemId)
+    var state by remember { mutableStateOf<DetailLoadState>(DetailLoadState.Loading) }
+    LaunchedEffect(currentId, reloadKey) {
+        state = DetailLoadState.Loading
+        state = try {
+            val item = ServiceLocator.galleryRepository.loadItem(currentId)
             if (item == null) DetailLoadState.Missing else DetailLoadState.Ready(item)
         } catch (error: CancellationException) {
             throw error
@@ -196,6 +207,37 @@ fun DetailScreen(
                 error.message ?: "The item could not be loaded: ${error::class.java.simpleName}",
             )
         }
+    }
+
+    // field editing (parity #32): optimistic apply so the screen
+    // shows the edit at once, the write runs behind it, a failure
+    // reverts to the pre-edit item and names itself — never a
+    // silent half-save
+    fun saveEdits(edits: DetailEdits) {
+        val before = (state as? DetailLoadState.Ready)?.item ?: return
+        showEdit = false
+        editError = null
+        state = DetailLoadState.Ready(before.withEdits(edits))
+        scope.launch {
+            try {
+                val saved = ServiceLocator.galleryRepository
+                    .updateItemFields(before.id, edits)
+                // only land the result if the user is still on this item
+                if (currentId == before.id) state = DetailLoadState.Ready(saved)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (currentId == before.id) state = DetailLoadState.Ready(before)
+                editError = "Edit did not save: " +
+                    (error.message ?: error::class.java.simpleName)
+            }
+        }
+    }
+
+    fun navigateTo(id: String) {
+        downloadState = DownloadState.Idle
+        editError = null
+        currentId = id
     }
 
     val hosts by produceState(
@@ -246,6 +288,16 @@ fun DetailScreen(
                                 expanded = overflowOpen,
                                 onDismissRequest = { overflowOpen = false },
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Edit details") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Edit, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        showEdit = true
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Assign to collection") },
                                     leadingIcon = {
@@ -309,7 +361,7 @@ fun DetailScreen(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(remember(currentId) { ScrollState(0) })
                             .padding(horizontal = 20.dp),
                     ) {
                         Spacer(Modifier.height(8.dp))
@@ -324,9 +376,26 @@ fun DetailScreen(
                             collection = collections.find { it.id == item.collectionId },
                             onAssign = { showAssign = true },
                             onDownload = onDownload,
+                            onEdit = { showEdit = true },
                         )
                         Spacer(Modifier.height(18.dp))
                     }
+                    editError?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                    DetailNavRow(
+                        ids = DetailNavList.ids,
+                        currentId = currentId,
+                        onNavigate = ::navigateTo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                    )
                     // pinned actions — the mockup's bottom pair
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -387,6 +456,14 @@ fun DetailScreen(
         }
     }
 
+    if (showEdit && state is DetailLoadState.Ready) {
+        DetailEditSheet(
+            item = (state as DetailLoadState.Ready).item,
+            onDismiss = { showEdit = false },
+            onSave = ::saveEdits,
+        )
+    }
+
     if (showAssign && state is DetailLoadState.Ready) {
         val item = (state as DetailLoadState.Ready).item
         AssignToCollectionDialog(
@@ -396,7 +473,7 @@ fun DetailScreen(
             onAssign = { collectionId ->
                 scope.launch {
                     try {
-                        ServiceLocator.collectionsRepository.assignToCollection(itemId, collectionId)
+                        ServiceLocator.collectionsRepository.assignToCollection(currentId, collectionId)
                         showAssign = false
                         reloadKey++
                     } catch (e: Exception) {
@@ -435,7 +512,7 @@ fun DetailScreen(
                             moving = true
                             moveError = null
                             try {
-                                ServiceLocator.vaultMoveRunner.moveToVault(itemId)
+                                ServiceLocator.vaultMoveRunner.moveToVault(currentId)
                                 showMoveToVault = false
                                 onBack()
                             } catch (e: Exception) {
@@ -477,7 +554,7 @@ fun DetailScreen(
                             deleting = true
                             deleteError = null
                             try {
-                                val moved = ServiceLocator.galleryRepository.moveToTrash(itemId)
+                                val moved = ServiceLocator.galleryRepository.moveToTrash(currentId)
                                 if (moved) {
                                     showDelete = false
                                     onBack()
@@ -1418,9 +1495,8 @@ private fun ScenePane(item: MediaItem) {
  * Everything under the media — the extension's full field set
  * (1.0.67): title, description, meta chips, tags + collection,
  * host copies with per-host detail, source, file & dates,
- * technical. Display depth only: description/tag editing is not
- * wired on Android yet (parity gap), so no Edit/Add affordance is
- * drawn for it; collection Change is wired and stays.
+ * technical. Editing (parity #32) opens the edit sheet from the
+ * title row / overflow; collection Change is wired and stays.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1429,6 +1505,7 @@ private fun DetailSections(
     collection: Collection?,
     onAssign: () -> Unit,
     onDownload: (url: String, sourceKey: String) -> Unit,
+    onEdit: () -> Unit = {},
 ) {
     val context = LocalContext.current
     // parity #35: copy feedback, named — a copy that silently did
@@ -1442,11 +1519,27 @@ private fun DetailSections(
         }
     }
     Spacer(Modifier.height(16.dp))
-    Text(
-        text = item.title.ifBlank { item.fileName.ifBlank { "Untitled" } },
-        style = MaterialTheme.typography.headlineSmall,
-        color = BrandColors.OnBackground,
-    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = item.title.ifBlank { item.fileName.ifBlank { "Untitled" } },
+            style = MaterialTheme.typography.headlineSmall,
+            color = BrandColors.OnBackground,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onEdit) {
+            Icon(
+                Icons.Filled.Edit,
+                contentDescription = null,
+                tint = BrandColors.AccentSoft,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                "Edit",
+                color = BrandColors.AccentSoft,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+    }
     if (item.description.isNotBlank()) {
         Spacer(Modifier.height(6.dp))
         Text(

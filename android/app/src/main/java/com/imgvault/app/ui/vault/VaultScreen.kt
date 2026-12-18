@@ -449,7 +449,13 @@ private fun UnlockedPane(
                         widthDp = widthDp,
                         heightDp = heightDp,
                         onRequestPreview = onRequestPreview,
-                        onOpen = { onOpenItem(item) },
+                        // prev/next walks the visible (searched /
+                        // kind-filtered) vault list (parity #33)
+                        onOpen = {
+                            com.imgvault.app.ui.gallery.DetailNavList
+                                .set(visible.map { it.id })
+                            onOpenItem(item)
+                        },
                     )
                 }
             }

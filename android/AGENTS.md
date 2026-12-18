@@ -2053,3 +2053,72 @@ loudly before bytes go out). Audio shares default to uDrop at
 intake. Detail audio host copies drop Filemoon (it rejects audio —
 a permanent fake Missing). Player direct-media endings cover the
 full audio extension list.
+
+## 1.0.71 — parity batch 3: detail editing, prev/next, EXIF at intake (2026-12-18)
+
+**What:** gaps #32, #33, #38 from `~/workspace/imgvault-parity-gaps.md`
+(#22's tag-edit leg rides #32).
+
+**#32 Detail field editing.** Edit sheet (title row + overflow) edits
+title, description, tags (chips add/remove), creation date (text +
+date picker, blank clears), source page/image URL; link items add
+link URL (canonical recomputed beside it), images add the two host
+URLs the web edits (Pixvid/ImgBB). Collection Change already worked.
+Write shape = the web PATCH, not the extension's full-row upsert:
+targeted column UPDATE (`data/DetailEdit.kt` pure builder +
+`GalleryRepository.updateItemFields`), only named columns +
+`updated_at`, trashed/gone row refuses loudly via RETURNING.
+Host-URL edits sync `extra_metadata.imageHosts` exactly like the web
+(`syncImageHostUrl`: new url in, existing directUrl NOT replaced,
+deleteUrl/thumbnail kept; clear drops url/display/direct + the
+top-level mirror). Filemoon/uDrop/TeraBox/Telegram URLs stay
+read-only — editable nowhere, their cleanup ids (filecode, file_id,
+fs_id, messageId) ride beside them and a typed URL would orphan
+cleanup. UI is optimistic: edit shows at once, failure reverts to
+the pre-edit item and names itself. A hand-set creation date stamps
+`creation_date_source = 'Manual edit (Android)'` — honest provenance,
+never keeps claiming EXIF/OS.
+
+**#33 Prev/next.** Arrows + "n / N" pinned above the detail actions,
+gallery AND vault detail. The grid hands the detail screen its exact
+displayed id order at tap time (`DetailNavList` — active search /
+kind filter / sort / collection scope), the walk stops at both ends,
+never wraps (extension arrows). Arrows not swipe: the media pane
+owns horizontal gestures (zoom pan, video seek). Process-local list:
+cold start into detail draws no arrows, never a fake position.
+Navigating reloads the row fresh (EXIF included), resets scroll +
+download state.
+
+**#38 EXIF at intake.** Image intake (shared file + downloaded
+image — both land as a local file in `UploadWorker.buildMetadata`)
+extracts EXIF via framework `ExifInterface` (`data/upload/
+ExifExtractor.kt`, pure shape builder + device reader) and stores
+it in the `exif_metadata` column — the extension's column, which
+Android never selected before, so Technical EXIF only ever showed
+the legacy extra mirror. Keys/types mirror exifr's revived output
+(DateTime→ModifyDate, ISOSpeedRatings→ISO, rationals divide out,
+dates ISO instants, GPS decimal degrees + latitude/longitude).
+**GPS is kept, nothing stripped — same as the extension** (it stores
+GPS in Neon plaintext too). Differences, named: IPTC/XMP/JFIF/ICC
+segments are not read on Android (exifr reads all). Creation date
+now follows the extension priority — EXIF DateTimeOriginal →
+ModifyDate → CreateDate beats file mtime, source column names the
+key. Parse failure logs loudly and the upload continues without
+EXIF (extension behavior). Detail load (`ITEM_SQL`/`ROW_SQL`) selects
+`exif_metadata`; the gallery feed does not (cache stays lean).
+**Vault:** EXIF rides INSIDE the encrypted metadata, never the
+plaintext column — vault upload + move-in embed it, move-in blanks
+`exif_metadata` + strips the extra mirror (before this, a vaulted
+row would have kept plaintext EXIF in Neon), move-out writes it
+back. Pixvid/Filemoon inserts also gained the
+duration/fileTypeSource/creationDate fields the other hosts already
+stored.
+
+**Tests:** DetailEditTest (9: validation, date shapes, targeted
+SQL, canonical, host sync keep-delete-handle, optimistic copy),
+DetailNavTest (4), ExifExtractorTest (5: exifr keys/types, GPS kept,
+honest null, rational, date priority), GalleryRepositoryTest +2
+(exif column / null). CI is the verifier; live proof is editing a
+title/tag/date on the phone and seeing it stick after reopen,
+arrows walking a filtered gallery + the vault, and a fresh camera
+photo share showing EXIF rows in Technical.

@@ -77,6 +77,13 @@ data class MediaItem(
     val configJson: String = "",
     val createdAt: String = "",
     val updatedAt: String = "",
+    /**
+     * The `exif_metadata` column (parity #38) — only the detail load
+     * selects it, so gallery/cache items carry the empty object and
+     * the detail screen (which always loads its row fresh) shows the
+     * real entries. Default keeps old cache blobs decoding.
+     */
+    val exif: JsonObject = JsonObject(emptyMap()),
     val extra: JsonObject = JsonObject(emptyMap()),
 ) {
     /** the image hosts the item actually has links for */
@@ -377,13 +384,23 @@ data class MediaItem(
             else -> "image"
         }
 
-    /** EXIF entries from extra_metadata, key → value text; empty when none stored */
+    /**
+     * EXIF entries, key → value text; empty when none stored. The
+     * column wins, the legacy extra mirror is the fallback — the
+     * extension's own read order (`storage.js`: row.exif_metadata ||
+     * extra.exifMetadata). Nested values (exifr keeps some as
+     * objects/arrays) render as their JSON text instead of vanishing.
+     */
     val exifEntries: List<Pair<String, String>>
         get() {
-            val exif = extra["exifMetadata"].asJsonObjectOrEmpty()
-            return exif.entries
-                .map { (key, value) -> key to value.asTextOrEmpty() }
-                .filter { it.second.isNotEmpty() }
+            val stored = exif.ifEmpty { extra["exifMetadata"].asJsonObjectOrEmpty() }
+            return stored.entries
+                .map { (key, value) ->
+                    key to value.asTextOrEmpty().ifEmpty {
+                        if (value is kotlinx.serialization.json.JsonNull) "" else value.toString()
+                    }
+                }
+                .filter { it.second.isNotEmpty() && it.second != "null" }
                 .sortedBy { it.first }
         }
 
@@ -663,6 +680,7 @@ fun Map<String, JsonElement>.toMediaItem(): MediaItem {
         configJson = column("config_json").asTextOrEmpty(),
         createdAt = column("created_at").asTextOrEmpty(),
         updatedAt = column("updated_at").asTextOrEmpty(),
+        exif = column("exif_metadata").asJsonObjectOrEmpty(),
         extra = extra,
     )
 }

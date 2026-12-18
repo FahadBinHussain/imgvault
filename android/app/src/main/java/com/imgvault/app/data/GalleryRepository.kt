@@ -364,6 +364,32 @@ class GalleryRepository(
         mergeExtra(id, """{"$LINK_PREVIEW_RETRY_KEY":$retryAtMs}""")
     }
 
+    /**
+     * Detail field editing (parity #32): the web PATCH shape — only the
+     * named columns move, `updated_at` bumps, the image-host extra sync
+     * merges over the row as read JUST before the write (never the
+     * screen's stale copy). A row that is gone or in trash refuses
+     * loudly; the reloaded item comes back so the screen shows what
+     * Neon actually holds, not what it hoped it wrote.
+     */
+    suspend fun updateItemFields(id: String, edits: DetailEdits): MediaItem =
+        withContext(Dispatchers.IO) {
+            validateDetailEdits(edits)?.let { throw ImgVaultException(it) }
+            val current = loadRowAny(id)
+                ?: throw ImgVaultException("Item not found — it may already be deleted.")
+            if (current.deletedAt.isNotEmpty()) {
+                throw ImgVaultException("That item is in trash — restore it before editing it.")
+            }
+            val (sql, params) = buildDetailEditQuery(id, edits, current.extra)
+            val rows = client().query(sql, params)
+            if (rows.isEmpty()) {
+                throw ImgVaultException(
+                    "The edit did not save — the item left the gallery while editing.",
+                )
+            }
+            loadItem(id) ?: current.withEdits(edits)
+        }
+
     /** collection counts move only through item operations, clamped at zero (web `images/route.js`) */
     private suspend fun adjustCollectionCount(collectionId: String, delta: Int) {
         client().query(
@@ -449,6 +475,8 @@ class GalleryRepository(
         sceneSpzMessageId: Long = 0L,
         sceneTextureFileId: String = "",
         sceneTextureMessageId: Long = 0L,
+        /** EXIF extracted at intake (parity #38) — JSON text for exif_metadata, null when none */
+        exifJson: String? = null,
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val isAudio = kind == "audio"
@@ -605,6 +633,7 @@ class GalleryRepository(
             textureUrl = textureUrl,
             textureFileSize = textureFileSize,
             configJson = configJson,
+            exifJson = exifJson,
         )
         client().query(sql, params)
     }
@@ -759,6 +788,7 @@ class GalleryRepository(
             textureUrl: String = "",
             textureFileSize: Long? = null,
             configJson: String? = null,
+            exifJson: String? = null,
         ): Pair<String, List<JsonElement>> {
             val storedKind = kind.ifBlank { if (isVideo) "video" else "image" }
             val extension = fileName.substringAfterLast('.', "").lowercase()
@@ -785,13 +815,15 @@ class GalleryRepository(
                    sha256, p_hash, a_hash, d_hash, width, height,
                    source_image_url, source_page_url,
                    duration, file_type_source, creation_date_source,
-                   spz_url, spz_file_size, texture_url, texture_file_size, config_json)
+                   spz_url, spz_file_size, texture_url, texture_file_size, config_json,
+                   exif_metadata)
                 values (${'$'}1, ${'$'}2, ${'$'}3, false, ${'$'}4, ${'$'}5, ${'$'}6,
                         ${'$'}7, ${'$'}8, ${'$'}20, ${'$'}9::jsonb,
                         ${'$'}10, ${'$'}11, ${'$'}12, ${'$'}13, ${'$'}14, ${'$'}15,
                         ${'$'}16, ${'$'}17,
                         ${'$'}18, ${'$'}19, ${'$'}21,
-                        ${'$'}22, ${'$'}23, ${'$'}24, ${'$'}25, ${'$'}26)
+                        ${'$'}22, ${'$'}23, ${'$'}24, ${'$'}25, ${'$'}26,
+                        ${'$'}27::jsonb)
                 on conflict (id) do nothing
             """.trimIndent()
             val params = listOf(
@@ -821,6 +853,7 @@ class GalleryRepository(
                 JsonPrimitive(textureUrl),
                 if (textureFileSize != null) JsonPrimitive(textureFileSize) else JsonNull,
                 if (configJson.isNullOrBlank()) JsonNull else JsonPrimitive(configJson),
+                if (exifJson.isNullOrBlank()) JsonNull else JsonPrimitive(exifJson),
             )
             return sql to params
         }
@@ -931,7 +964,7 @@ class GalleryRepository(
               id, kind, is_video, is_link, page_title, description, tags, collection_id,
               internal_added_timestamp, source_image_url, source_page_url, file_name, file_size,
               width, height, duration, file_type, file_type_source, creation_date, creation_date_source,
-              sha256, p_hash, a_hash, d_hash,
+              sha256, p_hash, a_hash, d_hash, exif_metadata,
               pixvid_url, pixvid_delete_url, imgbb_url, imgbb_delete_url, imgbb_thumb_url,
               filemoon_watch_url, filemoon_direct_url, udrop_watch_url, udrop_direct_url,
               link_url, link_url_canonical, link_preview_image_url, favicon_url, last_visited_at,
@@ -991,7 +1024,7 @@ class GalleryRepository(
               id, kind, is_video, is_link, page_title, description, tags, collection_id,
               internal_added_timestamp, source_image_url, source_page_url, file_name, file_size,
               width, height, duration, file_type, file_type_source, creation_date, creation_date_source,
-              sha256, p_hash, a_hash, d_hash,
+              sha256, p_hash, a_hash, d_hash, exif_metadata,
               pixvid_url, pixvid_delete_url, imgbb_url, imgbb_delete_url, imgbb_thumb_url,
               filemoon_watch_url, filemoon_direct_url, udrop_watch_url, udrop_direct_url,
               link_url, link_url_canonical, link_preview_image_url, favicon_url, last_visited_at,

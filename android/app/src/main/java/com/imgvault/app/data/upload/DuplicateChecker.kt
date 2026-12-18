@@ -43,6 +43,8 @@ data class NewFileMetadata(
     val creationDate: String = "",
     /** where the creation date came from — "OS lastModified" */
     val creationDateSource: String = "",
+    /** EXIF extracted at intake (parity #38) — JSON text, null when the image has none */
+    val exifJson: String? = null,
 )
 
 data class DuplicateMatch(

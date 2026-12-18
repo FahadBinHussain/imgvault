@@ -150,6 +150,9 @@ class VaultMoveRunner(
                 width = if (isVideo) probe?.width else item.width,
                 height = if (isVideo) probe?.height else item.height,
                 durationSec = probe?.durationSec,
+                // the row's EXIF moves inside the encryption; the
+                // move-in update blanks the plaintext column
+                exifJson = item.exif.takeIf { it.isNotEmpty() }?.toString(),
             )
             val encryptedMetadata = VaultCrypto.encryptMetadata(key, metadataJson)
             val extraJson = buildMoveInVaultedExtra(

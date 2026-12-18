@@ -82,8 +82,11 @@ fun VaultDetailScreen(
     val restoreError by viewModel.restoreError.collectAsStateWithLifecycle()
     var showDelete by remember { mutableStateOf(false) }
     var showRestore by remember { mutableStateOf(false) }
+    // prev/next (parity #33) walks the visible vault list the grid
+    // handed over; the route id is only where the walk starts
+    var currentId by remember(itemId) { mutableStateOf(itemId) }
 
-    LaunchedEffect(itemId) { viewModel.load(itemId) }
+    LaunchedEffect(currentId) { viewModel.load(currentId) }
     LaunchedEffect(deleted) { if (deleted) onBack() }
     LaunchedEffect(restored) { if (restored) onBack() }
 
@@ -115,11 +118,16 @@ fun VaultDetailScreen(
             )
         },
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .background(Color(0xFF101010)),
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
             contentAlignment = Alignment.Center,
         ) {
             when (val current = state) {
@@ -140,6 +148,15 @@ fun VaultDetailScreen(
 
                 is VaultDetailState.Ready -> VaultDetailContent(current.item, current.preview, video)
             }
+        }
+        com.imgvault.app.ui.gallery.DetailNavRow(
+            ids = com.imgvault.app.ui.gallery.DetailNavList.ids,
+            currentId = currentId,
+            onNavigate = { currentId = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        )
         }
     }
 

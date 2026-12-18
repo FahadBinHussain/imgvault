@@ -203,7 +203,15 @@ class UploadWorker(
                 height = hashes.height
             }
         }
+        // EXIF at intake (parity #38): images only, shared file and
+        // downloaded image alike — both land here as a local file.
+        // A video's container metadata is not EXIF and the extension
+        // never stores it as such.
+        val exifJson = if (item.mimeType.startsWith("image/")) extractExifJson(file) else null
         val pageUrl = item.sourceText.trim().takeIf { isRealHttpUrl(it) }.orEmpty()
+        // the extension's creation-date priority: EXIF's own date
+        // beats the file's mtime, and the source column names which
+        val exifDate = exifCreationDate(exifJson)
         return NewFileMetadata(
             sha256 = sha,
             pHash = pHash,
@@ -218,8 +226,10 @@ class UploadWorker(
             isVideo = isVideo,
             durationSec = durationSec,
             fileTypeSource = item.mimeTypeSource,
-            creationDate = java.time.Instant.ofEpochMilli(file.lastModified()).toString(),
-            creationDateSource = "OS lastModified",
+            creationDate = exifDate?.first
+                ?: java.time.Instant.ofEpochMilli(file.lastModified()).toString(),
+            creationDateSource = exifDate?.let { "EXIF ${it.second}" } ?: "OS lastModified",
+            exifJson = exifJson,
         )
     }
 
@@ -262,6 +272,7 @@ class UploadWorker(
             fileTypeSource = metadata.fileTypeSource,
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
+            exifJson = metadata.exifJson,
         )
     }
 
@@ -321,6 +332,7 @@ class UploadWorker(
             fileTypeSource = metadata.fileTypeSource,
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
+            exifJson = metadata.exifJson,
         )
     }
 
@@ -365,6 +377,7 @@ class UploadWorker(
             fileTypeSource = metadata.fileTypeSource,
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
+            exifJson = metadata.exifJson,
         )
     }
 
@@ -406,6 +419,11 @@ class UploadWorker(
             width = metadata.width,
             height = metadata.height,
             sourcePageUrl = metadata.sourcePageUrl,
+            durationSec = metadata.durationSec,
+            fileTypeSource = metadata.fileTypeSource,
+            creationDate = metadata.creationDate,
+            creationDateSource = metadata.creationDateSource,
+            exifJson = metadata.exifJson,
         )
     }
 
@@ -449,6 +467,11 @@ class UploadWorker(
             width = metadata.width,
             height = metadata.height,
             sourcePageUrl = metadata.sourcePageUrl,
+            durationSec = metadata.durationSec,
+            fileTypeSource = metadata.fileTypeSource,
+            creationDate = metadata.creationDate,
+            creationDateSource = metadata.creationDateSource,
+            exifJson = metadata.exifJson,
         )
     }
 
@@ -494,6 +517,7 @@ class UploadWorker(
             fileTypeSource = metadata.fileTypeSource,
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
+            exifJson = metadata.exifJson,
         )
     }
 
@@ -672,6 +696,7 @@ class UploadWorker(
             fileTypeSource = metadata.fileTypeSource,
             creationDate = metadata.creationDate,
             creationDateSource = metadata.creationDateSource,
+            exifJson = metadata.exifJson,
             spzUrl = spzUrl,
             spzFileSize = file.length(),
             textureUrl = textureUrl,

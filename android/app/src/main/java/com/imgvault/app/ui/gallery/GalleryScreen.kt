@@ -509,7 +509,12 @@ fun GalleryScreen(
                         selectedIds = selectedIds,
                         density = gridDensity,
                         onDensityChange = viewModel::setGridDensity,
-                        onOpenItem = onOpenItem,
+                        // prev/next walks THIS list — the active
+                        // search/filter/sort/collection order (parity #33)
+                        onOpenItem = { item ->
+                            DetailNavList.set(items.map { it.id })
+                            onOpenItem(item)
+                        },
                         onToggleSelect = { item ->
                             selectedIds = if (item.id in selectedIds) {
                                 selectedIds - item.id

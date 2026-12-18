@@ -83,7 +83,10 @@ class VaultUploadRunner(
         val width = if (isVideo) probe?.width else metadata.width.takeIf { it > 0 }
         val height = if (isVideo) probe?.height else metadata.height.takeIf { it > 0 }
         val durationSec = probe?.durationSec
-        val creationDate = Instant.ofEpochMilli(file.lastModified()).toString()
+        // EXIF date beats mtime, same priority as the gallery insert
+        val creationDate = metadata.creationDate.ifEmpty {
+            Instant.ofEpochMilli(file.lastModified()).toString()
+        }
         val metadataJson = buildVaultMetadataJson(
             kind = kind,
             isVideo = isVideo,
@@ -95,6 +98,7 @@ class VaultUploadRunner(
             width = width,
             height = height,
             durationSec = durationSec,
+            exifJson = metadata.exifJson,
         )
         val encryptedMetadata = VaultCrypto.encryptMetadata(masterKey, metadataJson)
         val payload = buildVaultEncryptedPayload(
