@@ -134,8 +134,18 @@ fun buildExifJson(
             val (key, kind) = spec
             when (kind) {
                 ExifValueKind.TEXT -> put(key, JsonPrimitive(raw))
-                ExifValueKind.INT -> raw.toIntOrNull()?.let { put(key, JsonPrimitive(it)) }
-                    ?: raw.toDoubleOrNull()?.let { put(key, JsonPrimitive(it)) }
+                ExifValueKind.INT -> {
+                    // not an Elvis chain: put() returns the PREVIOUS
+                    // value (null first time), so `?.let{} ?: ...`
+                    // would run the double branch too and overwrite
+                    // 400 with 400.0
+                    val intValue = raw.toIntOrNull()
+                    if (intValue != null) {
+                        put(key, JsonPrimitive(intValue))
+                    } else {
+                        raw.toDoubleOrNull()?.let { put(key, JsonPrimitive(it)) }
+                    }
+                }
                 ExifValueKind.DOUBLE -> raw.toDoubleOrNull()?.let { put(key, JsonPrimitive(it)) }
                 ExifValueKind.RATIONAL -> parseExifRational(raw)?.let {
                     put(key, JsonPrimitive(it))
