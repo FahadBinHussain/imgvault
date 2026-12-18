@@ -181,4 +181,17 @@ class LinkPreviewTest {
             ),
         )
     }
+
+    @Test
+    fun `favicon is the origin favicon ico`() {
+        assertEquals(
+            "https://example.com/favicon.ico",
+            faviconUrlFor("https://example.com/some/post?x=1"),
+        )
+        assertEquals(
+            "http://localhost:8080/favicon.ico",
+            faviconUrlFor("http://localhost:8080/post"),
+        )
+        assertEquals("", faviconUrlFor("not a url"))
+    }
 }

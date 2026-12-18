@@ -489,4 +489,28 @@ class GalleryFilterTest {
             assertEquals("unknown media filter: no-such-kind", error.message)
         }
     }
+
+    @Test
+    fun `a mis-kinded mp3 row heals to audio on read`() {
+        // pre-1.0.69 Android inserted yt-dlp audio as kind image,
+        // file_type mp3, no isAudio — the Audio chip must match it
+        assertEquals(
+            "audio",
+            item(kind = "image", fileType = "mp3", fileName = "song.mp3").mediaKind(),
+        )
+        assertEquals(
+            "audio",
+            item(kind = "image", fileName = "song.m4a").mediaKind(),
+        )
+        // a picture with an image mime stays an image
+        assertEquals(
+            "image",
+            item(kind = "image", fileType = "image/png", fileName = "song.mp3.png").mediaKind(),
+        )
+        // a real video named like a song stays a video
+        assertEquals(
+            "video",
+            item(kind = "video", isVideo = true, fileName = "song.mp3").mediaKind(),
+        )
+    }
 }

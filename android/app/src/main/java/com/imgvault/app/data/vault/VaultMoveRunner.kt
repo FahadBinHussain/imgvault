@@ -133,10 +133,16 @@ class VaultMoveRunner(
                 onProgress = {},
             )
             val isVideo = item.isVideo
-            val probe = if (isVideo) probeVideoMetadata(plainFile) else null
+            val isAudio = item.isAudio
+            val probe = if (isVideo || isAudio) probeVideoMetadata(plainFile) else null
             val metadataJson = buildVaultMetadataJson(
-                kind = if (isVideo) "video" else "image",
+                kind = when {
+                    isAudio -> "audio"
+                    isVideo -> "video"
+                    else -> "image"
+                },
                 isVideo = isVideo,
+                isAudio = isAudio,
                 fileName = item.fileName,
                 fileType = item.fileType.ifEmpty { if (isVideo) "video/mp4" else "image/jpeg" },
                 sourcePageUrl = item.sourcePageUrl,

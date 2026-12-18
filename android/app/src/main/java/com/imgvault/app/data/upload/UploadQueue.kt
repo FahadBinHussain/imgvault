@@ -74,9 +74,21 @@ data class QueuedUpload(
     val uploadToVault: Boolean = false,
     /** where the mime type came from — "Share intent MIME type" / "File extension" (1.0.50, stored as file_type_source) */
     val mimeTypeSource: String = "",
+    /**
+     * 3D scene bundle parts (1.0.69): when a multi-file share is one
+     * scene (.spz + texture .webp + config .json), the row's file is
+     * the .spz and these name the sibling files in the same queue
+     * dir. Empty = not a bundle part.
+     */
+    val bundleTextureFileName: String = "",
+    val bundleConfigFileName: String = "",
 ) {
     /** a share that carried only a URL / text, no file */
     val isLinkOnly: Boolean get() = localFileName.isEmpty() && sourceText.isNotBlank()
+
+    /** a 3D scene bundle row (texture and/or config rode along with the .spz) */
+    val isSceneBundle: Boolean
+        get() = bundleTextureFileName.isNotEmpty() || bundleConfigFileName.isNotEmpty()
 }
 
 /**
@@ -251,8 +263,18 @@ class UploadQueue(
             Intent.ACTION_SEND_MULTIPLE -> {
                 @Suppress("DEPRECATION")
                 val streams = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-                for (stream in streams) {
-                    enqueueStream(stream, sourceApp)?.let { queued.add(it) }
+                // A 3D scene bundle (.spz + texture .webp + config
+                // .json shared together) is ONE item, not three —
+                // the extension's SceneUploadDialog shape. Anything
+                // else queues file by file, as before.
+                val names = streams.map { displayName(it) }
+                val bundle = classifySceneBundle(names)
+                if (bundle != null) {
+                    enqueueSceneBundle(streams, names, bundle, sourceApp)?.let { queued.add(it) }
+                } else {
+                    for (stream in streams) {
+                        enqueueStream(stream, sourceApp)?.let { queued.add(it) }
+                    }
                 }
                 if (streams.isEmpty()) {
                     val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
@@ -301,19 +323,14 @@ class UploadQueue(
             )
     }
 
-    /** copy one shared stream into internal storage and queue it; null when it cannot be copied */
-    private suspend fun enqueueStream(uri: Uri, sourceApp: String): QueuedUpload? {
-        val id = UUID.randomUUID().toString()
-        val resolver = context.contentResolver
-        val mime = resolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+    /** the sender's display name for a shared stream, as a plain file name */
+    private fun displayName(uri: Uri): String {
         var name = ""
-        resolver.query(uri, null, null, null, null)?.use { cursor ->
-            val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-            val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
-            if (cursor.moveToFirst()) {
-                if (nameIdx >= 0) name = cursor.getString(nameIdx).orEmpty()
-                if (sizeIdx >= 0) {
-                    // size is read again from the copied file below
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (cursor.moveToFirst() && nameIdx >= 0) {
+                    name = cursor.getString(nameIdx).orEmpty()
                 }
             }
         }
@@ -322,20 +339,28 @@ class UploadQueue(
                 .ifBlank { "shared-${System.currentTimeMillis()}" }
         }
         // keep the name a plain file name (no path separators from the sender)
-        name = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "shared-file" }
+        return name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "shared-file" }
+    }
+
+    /** copy one shared stream to [outFile]; bytes copied, or null when unreadable */
+    private fun copyStream(uri: Uri, outFile: File): Long? = try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+        } ?: return null
+        outFile.length().takeIf { it > 0 }
+    } catch (e: Exception) {
+        Log.w(tag, "upload queue: could not copy shared file $uri: ${e.message}")
+        null
+    }
+
+    /** copy one shared stream into internal storage and queue it; null when it cannot be copied */
+    private suspend fun enqueueStream(uri: Uri, sourceApp: String): QueuedUpload? {
+        val id = UUID.randomUUID().toString()
+        val mime = context.contentResolver.getType(uri).orEmpty()
+            .ifBlank { "application/octet-stream" }
+        val name = displayName(uri)
         val dir = queueDir(id).apply { mkdirs() }
-        val outFile = File(dir, name)
-        val bytes = try {
-            resolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(outFile).use { output -> input.copyTo(output) }
-            } ?: return null
-            outFile.length()
-        } catch (e: Exception) {
-            Log.w(tag, "upload queue: could not copy shared file $uri: ${e.message}")
-            dir.deleteRecursively()
-            return null
-        }
-        if (bytes <= 0) {
+        val bytes = copyStream(uri, File(dir, name)) ?: run {
             dir.deleteRecursively()
             return null
         }
@@ -353,4 +378,47 @@ class UploadQueue(
         add(item)
         return item
     }
+
+    /**
+     * A 3D scene bundle shared together (.spz + texture + config):
+     * ONE queue row, all parts copied into its dir, the .spz as the
+     * row's file. A part that cannot be copied fails the whole
+     * bundle loudly (logged, nothing queued) — a scene missing its
+     * texture silently would upload broken.
+     */
+    private suspend fun enqueueSceneBundle(
+        streams: List<Uri>,
+        names: List<String>,
+        bundle: SceneBundleParts,
+        sourceApp: String,
+    ): QueuedUpload? {
+        val id = UUID.randomUUID().toString()
+        val dir = queueDir(id).apply { mkdirs() }
+        var spzBytes = 0L
+        for ((uri, name) in streams.zip(names)) {
+            val bytes = copyStream(uri, File(dir, name)) ?: run {
+                Log.w(tag, "upload queue: scene bundle part $name could not be copied — bundle not queued")
+                dir.deleteRecursively()
+                return null
+            }
+            if (name == bundle.spzName) spzBytes = bytes
+        }
+        val item = QueuedUpload(
+            id = id,
+            fileName = bundle.spzName,
+            mimeType = "model/spz",
+            sizeBytes = spzBytes,
+            sourceApp = sourceApp,
+            localFileName = bundle.spzName,
+            title = bundle.spzName.substringBeforeLast('.'),
+            createdAtMs = System.currentTimeMillis(),
+            mimeTypeSource = "File extension",
+            bundleTextureFileName = bundle.textureName,
+            bundleConfigFileName = bundle.configName,
+        )
+        add(item)
+        Log.d(tag, "upload queue: scene bundle queued (${bundle.spzName} + texture=${bundle.textureName} config=${bundle.configName})")
+        return item
+    }
+
 }

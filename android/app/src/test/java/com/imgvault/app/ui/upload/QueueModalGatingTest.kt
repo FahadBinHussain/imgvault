@@ -78,4 +78,22 @@ class QueueModalGatingTest {
         assertFalse(row.showsLinkError())
         assertTrue(row.canUploadFromModal())
     }
+
+    @Test
+    fun `save as link needs a url in the shared text`() {
+        assertTrue(linkRow(UploadStatus.QUEUED).canSaveAsLink())
+        // the rescue path: extraction already failed
+        assertTrue(linkRow(UploadStatus.FAILED).canSaveAsLink())
+        // caption + URL still saves
+        assertTrue(
+            linkRow(UploadStatus.QUEUED)
+                .copy(sourceText = "look at this https://example.com/post please")
+                .canSaveAsLink(),
+        )
+        assertFalse(
+            linkRow(UploadStatus.QUEUED).copy(sourceText = "just some text").canSaveAsLink(),
+        )
+        assertFalse(linkRow(UploadStatus.EXTRACTING).canSaveAsLink())
+        assertFalse(fileRow(UploadStatus.QUEUED).canSaveAsLink())
+    }
 }

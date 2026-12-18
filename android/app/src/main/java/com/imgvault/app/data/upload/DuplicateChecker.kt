@@ -412,7 +412,9 @@ fun findVideoDuplicate(
         if (isSystemItem(item) || isVaultedItem(item)) continue
         if (excludeItemId.isNotEmpty() && item.id == excludeItemId) continue
         if (isPendingUpload(item)) continue
-        val isVideo = item.isVideo ||
+        // audio/scene rows ride this matcher too (1.0.69) — a song
+        // or scene re-share blocks on URL/sha/name+size like a video
+        val isVideo = item.isVideo || item.isAudio || item.isScene ||
             (item.fileType.startsWith("video/") || item.fileType.startsWith("audio/"))
         if (!isVideo) continue
         val itemUrls = listOf(item.sourcePageUrl, item.sourceImageUrl)

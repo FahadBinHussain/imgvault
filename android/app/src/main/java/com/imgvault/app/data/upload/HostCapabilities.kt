@@ -97,7 +97,25 @@ fun unsupportedKindReason(destination: UploadDestination, kind: UploadKind): Str
 
 private val SCENE_EXTENSIONS = setOf(
     "spz", "glb", "gltf", "obj", "fbx", "stl", "3mf", "usdz", "usd", "blend", "dae", "ply",
+    "abc", "bvh",
 )
+
+/**
+ * The shared audio extension list (`packages/shared/audioProviderLinks.js`
+ * AUDIO_FILE_EXTENSIONS — .webm deliberately absent: it is a video
+ * container as often as an audio one, so the mime decides).
+ */
+val AUDIO_EXTENSIONS = setOf(
+    "m4a", "mp3", "wav", "opus", "ogg", "oga", "flac", "aac", "m4b", "weba", "aif", "aiff",
+)
+
+/** true when a file name looks like a song (the shared `isAudioFileName`) */
+fun isAudioFileName(fileName: String): Boolean =
+    fileName.substringAfterLast('.', "").trim().lowercase() in AUDIO_EXTENSIONS
+
+/** true when a file name is a 3D model/scene file (the extension's THREE_D_EXT_RE) */
+fun isSceneFileName(fileName: String): Boolean =
+    fileName.substringAfterLast('.', "").trim().lowercase() in SCENE_EXTENSIONS
 
 /**
  * The kind of a queued file, from its mime first and its name second
@@ -118,7 +136,40 @@ fun uploadKindOf(mimeType: String, fileName: String): UploadKind {
         in SCENE_EXTENSIONS -> UploadKind.SCENE
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif" -> UploadKind.IMAGE
         "mp4", "webm", "mov", "m4v", "mkv", "avi" -> UploadKind.VIDEO
-        "mp3", "m4a", "ogg", "opus", "wav", "flac", "aac" -> UploadKind.AUDIO
+        in AUDIO_EXTENSIONS -> UploadKind.AUDIO
         else -> UploadKind.OTHER
     }
+}
+
+/**
+ * A multi-file share that is one 3D scene bundle (the extension's
+ * SceneUploadDialog shape): exactly one `.spz`, at most one texture
+ * `.webp`, at most one config `.json`, nothing else. Returns the
+ * classified parts, or null when the share is not a bundle (the
+ * files then queue individually, as before). The dialog requires
+ * all three; the Gallery single-file 3D path allows a lone model —
+ * so a bundle here needs only the .spz, texture/config ride along
+ * when shared with it.
+ */
+data class SceneBundleParts(
+    val spzName: String,
+    val textureName: String = "",
+    val configName: String = "",
+)
+
+fun classifySceneBundle(fileNames: List<String>): SceneBundleParts? {
+    if (fileNames.size !in 2..3) return null
+    var spz = ""
+    var texture = ""
+    var config = ""
+    for (name in fileNames) {
+        when (name.substringAfterLast('.', "").trim().lowercase()) {
+            "spz" -> if (spz.isEmpty()) spz = name else return null
+            "webp" -> if (texture.isEmpty()) texture = name else return null
+            "json" -> if (config.isEmpty()) config = name else return null
+            else -> return null
+        }
+    }
+    if (spz.isEmpty()) return null
+    return SceneBundleParts(spz, texture, config)
 }

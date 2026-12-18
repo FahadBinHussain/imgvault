@@ -32,12 +32,20 @@ suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
         val ready = queue.get(item.id) ?: run { files.forEach { it.delete() }; return }
         val first = files.first()
         val firstIsImage = isImageFileName(first.name)
+        val firstIsAudio = isAudioFileName(first.name)
         queue.update(
             completeLinkExtraction(
                 ready,
                 first,
-                mimeType = if (firstIsImage) imageMimeForFile(first.name) else videoMimeForFile(first.name),
-                defaultDestination = if (firstIsImage) UploadDestination.IMGBB else UploadDestination.TERABOX,
+                // audio keeps its audio mime (1.0.69) — videoMimeForFile
+                // would call an mp3 video/mp4 and mis-kind the row
+                mimeType = mimeForExtractedFile(first.name),
+                defaultDestination = when {
+                    firstIsImage -> UploadDestination.IMGBB
+                    // the extension's song default host
+                    firstIsAudio -> UploadDestination.UDROP
+                    else -> UploadDestination.TERABOX
+                },
             ),
         )
         for (extra in files.drop(1)) {

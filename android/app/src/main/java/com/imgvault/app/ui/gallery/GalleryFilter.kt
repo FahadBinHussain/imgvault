@@ -63,6 +63,12 @@ object GalleryFilter {
         val fileTypeLower = fileType.trim().lowercase()
         val hasVideoLinks = hasVideoLinks()
         if (explicit == "link" || explicit == "system") return explicit
+        // heal (1.0.69): rows Android mis-kinded `image` before the
+        // audio kind existed (mp3 file_type/name, no isAudio) read
+        // as audio — MediaItem.isAudio carries the shared rule.
+        // An image file_type still wins: a picture named like a
+        // song is a picture.
+        if (isAudio && !fileTypeLower.startsWith("image/")) return "audio"
         if (explicit == "image") return "image"
         if (explicit == "scene") return "scene"
         if (explicit == "audio") {

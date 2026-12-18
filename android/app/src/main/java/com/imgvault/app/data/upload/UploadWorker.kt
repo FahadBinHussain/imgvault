@@ -78,11 +78,15 @@ class UploadWorker(
             // the extension's vault path has no dup check either, and the
             // encrypted blob is opaque — a re-uploaded file is a second
             // vault item, not a gallery duplicate.
-            val isVideo = item.mimeType.startsWith("video/")
-            val metadata = buildMetadata(file, item, isVideo)
+            // The kind foundation (1.0.69): audio and scene are
+            // first-class kinds, decided by mime/name through the
+            // one capability list — never collapsed to image.
+            val kind = uploadKindOf(item.mimeType, item.fileName)
+            val isVideo = kind == UploadKind.VIDEO
+            val metadata = buildMetadata(file, item, isVideo, probeDuration = kind == UploadKind.AUDIO)
             if (!item.ignoreDuplicate && !item.uploadToVault) {
                 val existing = ServiceLocator.galleryRepository.getAllForDuplicateCheck()
-                if (isVideo) {
+                if (isVideo || kind == UploadKind.AUDIO || kind == UploadKind.SCENE) {
                     val match = findVideoDuplicate(
                         metadata,
                         existing,
@@ -96,8 +100,19 @@ class UploadWorker(
                 Log.d(tag, "duplicate check: no duplicate for ${item.fileName} (vs ${existing.size} items)")
             }
             val title = item.title.ifBlank { item.fileName.substringBeforeLast('.') }
+            if (kind == UploadKind.SCENE && item.uploadToVault) {
+                // scene vaulting is unbuilt on every platform — fail
+                // loudly instead of encrypting a scene into a shape
+                // nothing can open.
+                throw ImgVaultException(
+                    "3D scenes cannot go into the Secret Vault yet (not built on any platform). " +
+                        "Turn the vault toggle off and pick uDrop, TeraBox or Telegram.",
+                )
+            }
             if (item.uploadToVault) {
                 uploadToVault(queue, item, file, title, metadata)
+            } else if (kind == UploadKind.SCENE) {
+                uploadScene(queue, item, file, title, metadata)
             } else {
                 when (item.destination) {
                     UploadDestination.TERABOX -> uploadToTeraBox(queue, item, file, title, metadata)
@@ -147,6 +162,7 @@ class UploadWorker(
         file: java.io.File,
         item: QueuedUpload,
         isVideo: Boolean,
+        probeDuration: Boolean = false,
     ): NewFileMetadata {
         val sha = sha256Hex(file)
         var pHash = ""
@@ -155,10 +171,12 @@ class UploadWorker(
         var width = 0
         var height = 0
         var durationSec: Double? = null
-        if (isVideo) {
+        if (isVideo || probeDuration) {
+            // audio probes duration the same way (MediaMetadataRetriever
+            // reads song headers too) — the tile/detail duration pill
             val probe = probeVideoMetadata(file)
             if (probe == null) {
-                Log.w(tag, "upload: video probe found no width/height/duration for ${file.name} — gallery row will carry nulls")
+                Log.w(tag, "upload: media probe found no width/height/duration for ${file.name} — gallery row will carry nulls")
             }
             width = probe?.width ?: 0
             height = probe?.height ?: 0
@@ -215,6 +233,7 @@ class UploadWorker(
             mimeType = item.mimeType,
             sizeBytes = item.sizeBytes,
             isVideo = item.mimeType.startsWith("video/"),
+            kind = uploadKindName(item),
             teraboxPath = result.path,
             teraboxFsId = result.fsId,
             teraboxDirectUrl = result.dlink,
@@ -273,6 +292,7 @@ class UploadWorker(
             mimeType = item.mimeType,
             sizeBytes = item.sizeBytes,
             isVideo = item.mimeType.startsWith("video/"),
+            kind = uploadKindName(item),
             telegramFileId = result.fileId,
             telegramMessageId = result.messageId,
             telegramDirectUrl = result.directUrl,
@@ -447,7 +467,8 @@ class UploadWorker(
             fileName = item.fileName,
             mimeType = item.mimeType,
             sizeBytes = item.sizeBytes,
-            isVideo = true,
+            isVideo = item.mimeType.startsWith("video/"),
+            kind = uploadKindName(item),
             udropWatchUrl = result.watchUrl,
             udropDirectUrl = result.directUrl,
             sha256 = metadata.sha256,
@@ -457,6 +478,198 @@ class UploadWorker(
             width = metadata.width,
             height = metadata.height,
             sourcePageUrl = metadata.sourcePageUrl,
+            durationSec = metadata.durationSec,
+            fileTypeSource = metadata.fileTypeSource,
+            creationDate = metadata.creationDate,
+            creationDateSource = metadata.creationDateSource,
+        )
+    }
+
+    /** the registry kind name for a queued file's insert ("" = derive image/video) */
+    private fun uploadKindName(item: QueuedUpload): String =
+        when (uploadKindOf(item.mimeType, item.fileName)) {
+            UploadKind.AUDIO -> "audio"
+            UploadKind.SCENE -> "scene"
+            else -> ""
+        }
+
+    /**
+     * 3D scene upload (parity #1): the .spz (plus texture .webp /
+     * config .json when the bundle carried them) to the picked 3D
+     * host — uDrop, TeraBox or Telegram, the capability list's
+     * scene legs. The row is the extension's scene shape: kind
+     * `scene`, spz/texture/config columns, sceneFiles ids in extra.
+     * A host that cannot take a scene fails HERE with the reason
+     * named; a texture/config part that vanished from the queue
+     * dir fails loudly too — never a silently texture-less scene.
+     */
+    private suspend fun uploadScene(
+        queue: UploadQueue,
+        item: QueuedUpload,
+        file: java.io.File,
+        title: String,
+        metadata: NewFileMetadata,
+    ) {
+        if (!hostSupportsKind(item.destination, UploadKind.SCENE)) {
+            throw ImgVaultException(
+                "${item.destination.name.lowercase()} cannot take a 3D scene — " +
+                    "pick uDrop, TeraBox or Telegram in the queue.",
+            )
+        }
+        val dir = queue.queueDir(item.id)
+        val textureFile = item.bundleTextureFileName.takeIf { it.isNotEmpty() }
+            ?.let { java.io.File(dir, it) }
+        if (textureFile != null && (!textureFile.exists() || textureFile.length() <= 0)) {
+            throw ImgVaultException(
+                "The scene texture (${item.bundleTextureFileName}) is missing from the queue — re-share the bundle.",
+            )
+        }
+        var configJson: String? = null
+        if (item.bundleConfigFileName.isNotEmpty()) {
+            val configFile = java.io.File(dir, item.bundleConfigFileName)
+            if (!configFile.exists() || configFile.length() <= 0) {
+                throw ImgVaultException(
+                    "The scene config (${item.bundleConfigFileName}) is missing from the queue — re-share the bundle.",
+                )
+            }
+            configJson = flattenSceneConfigJson(configFile.readText())
+                ?: throw ImgVaultException(
+                    "The scene config (${item.bundleConfigFileName}) is not valid JSON — fix it and re-share the bundle.",
+                )
+        }
+        fun progress(part: Int, parts: Int): suspend (Long, Long) -> Unit = { uploaded, total ->
+            val pct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+            runCatching { queue.update(item.copy(progress = ((part * 100 + pct) / parts))) }
+        }
+        val parts = if (textureFile != null) 2 else 1
+        var spzUrl = ""
+        var textureUrl = ""
+        var spzFileId = ""
+        var textureFileId = ""
+        var spzMessageId = 0L
+        var textureMessageId = 0L
+        var teraboxPath = ""
+        var teraboxFsId = ""
+        var teraboxDirectUrl = ""
+        var teraboxWatchUrl = ""
+        var udropWatchUrl = ""
+        var udropDirectUrl = ""
+        var telegramFileId = ""
+        var telegramMessageId = 0L
+        when (item.destination) {
+            UploadDestination.UDROP -> {
+                val key1 = ServiceLocator.settings.udropKey1
+                    ?: throw ImgVaultException("No uDrop key 1 is configured — add it in Settings.")
+                val key2 = ServiceLocator.settings.udropKey2
+                    ?: throw ImgVaultException("No uDrop key 2 is configured — add it in Settings.")
+                val uploader = UDropUploader(ServiceLocator.http, key1, key2)
+                val spz = uploader.uploadVideo(file, item.fileName, progress(0, parts))
+                spzUrl = spz.directUrl.ifEmpty { spz.watchUrl }
+                spzFileId = spz.fileId
+                udropWatchUrl = spz.watchUrl
+                udropDirectUrl = spz.directUrl
+                if (textureFile != null) {
+                    val texture = uploader.uploadVideo(
+                        textureFile, item.bundleTextureFileName, progress(1, parts),
+                    )
+                    textureUrl = texture.directUrl.ifEmpty { texture.watchUrl }
+                    textureFileId = texture.fileId
+                }
+            }
+            UploadDestination.TERABOX -> {
+                val uploader = com.imgvault.app.core.terabox.TeraBoxUploader(
+                    ServiceLocator.teraBoxClient,
+                    ServiceLocator.http,
+                )
+                val spz = uploader.uploadFile(file, item.fileName, progress(0, parts))
+                spzUrl = spz.dlink
+                spzFileId = spz.fsId
+                teraboxPath = spz.path
+                teraboxFsId = spz.fsId
+                teraboxDirectUrl = spz.dlink
+                teraboxWatchUrl = "https://www.terabox.com/main?category=all&path=${spz.path}"
+                if (textureFile != null) {
+                    val texture = uploader.uploadFile(
+                        textureFile, item.bundleTextureFileName, progress(1, parts),
+                    )
+                    textureUrl = texture.dlink
+                    textureFileId = texture.fsId
+                }
+            }
+            UploadDestination.TELEGRAM -> {
+                val token = ServiceLocator.settings.telegramBotToken
+                    ?: throw ImgVaultException("No Telegram bot token is configured — add it in Settings.")
+                val channel = ServiceLocator.settings.telegramChannel
+                    ?: throw ImgVaultException("No Telegram channel is configured — add it in Settings.")
+                val uploader = TelegramUploader(ServiceLocator.http)
+                val spz = uploader.upload(
+                    token = token,
+                    channelId = channel,
+                    file = file,
+                    fileName = item.fileName,
+                    mimeType = item.mimeType,
+                    caption = title,
+                    onProgress = progress(0, parts),
+                )
+                // telegram has no public direct column for documents —
+                // the post page is the stored URL, the ids in
+                // sceneFiles are the durable handle (extension shape)
+                spzUrl = spz.watchUrl
+                spzFileId = spz.fileId
+                spzMessageId = spz.messageId
+                telegramFileId = spz.fileId
+                telegramMessageId = spz.messageId
+                if (textureFile != null) {
+                    val texture = uploader.upload(
+                        token = token,
+                        channelId = channel,
+                        file = textureFile,
+                        fileName = item.bundleTextureFileName,
+                        mimeType = "image/webp",
+                        caption = "$title texture",
+                        onProgress = progress(1, parts),
+                    )
+                    textureUrl = texture.watchUrl
+                    textureFileId = texture.fileId
+                    textureMessageId = texture.messageId
+                }
+            }
+            else -> throw ImgVaultException(
+                "${item.destination.name.lowercase()} cannot take a 3D scene — " +
+                    "pick uDrop, TeraBox or Telegram in the queue.",
+            )
+        }
+        ServiceLocator.galleryRepository.insertUploadedItem(
+            id = "android-share-${item.id}",
+            title = title,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+            sizeBytes = item.sizeBytes,
+            isVideo = false,
+            kind = "scene",
+            teraboxPath = teraboxPath,
+            teraboxFsId = teraboxFsId,
+            teraboxDirectUrl = teraboxDirectUrl,
+            teraboxWatchUrl = teraboxWatchUrl,
+            telegramFileId = telegramFileId,
+            telegramMessageId = telegramMessageId,
+            udropWatchUrl = udropWatchUrl,
+            udropDirectUrl = udropDirectUrl,
+            sha256 = metadata.sha256,
+            sourcePageUrl = metadata.sourcePageUrl,
+            fileTypeSource = metadata.fileTypeSource,
+            creationDate = metadata.creationDate,
+            creationDateSource = metadata.creationDateSource,
+            spzUrl = spzUrl,
+            spzFileSize = file.length(),
+            textureUrl = textureUrl,
+            textureFileSize = textureFile?.length(),
+            configJson = configJson,
+            sceneHostKey = item.destination.hostKey,
+            sceneSpzFileId = spzFileId,
+            sceneSpzMessageId = spzMessageId,
+            sceneTextureFileId = textureFileId,
+            sceneTextureMessageId = textureMessageId,
         )
     }
 

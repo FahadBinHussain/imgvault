@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -990,19 +991,27 @@ private fun PhotoTile(
                     ),
                 ),
         )
-        if (item.isVideo && !showFallback) {
+        if ((item.isVideo || item.isAudio) && !showFallback) {
             VideoBadge(
                 duration = item.durationLabel,
-                withPlayIcon = showDiskThumb || showCandidate || effectiveVideo.isNotEmpty(),
+                withPlayIcon = item.isVideo &&
+                    (showDiskThumb || showCandidate || effectiveVideo.isNotEmpty()),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(8.dp),
             )
         }
-        if (!item.isLink && item.fileType.startsWith("audio/")) {
+        if (!item.isLink && item.isAudio) {
             KindBadge(
                 icon = Icons.Filled.MusicNote,
                 description = "Audio",
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            )
+        }
+        if (!item.isLink && item.isScene) {
+            KindBadge(
+                icon = Icons.Filled.ViewInAr,
+                description = "3D scene",
                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
             )
         }

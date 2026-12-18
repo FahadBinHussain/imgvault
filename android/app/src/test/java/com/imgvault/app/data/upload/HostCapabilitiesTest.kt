@@ -75,4 +75,55 @@ class HostCapabilitiesTest {
         )
         assertNull(unsupportedKindReason(UploadDestination.TERABOX, UploadKind.SCENE))
     }
+
+    @Test
+    fun `audio eligibility greys image and video-only hosts`() {
+        assertTrue(hostSupportsKind(UploadDestination.UDROP, UploadKind.AUDIO))
+        assertTrue(hostSupportsKind(UploadDestination.TERABOX, UploadKind.AUDIO))
+        assertTrue(hostSupportsKind(UploadDestination.TELEGRAM, UploadKind.AUDIO))
+        assertFalse(hostSupportsKind(UploadDestination.FILEMOON, UploadKind.AUDIO))
+        assertFalse(hostSupportsKind(UploadDestination.IMGBB, UploadKind.AUDIO))
+        assertFalse(hostSupportsKind(UploadDestination.PIXVID, UploadKind.AUDIO))
+        assertEquals(
+            "Video only · can't take this audio file",
+            unsupportedKindReason(UploadDestination.FILEMOON, UploadKind.AUDIO),
+        )
+    }
+
+    @Test
+    fun `scene eligibility is udrop terabox telegram only`() {
+        assertTrue(hostSupportsKind(UploadDestination.UDROP, UploadKind.SCENE))
+        assertTrue(hostSupportsKind(UploadDestination.TERABOX, UploadKind.SCENE))
+        assertTrue(hostSupportsKind(UploadDestination.TELEGRAM, UploadKind.SCENE))
+        assertFalse(hostSupportsKind(UploadDestination.FILEMOON, UploadKind.SCENE))
+        assertFalse(hostSupportsKind(UploadDestination.IMGBB, UploadKind.SCENE))
+        assertFalse(hostSupportsKind(UploadDestination.PIXVID, UploadKind.SCENE))
+    }
+
+    @Test
+    fun `scene bundle classification needs one spz and only bundle parts`() {
+        assertEquals(
+            SceneBundleParts("room.spz", "room.webp", "room.json"),
+            classifySceneBundle(listOf("room.json", "room.spz", "room.webp")),
+        )
+        assertEquals(
+            SceneBundleParts("room.spz", "room.webp", ""),
+            classifySceneBundle(listOf("room.spz", "room.webp")),
+        )
+        assertEquals(null, classifySceneBundle(listOf("room.spz")))
+        assertEquals(null, classifySceneBundle(listOf("room.webp", "room.json")))
+        assertEquals(null, classifySceneBundle(listOf("a.spz", "b.spz")))
+        assertEquals(null, classifySceneBundle(listOf("room.spz", "photo.jpg")))
+        assertEquals(null, classifySceneBundle(listOf("room.spz", "room.webp", "room.json", "x.json")))
+    }
+
+    @Test
+    fun `audio kind detection covers the shared extension list`() {
+        for (name in listOf("s.mp3", "s.m4a", "s.m4b", "s.opus", "s.oga", "s.weba", "s.aiff")) {
+            assertEquals(name, UploadKind.AUDIO, uploadKindOf("", name))
+        }
+        // webm stays video by name — the mime has to decide
+        assertEquals(UploadKind.VIDEO, uploadKindOf("", "clip.webm"))
+        assertEquals(UploadKind.AUDIO, uploadKindOf("audio/webm", "clip.webm"))
+    }
 }

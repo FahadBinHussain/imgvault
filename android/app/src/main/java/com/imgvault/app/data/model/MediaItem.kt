@@ -5,6 +5,7 @@ import com.imgvault.app.core.neon.asJsonListOrEmpty
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asLongOrNull
 import com.imgvault.app.core.neon.asTextOrEmpty
+import com.imgvault.app.data.upload.AUDIO_EXTENSIONS
 import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.isTelegramPostPageUrl
 import kotlinx.serialization.Serializable
@@ -336,11 +337,23 @@ data class MediaItem(
     val linkTargetUrl: String
         get() = linkUrl.ifEmpty { linkUrlCanonical }
 
-    /** a song: same hosts as video, `isAudio` in extra_metadata separates it */
+    /**
+     * A song: same hosts as video, `isAudio` in extra_metadata
+     * separates it. The last two legs heal rows Android itself
+     * mis-kinded before 1.0.69 (a yt-dlp mp3 inserted as kind
+     * `image`, file_type `mp3`, no isAudio) — the shared
+     * `isAudioMediaItem` rule: not a video, and the file type or
+     * name is an audio extension. Read-side only; the Neon row is
+     * never rewritten silently.
+     */
     val isAudio: Boolean
         get() = extra["isAudio"].asBooleanOrFalse() ||
             fileType.startsWith("audio/") ||
-            kind.trim().lowercase() == "audio"
+            kind.trim().lowercase() == "audio" ||
+            (!isVideo && (
+                fileType.trim().lowercase() in AUDIO_EXTENSIONS ||
+                    fileName.substringAfterLast('.', "").trim().lowercase() in AUDIO_EXTENSIONS
+                ))
 
     /** a 3D scene row (the registry's scene kind: spz link or a model file) */
     val isScene: Boolean

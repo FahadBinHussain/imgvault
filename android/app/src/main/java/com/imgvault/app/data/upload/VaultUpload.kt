@@ -130,6 +130,7 @@ fun buildVaultEncryptedPayload(
 fun buildVaultMetadataJson(
     kind: String,
     isVideo: Boolean,
+    isAudio: Boolean = false,
     fileName: String,
     fileType: String,
     sourcePageUrl: String,
@@ -140,6 +141,7 @@ fun buildVaultMetadataJson(
 ): String = buildJsonObject {
     put("kind", kind)
     put("isVideo", isVideo)
+    if (isAudio) put("isAudio", true)
     put("pageTitle", "")
     put("description", "")
     putJsonArray("tags") {}

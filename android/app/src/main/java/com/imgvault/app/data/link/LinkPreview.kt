@@ -173,3 +173,14 @@ private fun resolveAgainst(raw: String, baseUrl: String): String? {
         null
     }
 }
+
+/**
+ * The favicon for a saved link — the extension's rule
+ * (`saveLinkToImgVault`): `${origin}/favicon.ico`, derived, never
+ * scraped. Empty when the URL does not parse.
+ */
+fun faviconUrlFor(url: String): String = runCatching {
+    val parsed = URL(url)
+    val port = if (parsed.port == -1) "" else ":${parsed.port}"
+    "${parsed.protocol}://${parsed.host}$port/favicon.ico"
+}.getOrDefault("")

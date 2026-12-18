@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -81,6 +82,10 @@ import com.imgvault.app.data.upload.UploadDestination
 import com.imgvault.app.data.upload.UploadKind
 import com.imgvault.app.data.upload.UploadStatus
 import com.imgvault.app.data.upload.UploadWorker
+import android.widget.Toast
+import com.imgvault.app.data.link.faviconUrlFor
+import com.imgvault.app.data.upload.LinkMediaExtractor
+import com.imgvault.app.data.upload.extractFirstUrl
 import com.imgvault.app.data.upload.extractLinkShare
 import com.imgvault.app.data.upload.hostKey
 import com.imgvault.app.data.upload.uploadKindOf
@@ -169,6 +174,18 @@ fun QueuedUpload.canUploadFromModal(): Boolean =
     !isLinkOnly || status == UploadStatus.QUEUED || status == UploadStatus.FAILED
 
 /**
+ * "Save as link" (parity #4): a link row whose shared text carries
+ * a real URL can be saved as a link item instead of downloading
+ * media — including a FAILED extraction row, where it is the
+ * rescue path. Plain text with no URL cannot. Pinned by
+ * `QueueModalGatingTest`.
+ */
+fun QueuedUpload.canSaveAsLink(): Boolean =
+    isLinkOnly &&
+        (status == UploadStatus.QUEUED || status == UploadStatus.FAILED) &&
+        extractFirstUrl(sourceText) != null
+
+/**
  * The upload queue — the approved mockup (1.0.67): header with the
  * real count, card rows with real states (uploading progress,
  * failed reason + Retry, done), and the destination pick as a
@@ -192,6 +209,8 @@ fun QueueScreen(
     var selected by remember { mutableStateOf<QueuedUpload?>(null) }
     var refreshingSession by remember { mutableStateOf(false) }
     var extracting by remember { mutableStateOf(false) }
+    var savingLink by remember { mutableStateOf(false) }
+    var linkSaveError by remember { mutableStateOf<String?>(null) }
     var overflowOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -395,6 +414,49 @@ fun QueueScreen(
                 viewModel.remove(item)
                 selected = null
             },
+            savingLink = savingLink,
+            linkSaveError = linkSaveError,
+            onSaveLink = { typedTitle ->
+                // Save as link (parity #4): direct from the modal —
+                // the rendered-page preview scrape needs the Activity,
+                // and the work is one fetch + one insert. Dup re-check
+                // first (caption+URL shares skip the intake check, and
+                // the link may have been saved while the row waited).
+                if (savingLink) return@UploadSheet
+                val url = extractFirstUrl(item.sourceText)
+                if (url == null) {
+                    linkSaveError = "No URL found in the shared text — nothing to save as a link."
+                    return@UploadSheet
+                }
+                savingLink = true
+                linkSaveError = null
+                extractionScope.launch {
+                    try {
+                        if (ServiceLocator.galleryRepository.hasSavedLinkByUrl(url)) {
+                            linkSaveError =
+                                "Already saved — this link is already in your gallery."
+                            return@launch
+                        }
+                        val scraped = LinkMediaExtractor(context, ServiceLocator.http)
+                            .scrapeLinkSavePreview(url)
+                        ServiceLocator.galleryRepository.insertLinkItem(
+                            id = "android-share-${item.id}",
+                            linkUrl = url,
+                            pageTitle = typedTitle.ifBlank { scraped.title }.ifBlank { url },
+                            previewImageUrl = scraped.previewImageUrl,
+                            faviconUrl = faviconUrlFor(url),
+                        )
+                        viewModel.remove(item)
+                        selected = null
+                        Toast.makeText(context, "Link saved to gallery", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        // loud, in the sheet, row kept for retry
+                        linkSaveError = "Save as link failed: ${e.message ?: e::class.java.simpleName}"
+                    } finally {
+                        savingLink = false
+                    }
+                }
+            },
         )
     }
 }
@@ -423,6 +485,7 @@ private fun QueueRow(
                     UploadKind.VIDEO -> Icons.Filled.Movie
                     UploadKind.IMAGE -> Icons.Filled.Image
                     UploadKind.AUDIO -> Icons.Filled.MusicNote
+                    UploadKind.SCENE -> Icons.Filled.ViewInAr
                     UploadKind.UNKNOWN -> Icons.Filled.Link
                     else -> Icons.Filled.Description
                 }
@@ -561,10 +624,16 @@ private fun UploadSheet(
     onUpload: (UploadDestination, String, Boolean) -> Unit,
     onDelete: () -> Unit,
     refreshingSession: Boolean = false,
+    onSaveLink: (String) -> Unit = {},
+    savingLink: Boolean = false,
+    linkSaveError: String? = null,
 ) {
     var title by remember(item.id) { mutableStateOf(item.title) }
     var destination by remember(item.id) { mutableStateOf(item.destination) }
     var uploadToVault by remember(item.id) { mutableStateOf(item.uploadToVault) }
+    // Save-as-link mode (parity #4) — only for a link row with a URL
+    var saveAsLink by remember(item.id) { mutableStateOf(false) }
+    val canSaveLink = item.canSaveAsLink()
     val canUpload = item.canUploadFromModal()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -633,7 +702,45 @@ private fun UploadSheet(
                             "could be extracted from it — the reason is on the queue " +
                             "row. A post that needs login needs Facebook logged " +
                             "in (Settings), then tap Upload below to try again. " +
-                            "Or share the file itself instead.",
+                            "Or pick Save as link to keep the link itself, " +
+                            "or share the file itself instead.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StatusBad,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (canSaveLink) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ModeChip(
+                            label = "Download media",
+                            selected = !saveAsLink,
+                            modifier = Modifier.weight(1f),
+                            onClick = { saveAsLink = false },
+                        )
+                        ModeChip(
+                            label = "Save as link",
+                            selected = saveAsLink,
+                            modifier = Modifier.weight(1f),
+                            onClick = { saveAsLink = true },
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (saveAsLink) {
+                        Text(
+                            "Saves the link itself with its preview image — " +
+                                "nothing is downloaded and no host is used.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = BrandColors.Muted,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+                linkSaveError?.let { error ->
+                    Text(
+                        error,
                         style = MaterialTheme.typography.bodyMedium,
                         color = StatusBad,
                     )
@@ -657,6 +764,7 @@ private fun UploadSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(14.dp))
+                if (!saveAsLink) {
                 for (option in options) {
                     DestinationRow(
                         option = option,
@@ -698,11 +806,19 @@ private fun UploadSheet(
                         enabled = vaultUnlocked,
                     )
                 }
+                }
                 Spacer(Modifier.height(16.dp))
                 if (canUpload) {
                     Button(
-                        onClick = { onUpload(destination, title, uploadToVault) },
-                        enabled = !refreshingSession && (uploadToVault || pickedEnabled),
+                        onClick = {
+                            if (saveAsLink) onSaveLink(title)
+                            else onUpload(destination, title, uploadToVault)
+                        },
+                        enabled = if (saveAsLink) {
+                            !savingLink
+                        } else {
+                            !refreshingSession && (uploadToVault || pickedEnabled)
+                        },
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF7C3AED),
@@ -714,9 +830,17 @@ private fun UploadSheet(
                             .fillMaxWidth()
                             .height(54.dp),
                     ) {
-                        Icon(Icons.Filled.CloudUpload, contentDescription = null)
+                        Icon(
+                            if (saveAsLink) Icons.Filled.Link else Icons.Filled.CloudUpload,
+                            contentDescription = null,
+                        )
                         Text(
-                            if (refreshingSession) "Refreshing session…" else "Upload",
+                            when {
+                                saveAsLink && savingLink -> "Saving link…"
+                                saveAsLink -> "Save link"
+                                refreshingSession -> "Refreshing session…"
+                                else -> "Upload"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(start = 8.dp),
                         )
@@ -730,13 +854,50 @@ private fun UploadSheet(
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
                 Text(
-                    "The upload runs in the background and keeps going even " +
-                        "if the app is closed.",
+                    if (saveAsLink) {
+                        "The preview is scraped from the page; if it has none, " +
+                            "the link still saves and the tile retries later."
+                    } else {
+                        "The upload runs in the background and keeps going even " +
+                            "if the app is closed."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = BrandColors.Faint,
                 )
             }
         }
+    }
+}
+
+/** one half of the Download media / Save as link mode pick */
+@Composable
+private fun ModeChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) {
+            BrandColors.DeepPurple.copy(alpha = 0.45f)
+        } else {
+            Color.White.copy(alpha = 0.04f)
+        },
+        modifier = modifier
+            .border(
+                1.dp,
+                if (selected) BrandColors.Accent else Color.White.copy(alpha = 0.09f),
+                RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (selected) BrandColors.OnBackground else BrandColors.Muted,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        )
     }
 }
 

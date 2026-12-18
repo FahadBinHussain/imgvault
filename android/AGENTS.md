@@ -1983,3 +1983,59 @@ CI is the verifier; live proof is a Filemoon/uDrop permanent
 delete cleaning the host copy, a dead detail image healing or
 naming its reason, pull-refresh on both grids, density surviving
 restart, and a cleared key reading "Not set yet".
+
+## 1.0.69 — parity batch 2: kind foundation (audio, link creation, 3D scene upload) (2026-12-18)
+
+**What:** gaps #3, #4, #1 from `~/workspace/imgvault-parity-gaps.md` —
+the kinds beyond image/video are first-class on Android now.
+
+**#3 Audio end-to-end.** The worker decides kind through the one
+capability list (`uploadKindOf`), never `mime.startsWith("video/")`
+alone: an audio file inserts kind `audio`, `isAudio` in
+extra_metadata, file_type = the audio mime, duration probed from the
+header, host links nested under `videoHosts` (songs ride the video
+hosts, extension shape). Modal greying was already capability-driven
+(TeraBox/Telegram/uDrop take audio; Filemoon/ImgBB/Pixvid grey with
+reason). Extracted audio keeps its audio mime (was video/mp4 via
+`videoMimeForFile`) and defaults to uDrop (extension song default).
+Vault upload + move-in write kind `audio` + `isAudio` in the
+encrypted metadata. Detail already played audio through the
+ExoPlayer pane once `isAudio` is true; tile now shows the music
+mark + duration pill from `isAudio`, not only `file_type audio/`.
+**Heal:** rows Android mis-kinded before this release (kind `image`,
+file_type `mp3`, no isAudio) read as audio on the phone — the shared
+`isAudioMediaItem` rule in `MediaItem.isAudio` + the gallery kind
+derivation. Read-side only; Neon rows are never rewritten silently.
+
+**#4 Link item creation.** The share sheet gains Download media /
+Save as link modes for a link row carrying a URL (FAILED extraction
+rows included — the rescue path). Save-as-link runs direct from the
+modal (the rendered-page preview scrape needs the Activity): dup
+re-check, plain-fetch title+og preview → labelled [rendered-page]
+second method, then the extension's link row shape (kind `link`,
+is_link, canonical via Android's `canonicalizeLinkUrl`, origin
+favicon, extra_metadata `{}`). No host upload, nothing downloaded
+but the preview scrape. Failure names itself in the sheet, row kept.
+
+**#1 3D scene upload.** A lone model file (.spz/.glb/…) or a bundle
+shared together (.spz + texture .webp + config .json, classified by
+`classifySceneBundle`, one queue row, parts in its dir) uploads to
+the picked 3D host (uDrop/TeraBox/Telegram; others grey in the sheet
+and fail loudly in the worker). Row = extension scene shape: kind
+`scene`, file_type `model/<ext>`, spz/texture/config columns
+(config flattened by the `sceneConfig.js` port), `sceneFiles` host
+ids in extra. Missing bundle part / invalid config JSON fails
+loudly before any byte goes out. Scene + vault toggle fails loudly
+(scene vaulting unbuilt everywhere). Tile shows the scene mark;
+detail shows the texture + honest "viewer not built yet" (gap #2).
+Remainder: in-app file picker for bundle assembly is gap #5 —
+share-path bundle works now.
+
+**Tests:** HostCapabilities +4 (audio/scene eligibility, bundle
+classification, shared audio extensions), GalleryRepository +3
+(audio/scene/link insert shapes), QueueModalGating +1
+(canSaveAsLink), GalleryFilter +1 (mis-kinded mp3 heal),
+LinkPreview +1 (favicon), SceneConfig +3 (flatten port). CI is the
+verifier; live proof is an mp3 share landing under the Audio chip
+with a playing detail, a shared link saved as a link item with
+preview, and a .spz (+texture/config) share uploading as a scene.

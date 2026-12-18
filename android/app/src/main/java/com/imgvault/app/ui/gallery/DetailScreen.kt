@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -1322,6 +1323,10 @@ private fun DetailMediaCard(
                 provider = hosts.video,
                 onDownload = onDownload,
             )
+            // 3D scene: the texture is the only picture a scene has;
+            // the splat viewer is parity gap #2, not built yet — say
+            // so instead of drawing a fake viewer button.
+            item.isScene -> ScenePane(item = item)
             else -> ZoomableImage(
                 item = item,
                 provider = hosts.image,
@@ -1359,6 +1364,51 @@ private fun DetailMediaCard(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * A 3D scene's media card: the stored texture as the picture (when
+ * the bundle had one) under a scene mark, and the honest line that
+ * the in-app splat viewer is not built yet (parity gap #2). The
+ * scene file / texture / config rows live in File & dates below.
+ */
+@Composable
+private fun ScenePane(item: MediaItem) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (item.textureUrl.isNotEmpty()) {
+            AsyncImage(
+                model = item.textureUrl,
+                contentDescription = "Scene texture",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            )
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                Icons.Filled.ViewInAr,
+                contentDescription = null,
+                tint = BrandColors.AccentSoft,
+                modifier = Modifier.size(44.dp),
+            )
+            Text(
+                "3D scene",
+                style = MaterialTheme.typography.titleMedium,
+                color = BrandColors.OnBackground,
+            )
+            Text(
+                "The in-app 3D viewer is not built yet — the scene file, " +
+                    "texture and config are listed below.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = BrandColors.Muted,
+            )
         }
     }
 }

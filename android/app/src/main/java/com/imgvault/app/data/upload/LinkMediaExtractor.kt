@@ -597,6 +597,49 @@ class LinkMediaExtractor(
     }
 
     /**
+     * Creation-time scrape for "Save as link" (parity #4): the page
+     * title + og preview for a NEW link row. Plain fetch first
+     * (seeded cookies, og chain); no image there → the labelled
+     * [rendered-page] second method, same as the tile heal. A page
+     * that yields nothing returns empty fields with the method
+     * named — the save still proceeds (extension parity: a failed
+     * preview scrape never blocks saving the link, the heal fixes
+     * it later), but the failure is logged, never silent.
+     */
+    suspend fun scrapeLinkSavePreview(pageUrl: String): LinkSavePreview {
+        val (cookies, _) = cookiesForUrl(pageUrl)
+        val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
+        val html = runCatching { fetchPageHtml(pageUrl, cookieHeader) }
+            .onFailure {
+                Log.w(tag, "link save: [plain-fetch] page fetch failed: ${it.message}")
+            }
+            .getOrNull()
+        var title = ""
+        var preview = ""
+        if (html != null) {
+            title = extractTitleFromHtml(html).orEmpty()
+            preview = extractImageUrlsFromHtml(html, pageUrl).firstOrNull().orEmpty()
+            if (preview.isNotEmpty()) {
+                Log.d(tag, "link save: [plain-fetch] preview found for ${hostOf(pageUrl)}")
+                return LinkSavePreview(title = title, previewImageUrl = preview, method = "plain-fetch")
+            }
+            Log.d(tag, "link save: [plain-fetch] no preview image — trying [rendered-page]")
+        }
+        return when (val rendered = scrapeRenderedPreview(pageUrl)) {
+            is RenderedPreviewOutcome.Found ->
+                LinkSavePreview(title = title, previewImageUrl = rendered.url, method = "rendered-page")
+            is RenderedPreviewOutcome.NoImage -> {
+                Log.w(tag, "link save: no preview image on the page, rendered either — saving without one")
+                LinkSavePreview(title = title, previewImageUrl = "", method = "none")
+            }
+            is RenderedPreviewOutcome.Failed -> {
+                Log.w(tag, "link save: [rendered-page] ${rendered.reason} — saving without a preview")
+                LinkSavePreview(title = title, previewImageUrl = "", method = "none")
+            }
+        }
+    }
+
+    /**
      * Scrape direct media URLs from the rendered page in an attached
      * invisible WebView. Same traps as TeraBoxSessionRefresher: the
      * WebView MUST be attached to the window (1x1 INVISIBLE on the
@@ -1429,4 +1472,16 @@ fun completeLinkExtraction(
     destination = defaultDestination,
     status = UploadStatus.QUEUED,
     mimeTypeSource = "File extension",
+)
+
+/**
+ * What the creation-time link scrape found (parity #4): the page
+ * title and og preview, and which method found the preview —
+ * "plain-fetch", "rendered-page", or "none" (saved without one,
+ * the tile heal retries). Empty title/preview are honest empties.
+ */
+data class LinkSavePreview(
+    val title: String,
+    val previewImageUrl: String,
+    val method: String,
 )

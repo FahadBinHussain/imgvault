@@ -59,8 +59,14 @@ class VaultUploadRunner(
         masterKey: SecretKey,
         onProgress: suspend (percent: Int) -> Unit,
     ) {
-        val isVideo = item.mimeType.startsWith("video/")
-        val kind = if (isVideo) "video" else "image"
+        val uploadKind = uploadKindOf(item.mimeType, item.fileName)
+        val isVideo = uploadKind == UploadKind.VIDEO
+        val isAudio = uploadKind == UploadKind.AUDIO
+        val kind = when (uploadKind) {
+            UploadKind.VIDEO -> "video"
+            UploadKind.AUDIO -> "audio"
+            else -> "image"
+        }
         val uploaded = encryptAndUploadBlob(
             file = file,
             tempName = "vault-upload-${item.id}",
@@ -70,7 +76,7 @@ class VaultUploadRunner(
         )
         val opaqueName = uploaded.opaqueFileName
         val copies = uploaded.copies
-        val probe = if (isVideo) probeVideoMetadata(file) else null
+        val probe = if (isVideo || isAudio) probeVideoMetadata(file) else null
         if (isVideo && probe == null) {
             Log.w(tag, "vault upload: video probe found no width/height/duration for ${file.name}")
         }
@@ -81,6 +87,7 @@ class VaultUploadRunner(
         val metadataJson = buildVaultMetadataJson(
             kind = kind,
             isVideo = isVideo,
+            isAudio = isAudio,
             fileName = item.fileName,
             fileType = item.mimeType,
             sourcePageUrl = metadata.sourcePageUrl,

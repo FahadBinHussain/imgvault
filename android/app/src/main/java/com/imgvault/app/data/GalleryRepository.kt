@@ -13,6 +13,7 @@ import com.imgvault.app.data.model.toMediaItem
 import com.imgvault.app.data.trash.HostDeleter
 import com.imgvault.app.data.trash.TrashLogic
 import com.imgvault.app.data.upload.SavedLinkRow
+import com.imgvault.app.data.upload.canonicalizeLinkUrl
 import com.imgvault.app.data.upload.isSavedLink
 import com.imgvault.app.data.vault.RestoredPlaintext
 import com.imgvault.app.data.vault.buildMoveInLinkUpdate
@@ -429,11 +430,35 @@ class GalleryRepository(
         creationDate: String? = null,
         /** where the creation date came from — "OS lastModified" (1.0.50) */
         creationDateSource: String = "",
+        /**
+         * The registry kind when it is not image/video (1.0.69):
+         * "audio" (a song — `isAudio` rides in extra_metadata, the
+         * extension's shape) or "scene" (a 3D bundle). Blank derives
+         * image/video from [isVideo], as before.
+         */
+        kind: String = "",
+        /** scene bundle parts (1.0.69) — the extension's scene columns */
+        spzUrl: String = "",
+        spzFileSize: Long? = null,
+        textureUrl: String = "",
+        textureFileSize: Long? = null,
+        configJson: String? = null,
+        /** scene host file ids for extra_metadata.sceneFiles (delete/integrity) */
+        sceneHostKey: String = "",
+        sceneSpzFileId: String = "",
+        sceneSpzMessageId: Long = 0L,
+        sceneTextureFileId: String = "",
+        sceneTextureMessageId: Long = 0L,
     ): Unit = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
+        val isAudio = kind == "audio"
+        // songs ride the video hosts and keep the video link fields —
+        // only the kind flags differ (extension handleVideoUpload)
+        val ridesVideoHosts = isVideo || isAudio
         val extra = buildString {
             append("{")
             append("\"source\":\"android-share\"")
+            if (isAudio) append(",\"isAudio\":true")
             if (teraboxPath.isNotEmpty()) append(",\"teraboxPath\":\"${teraboxPath.replace("\"", "")}\"")
             if (teraboxFsId.isNotEmpty()) append(",\"teraboxFsId\":\"$teraboxFsId\"")
             if (teraboxDirectUrl.isNotEmpty()) append(",\"teraboxDirectUrl\":\"${teraboxDirectUrl.replace("\"", "")}\"")
@@ -451,7 +476,7 @@ class GalleryRepository(
             // page as the direct link (no public CDN url exists); the
             // player skips t.me post pages (MediaItem.displayVideo),
             // exactly like the extension's video link picker.
-            if (isVideo && telegramDirectUrl.isNotEmpty()) {
+            if (ridesVideoHosts && telegramDirectUrl.isNotEmpty()) {
                 if (telegramWatchUrl.isNotEmpty()) append(",\"telegramWatchUrl\":\"${telegramWatchUrl.replace("\"", "")}\"")
                 append(",\"telegramDirectUrl\":\"${telegramDirectUrl.replace("\"", "")}\"")
                 val hostJson = "{\"url\":\"${telegramWatchUrl.replace("\"", "")}\"," +
@@ -513,8 +538,32 @@ class GalleryRepository(
                 val hostJson = "{\"url\":\"${teraboxWatchUrl.replace("\"", "")}\"," +
                     "\"directUrl\":\"${teraboxDirectUrl.replace("\"", "")}\"," +
                     "\"thumbnailUrl\":\"${thumbUrl.replace("\"", "")}\"}"
-                if (isVideo) append(",\"videoHosts\":{\"terabox\":$hostJson}")
+                if (ridesVideoHosts) append(",\"videoHosts\":{\"terabox\":$hostJson}")
                 else append(",\"imageHosts\":{\"terabox\":$hostJson}")
+            }
+            // Scene (1.0.69): the columns carry spz/texture/config;
+            // extra_metadata.sceneFiles carries the host file ids the
+            // extension's integrity/delete paths read (telegram has
+            // no watch/direct columns, so its ids MUST live here).
+            if (kind == "scene" && sceneHostKey.isNotEmpty()) {
+                fun scenePart(fileId: String, messageId: Long, name: String): String =
+                    "{\"fileId\":\"$fileId\",\"filename\":\"${name.replace("\"", "")}\"" +
+                        if (messageId != 0L) ",\"messageId\":\"$messageId\"}" else "}"
+                val texturePart = if (textureUrl.isNotEmpty()) {
+                    ",\"texture\":${scenePart(sceneTextureFileId, sceneTextureMessageId, "texture.webp")}"
+                } else {
+                    ""
+                }
+                append(
+                    ",\"sceneFiles\":{\"host\":\"$sceneHostKey\",\"$sceneHostKey\":" +
+                        "{\"spz\":${scenePart(sceneSpzFileId, sceneSpzMessageId, fileName)}$texturePart}}",
+                )
+                if (sceneSpzFileId.isNotEmpty()) {
+                    append(",\"sceneSpzFileId\":\"$sceneSpzFileId\"")
+                }
+                if (sceneTextureFileId.isNotEmpty()) {
+                    append(",\"sceneTextureFileId\":\"$sceneTextureFileId\"")
+                }
             }
             append("}")
         }
@@ -549,6 +598,40 @@ class GalleryRepository(
             creationDate = creationDate,
             creationDateSource = creationDateSource,
             extra = extra,
+            now = now,
+            kind = kind,
+            spzUrl = spzUrl,
+            spzFileSize = spzFileSize,
+            textureUrl = textureUrl,
+            textureFileSize = textureFileSize,
+            configJson = configJson,
+        )
+        client().query(sql, params)
+    }
+
+    /**
+     * Save a link item (parity #4) — the extension's context-menu
+     * `saveLinkToImgVault` row: kind `link`, is_link true, the URL
+     * verbatim + its canonical form, the scraped og preview ('' when
+     * the page had none — the tile heal retries later), the origin
+     * favicon, everything else empty/null, extra_metadata `{}`.
+     * Same stable-id + ON CONFLICT DO NOTHING as the upload insert,
+     * so a double-tap or a crash-retry cannot double-save.
+     */
+    suspend fun insertLinkItem(
+        id: String,
+        linkUrl: String,
+        pageTitle: String,
+        previewImageUrl: String,
+        faviconUrl: String,
+    ): Unit = withContext(Dispatchers.IO) {
+        val now = java.time.Instant.now().toString()
+        val (sql, params) = buildInsertLinkItemQuery(
+            id = id,
+            linkUrl = linkUrl,
+            pageTitle = pageTitle,
+            previewImageUrl = previewImageUrl,
+            faviconUrl = faviconUrl,
             now = now,
         )
         client().query(sql, params)
@@ -590,7 +673,7 @@ class GalleryRepository(
             sql,
             listOf(
                 JsonPrimitive(id),
-                JsonPrimitive(kind),
+                JsonPrimitive(storedKind),
                 JsonPrimitive(isVideo),
                 JsonPrimitive(opaqueFileName),
                 JsonPrimitive(plainSizeBytes),
@@ -670,10 +753,25 @@ class GalleryRepository(
             creationDateSource: String = "",
             extra: String,
             now: String,
+            kind: String = "",
+            spzUrl: String = "",
+            spzFileSize: Long? = null,
+            textureUrl: String = "",
+            textureFileSize: Long? = null,
+            configJson: String? = null,
         ): Pair<String, List<JsonElement>> {
-            val kind = if (isVideo) "video" else "image"
-            val fileType = fileName.substringAfterLast('.', "").ifBlank {
-                mimeType.substringAfter('/', "").ifBlank { kind }
+            val storedKind = kind.ifBlank { if (isVideo) "video" else "image" }
+            val extension = fileName.substringAfterLast('.', "").lowercase()
+            // audio rows carry the mime (extension shape: fileType
+            // audio/mpeg — the Audio chip and isAudio read it);
+            // scene rows carry model/<ext> (the direct-3D shape).
+            val fileType = when (storedKind) {
+                "audio" -> mimeType.takeIf { it.startsWith("audio/") }
+                    ?: extension.ifBlank { "audio" }
+                "scene" -> "model/${extension.ifBlank { "spz" }}"
+                else -> extension.ifBlank {
+                    mimeType.substringAfter('/', "").ifBlank { storedKind }
+                }
             }
             val storedCreationDate = creationDate ?: now
             val storedCreationDateSource = creationDateSource.ifEmpty {
@@ -686,17 +784,19 @@ class GalleryRepository(
                    file_type, internal_added_timestamp, creation_date, extra_metadata,
                    sha256, p_hash, a_hash, d_hash, width, height,
                    source_image_url, source_page_url,
-                   duration, file_type_source, creation_date_source)
+                   duration, file_type_source, creation_date_source,
+                   spz_url, spz_file_size, texture_url, texture_file_size, config_json)
                 values (${'$'}1, ${'$'}2, ${'$'}3, false, ${'$'}4, ${'$'}5, ${'$'}6,
                         ${'$'}7, ${'$'}8, ${'$'}20, ${'$'}9::jsonb,
                         ${'$'}10, ${'$'}11, ${'$'}12, ${'$'}13, ${'$'}14, ${'$'}15,
                         ${'$'}16, ${'$'}17,
-                        ${'$'}18, ${'$'}19, ${'$'}21)
+                        ${'$'}18, ${'$'}19, ${'$'}21,
+                        ${'$'}22, ${'$'}23, ${'$'}24, ${'$'}25, ${'$'}26)
                 on conflict (id) do nothing
             """.trimIndent()
             val params = listOf(
                 JsonPrimitive(id),
-                JsonPrimitive(kind),
+                JsonPrimitive(storedKind),
                 JsonPrimitive(isVideo),
                 JsonPrimitive(title),
                 JsonPrimitive(fileName),
@@ -716,6 +816,56 @@ class GalleryRepository(
                 JsonPrimitive(fileTypeSource),
                 JsonPrimitive(storedCreationDate),
                 JsonPrimitive(storedCreationDateSource),
+                JsonPrimitive(spzUrl),
+                if (spzFileSize != null) JsonPrimitive(spzFileSize) else JsonNull,
+                JsonPrimitive(textureUrl),
+                if (textureFileSize != null) JsonPrimitive(textureFileSize) else JsonNull,
+                if (configJson.isNullOrBlank()) JsonNull else JsonPrimitive(configJson),
+            )
+            return sql to params
+        }
+
+        /**
+         * The link insert as pure SQL + params (parity #4) — the
+         * extension's `saveLinkToImgVault` row shape: kind `link`,
+         * is_link true, file_type '', host/hash columns empty,
+         * sizes/dimensions null, extra_metadata `{}` (the preview
+         * lives ONLY in link_preview_image_url). The canonical is
+         * Android's `canonicalizeLinkUrl` — the same form both
+         * platforms' dup checks compare against.
+         */
+        fun buildInsertLinkItemQuery(
+            id: String,
+            linkUrl: String,
+            pageTitle: String,
+            previewImageUrl: String,
+            faviconUrl: String,
+            now: String,
+        ): Pair<String, List<JsonElement>> {
+            val sql = """
+                insert into public.media_items
+                  (id, kind, is_video, is_link, page_title, description, tags,
+                   file_name, file_size, file_type, file_type_source,
+                   internal_added_timestamp, creation_date, extra_metadata,
+                   source_image_url, source_page_url,
+                   link_url, link_url_canonical, link_preview_image_url,
+                   favicon_url, last_visited_at)
+                values (${'$'}1, 'link', false, true, ${'$'}2, '', '[]'::jsonb,
+                        '', null, '', '',
+                        ${'$'}3, null, '{}'::jsonb,
+                        '', '',
+                        ${'$'}4, ${'$'}5, ${'$'}6,
+                        ${'$'}7, ${'$'}3)
+                on conflict (id) do nothing
+            """.trimIndent()
+            val params = listOf(
+                JsonPrimitive(id),
+                JsonPrimitive(pageTitle),
+                JsonPrimitive(now),
+                JsonPrimitive(linkUrl),
+                JsonPrimitive(canonicalizeLinkUrl(linkUrl)),
+                JsonPrimitive(previewImageUrl),
+                JsonPrimitive(faviconUrl),
             )
             return sql to params
         }

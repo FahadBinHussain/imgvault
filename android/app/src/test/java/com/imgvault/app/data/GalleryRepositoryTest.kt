@@ -96,4 +96,74 @@ class GalleryRepositoryTest {
         val (sql, _) = build()
         assertTrue(sql.contains("on conflict (id) do nothing"))
     }
+
+    @Test
+    fun `audio insert stores audio kind and mime file type`() {
+        val (sql, params) = GalleryRepository.buildInsertUploadedItemQuery(
+            id = "android-share-q2",
+            title = "song",
+            fileName = "song.mp3",
+            mimeType = "audio/mpeg",
+            sizeBytes = 4096L,
+            isVideo = false,
+            durationSec = 201.0,
+            extra = "{\"source\":\"android-share\",\"isAudio\":true}",
+            now = "2026-12-18T10:00:00Z",
+            kind = "audio",
+        )
+        assertEquals(JsonPrimitive("audio"), params[1])
+        assertEquals(JsonPrimitive(false), params[2])
+        assertEquals(JsonPrimitive("audio/mpeg"), params[6])
+        assertEquals(JsonPrimitive(201.0), params[17])
+        assertTrue(sql.contains("spz_url"))
+    }
+
+    @Test
+    fun `scene insert stores bundle columns`() {
+        val (sql, params) = GalleryRepository.buildInsertUploadedItemQuery(
+            id = "android-share-q3",
+            title = "room",
+            fileName = "room.spz",
+            mimeType = "model/spz",
+            sizeBytes = 8192L,
+            isVideo = false,
+            extra = "{}",
+            now = "2026-12-18T10:00:00Z",
+            kind = "scene",
+            spzUrl = "https://cdn.example.com/room.spz",
+            spzFileSize = 8192L,
+            textureUrl = "https://cdn.example.com/room.webp",
+            textureFileSize = 1024L,
+            configJson = "{\"position\":[0,0,0]}",
+        )
+        assertEquals(JsonPrimitive("scene"), params[1])
+        assertEquals(JsonPrimitive("model/spz"), params[6])
+        assertEquals(JsonPrimitive("https://cdn.example.com/room.spz"), params[21])
+        assertEquals(JsonPrimitive(8192L), params[22])
+        assertEquals(JsonPrimitive("https://cdn.example.com/room.webp"), params[23])
+        assertEquals(JsonPrimitive(1024L), params[24])
+        assertEquals(JsonPrimitive("{\"position\":[0,0,0]}"), params[25])
+        assertTrue(sql.contains("config_json"))
+    }
+
+    @Test
+    fun `link insert stores the extension link row shape`() {
+        val (sql, params) = GalleryRepository.buildInsertLinkItemQuery(
+            id = "android-share-q4",
+            linkUrl = "https://www.example.com/post/?utm_source=x",
+            pageTitle = "A post",
+            previewImageUrl = "https://example.com/og.jpg",
+            faviconUrl = "https://www.example.com/favicon.ico",
+            now = "2026-12-18T10:00:00Z",
+        )
+        assertTrue(sql.contains("'link', false, true"))
+        assertTrue(sql.contains("on conflict (id) do nothing"))
+        assertEquals(JsonPrimitive("android-share-q4"), params[0])
+        assertEquals(JsonPrimitive("A post"), params[1])
+        assertEquals(JsonPrimitive("https://www.example.com/post/?utm_source=x"), params[3])
+        // canonical: tracking params stripped by the dup-check form
+        assertEquals(JsonPrimitive("https://www.example.com/post"), params[4])
+        assertEquals(JsonPrimitive("https://example.com/og.jpg"), params[5])
+        assertEquals(JsonPrimitive("https://www.example.com/favicon.ico"), params[6])
+    }
 }
