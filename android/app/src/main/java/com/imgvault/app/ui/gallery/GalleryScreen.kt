@@ -388,9 +388,10 @@ fun GalleryScreen(
                                 shareBusy = true
                                 scope.launch {
                                     try {
-                                        createdShareLink = if (activeCollectionId != null) {
+                                        val collectionIdForShare = activeCollectionId
+                                        createdShareLink = if (collectionIdForShare != null) {
                                             ServiceLocator.shareLinksRepository.createCollectionLink(
-                                                activeCollectionId,
+                                                collectionIdForShare,
                                                 activeCollectionName,
                                                 mediaFilter,
                                             )

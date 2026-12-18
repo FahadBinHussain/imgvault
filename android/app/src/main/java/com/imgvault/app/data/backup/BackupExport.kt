@@ -241,7 +241,7 @@ class BackupExportRepository(
 
     private suspend fun queryTable(name: String, sql: String): List<JsonObject> =
         try {
-            client().query(sql)
+            client().query(sql).map { JsonObject(it) }
         } catch (error: Exception) {
             throw ImgVaultException(
                 "Backup export failed reading $name: ${error.message ?: error::class.java.simpleName}. " +
