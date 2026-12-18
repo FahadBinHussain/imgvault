@@ -72,6 +72,76 @@ class VaultDetailViewModel : ViewModel() {
     private val _restoreError = MutableStateFlow<String?>(null)
     val restoreError: StateFlow<String?> = _restoreError.asStateFlow()
 
+    /** decrypted full image (parity #27); null = preview still showing */
+    private val _fullImage = MutableStateFlow<ByteArray?>(null)
+    val fullImage: StateFlow<ByteArray?> = _fullImage.asStateFlow()
+
+    private val _fullImageError = MutableStateFlow<String?>(null)
+    val fullImageError: StateFlow<String?> = _fullImageError.asStateFlow()
+
+    /** download-to-device state (parity #28) */
+    sealed interface DownloadState {
+        data object Idle : DownloadState
+        data class Downloading(val done: Long, val total: Long) : DownloadState
+        data class Done(val fileName: String) : DownloadState
+        data class Failed(val message: String) : DownloadState
+    }
+
+    private val _download = MutableStateFlow<DownloadState>(DownloadState.Idle)
+    val download: StateFlow<DownloadState> = _download.asStateFlow()
+
+    /**
+     * Download the decrypted original to Downloads/ImgVault
+     * (parity #28). Link items save a .url file; media streams
+     * decrypted straight into the MediaStore row.
+     */
+    fun downloadToDevice() {
+        val item = (_state.value as? VaultDetailState.Ready)?.item ?: return
+        if (_download.value is DownloadState.Downloading) return
+        viewModelScope.launch {
+            _download.value = DownloadState.Downloading(0, item.sizeBytes)
+            try {
+                val name = withContext(Dispatchers.IO) {
+                    if (item.isLink) {
+                        val url = item.linkUrl.ifBlank {
+                            throw Exception("This link item has no URL stored.")
+                        }
+                        val fileName = item.pageTitle.ifBlank { item.title }
+                            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                            .trim().ifBlank { "link" } + ".url"
+                        ServiceLocator.itemDownloader.saveStream(
+                            fileName, "text/plain", url.length.toLong(),
+                        ) { out ->
+                            val bytes = "[InternetShortcut]\r\nURL=$url\r\n"
+                                .toByteArray(Charsets.UTF_8)
+                            out.write(bytes)
+                            bytes.size.toLong()
+                        }
+                    } else {
+                        val fileName = item.fileName.ifBlank { "vault-item" }
+                        ServiceLocator.itemDownloader.saveStream(
+                            fileName,
+                            item.mimeType.ifBlank { "application/octet-stream" },
+                            item.sizeBytes,
+                            onProgress = { done, total ->
+                                _download.value = DownloadState.Downloading(done, total)
+                            },
+                        ) { out ->
+                            repository.downloadVaultPlaintext(item.raw) { out }
+                        }
+                    }
+                }
+                _download.value = DownloadState.Done(name)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _download.value = DownloadState.Failed(
+                    error.message ?: "Download failed.",
+                )
+            }
+        }
+    }
+
     /**
      * Move the loaded vault item back to the gallery (decrypt + restore
      * plaintext columns + re-upload the plaintext). The vault must be
@@ -119,6 +189,9 @@ class VaultDetailViewModel : ViewModel() {
         viewModelScope.launch {
             _state.value = VaultDetailState.Loading
             _video.value = null
+            _fullImage.value = null
+            _fullImageError.value = null
+            _download.value = DownloadState.Idle
             try {
                 val result = withContext(Dispatchers.IO) { repository.loadVaultItems() }
                 val item = result.items.firstOrNull { it.id == itemId }
@@ -142,13 +215,39 @@ class VaultDetailViewModel : ViewModel() {
                     preview
                 }
                 _state.value = VaultDetailState.Ready(item, shownPreview)
-                if (item.isVideo) loadVideo(item)
+                if (item.isVideo || item.isAudio) loadVideo(item)
+                if (item.kind == "image") loadFullImage(item)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 _state.value = VaultDetailState.Failed(
                     error.message ?: "The vault item could not be read: ${error::class.java.simpleName}",
                 )
+            }
+        }
+    }
+
+    /**
+     * Decrypt-on-open full image (parity #27): preview shows
+     * instantly, full bytes swap in; failure keeps the preview
+     * and names why. Bytes live in memory only.
+     */
+    private fun loadFullImage(item: VaultItem) {
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    repository.loadVaultBytes(item.raw)
+                }
+                if (loadedItemId == item.id) _fullImage.value = bytes
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (loadedItemId == item.id) {
+                    _fullImageError.value =
+                        "Full image could not be decrypted: " +
+                            (error.message ?: error::class.java.simpleName) +
+                            " — showing the preview."
+                }
             }
         }
     }

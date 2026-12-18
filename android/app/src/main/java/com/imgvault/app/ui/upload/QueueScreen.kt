@@ -137,9 +137,13 @@ class QueueViewModel : ViewModel() {
         collectionId: String? = null,
         collectionName: String? = null,
         tags: List<String>? = null,
+        vaultHostKeys: List<String>? = null,
     ) {
         viewModelScope.launch {
-            queue.startUpload(item, destination, title, uploadToVault, collectionId, collectionName, tags)
+            queue.startUpload(
+                item, destination, title, uploadToVault,
+                collectionId, collectionName, tags, vaultHostKeys,
+            )
         }
     }
 
@@ -362,9 +366,11 @@ fun QueueScreen(
         // writes to TeraBox (or the vault), then enqueue the worker and
         // close the sheet.
         val beginUpload: (
-            QueuedUpload, UploadDestination, String, Boolean, String, String, List<String>,
+            QueuedUpload, UploadDestination, String, Boolean, String, String,
+            List<String>, List<String>,
         ) -> Unit =
-            { ready, destination, title, uploadToVault, collectionId, collectionName, tags ->
+            { ready, destination, title, uploadToVault, collectionId, collectionName, tags,
+              vaultHostKeys ->
                 if (destination == UploadDestination.TERABOX || uploadToVault) {
                     // TeraBox writes need a fresh page context (jsToken +
                     // bdstoken) — the vault save writes to TeraBox too, so
@@ -380,15 +386,15 @@ fun QueueScreen(
                         scope.launch {
                             runCatching { refresher.refresh(context) }
                             refreshingSession = false
-                            viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags)
+                            viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys)
                             selected = null
                         }
                     } else {
-                        viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags)
+                        viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys)
                         selected = null
                     }
                 } else {
-                    viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags)
+                    viewModel.startUpload(ready, destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys)
                     selected = null
                 }
             }
@@ -403,7 +409,7 @@ fun QueueScreen(
             existingTags = existingTags,
             onDismiss = { selected = null },
             refreshingSession = refreshingSession,
-            onUpload = { destination, title, uploadToVault, collectionId, collectionName, tags ->
+            onUpload = { destination, title, uploadToVault, collectionId, collectionName, tags, vaultHostKeys ->
                 if (item.needsExtractionBeforeUpload()) {
                     // Pre-download pick (1.0.59): the destination is
                     // already picked — extract NOW, then upload to it.
@@ -428,6 +434,7 @@ fun QueueScreen(
                                 collectionId = collectionId,
                                 collectionName = collectionName,
                                 tags = tags,
+                                vaultHostKeys = vaultHostKeys,
                             ),
                         )
                         try {
@@ -437,6 +444,7 @@ fun QueueScreen(
                                     collectionId = collectionId,
                                     collectionName = collectionName,
                                     tags = tags,
+                                    vaultHostKeys = vaultHostKeys,
                                 ),
                             )
                         } finally {
@@ -450,14 +458,14 @@ fun QueueScreen(
                         } else {
                             beginUpload(
                                 ready, destination, title, uploadToVault,
-                                collectionId, collectionName, tags,
+                                collectionId, collectionName, tags, vaultHostKeys,
                             )
                         }
                     }
                 } else {
                     beginUpload(
                         item, destination, title, uploadToVault,
-                        collectionId, collectionName, tags,
+                        collectionId, collectionName, tags, vaultHostKeys,
                     )
                 }
             },
@@ -675,7 +683,9 @@ private fun UploadSheet(
     vaultUnlocked: Boolean,
     onDismiss: () -> Unit,
     /** destination, title, vault, collection id, collection name, tags (parity #8) */
-    onUpload: (UploadDestination, String, Boolean, String, String, List<String>) -> Unit,
+    onUpload: (
+        UploadDestination, String, Boolean, String, String, List<String>, List<String>,
+    ) -> Unit,
     onDelete: () -> Unit,
     refreshingSession: Boolean = false,
     /** title, collection id, tags (parity #8) */
@@ -687,6 +697,14 @@ private fun UploadSheet(
     var title by remember(item.id) { mutableStateOf(item.title) }
     var destination by remember(item.id) { mutableStateOf(item.destination) }
     var uploadToVault by remember(item.id) { mutableStateOf(item.uploadToVault) }
+    // vault blob host pick (parity #25) — stored pick or the default legs
+    var vaultHostKeys by remember(item.id) {
+        mutableStateOf(
+            item.vaultHostKeys.ifEmpty {
+                com.imgvault.app.ui.vault.defaultVaultHosts(item.sizeBytes)
+            },
+        )
+    }
     // collection + tag pick (parity #8) — starts from the row's
     // stored pick, so a retry sheet shows what was chosen before
     var collectionId by remember(item.id) { mutableStateOf(item.collectionId) }
@@ -877,8 +895,8 @@ private fun UploadSheet(
                             when {
                                 !vaultUnlocked -> "Unlock the vault in the Vault tab first."
                                 uploadToVault ->
-                                    "Encrypt after upload — stored as an opaque file on TeraBox" +
-                                        if (telegramAvailable) " and Telegram." else "."
+                                    "Encrypt after upload — stored as an opaque " +
+                                        "file on the picked vault hosts below."
                                 else -> "Encrypt after upload"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -889,6 +907,14 @@ private fun UploadSheet(
                         checked = uploadToVault,
                         onCheckedChange = { if (vaultUnlocked) uploadToVault = it },
                         enabled = vaultUnlocked,
+                    )
+                }
+                if (uploadToVault) {
+                    Spacer(Modifier.height(10.dp))
+                    com.imgvault.app.ui.vault.VaultHostPicker(
+                        selected = vaultHostKeys,
+                        plainBytes = if (item.isLinkOnly) 0L else item.sizeBytes,
+                        onSelectedChange = { vaultHostKeys = it },
                     )
                 }
                 }
@@ -902,13 +928,24 @@ private fun UploadSheet(
                                 onUpload(
                                     destination, title, uploadToVault,
                                     collectionId, collectionName, effectiveTags,
+                                    vaultHostKeys,
                                 )
                             }
                         },
                         enabled = if (saveAsLink) {
                             !savingLink
                         } else {
-                            !refreshingSession && (uploadToVault || pickedEnabled)
+                            !refreshingSession && if (uploadToVault) {
+                                com.imgvault.app.data.vault.vaultLegSelectionError(
+                                    com.imgvault.app.data.vault.vaultLegPlans(
+                                        vaultHostKeys,
+                                        if (item.isLinkOnly) 0L else item.sizeBytes,
+                                        com.imgvault.app.ui.vault.configuredVaultHosts(),
+                                    ),
+                                ) == null
+                            } else {
+                                pickedEnabled
+                            }
                         },
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(

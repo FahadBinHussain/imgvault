@@ -48,6 +48,7 @@ class VaultUploadRunner(
     private val teraBoxUploader: TeraBoxUploader,
     private val telegramUploader: TelegramUploader,
     private val settings: SettingsRepository,
+    private val udropUploader: UDropUploader? = null,
 ) {
     private val tag = "ImgVault"
 
@@ -72,8 +73,12 @@ class VaultUploadRunner(
             tempName = "vault-upload-${item.id}",
             masterKey = masterKey,
             caption = title,
+            selectedHosts = item.vaultHostKeys.ifEmpty { null },
             onProgress = onProgress,
         )
+        if (uploaded.legFailures.isNotEmpty()) {
+            Log.w(tag, "vault upload partial: " + uploaded.legFailures.joinToString("; "))
+        }
         val opaqueName = uploaded.opaqueFileName
         val copies = uploaded.copies
         val probe = if (isVideo || isAudio) probeVideoMetadata(file) else null
@@ -148,6 +153,8 @@ class VaultUploadRunner(
         tempName: String,
         masterKey: SecretKey,
         caption: String = "",
+        /** picked vault hosts (parity #25); null = the old fixed legs */
+        selectedHosts: List<String>? = null,
         onProgress: suspend (percent: Int) -> Unit,
     ): EncryptedBlobUpload {
         val token = settings.telegramBotToken?.trim().orEmpty()
@@ -161,56 +168,122 @@ class VaultUploadRunner(
                 onProgress(2 + pct)
             }
             val encryptedSize = tempFile.length()
-            val legs = vaultUploadLegs(token.isNotEmpty() && channel.isNotEmpty(), encryptedSize)
+            val legs = if (selectedHosts == null) {
+                vaultUploadLegs(token.isNotEmpty() && channel.isNotEmpty(), encryptedSize)
+            } else {
+                ProviderCatalog.normalizeVaultBlobHostKeys(selectedHosts)
+            }
+            // pre-flight (parity #25): a picked Telegram leg over
+            // the Bot API read-back cap refuses BEFORE any byte
+            // goes out, naming the cap — never a copy that can
+            // upload but never read back.
+            if ("telegram" in legs && encryptedSize > TELEGRAM_VAULT_MAX_BYTES) {
+                throw ImgVaultException(
+                    "Telegram cannot take this vault blob: encrypted size " +
+                        "${com.imgvault.app.data.vault.formatVaultBytes(encryptedSize)} is over " +
+                        "the ${com.imgvault.app.data.vault.formatVaultBytes(TELEGRAM_VAULT_MAX_BYTES)} " +
+                        "Bot API read-back cap. Pick TeraBox or uDrop for this item.",
+                )
+            }
             Log.d(tag, "vault upload: ${file.name} -> $opaqueName (${encryptedSize}B) legs=$legs")
             val copies = mutableListOf<VaultBlobCopy>()
-            if ("terabox" in legs) {
-                val result = teraBoxUploader.uploadFile(tempFile, opaqueName) { uploaded, total ->
-                    val pct = if (total > 0) ((uploaded * 55) / total).toInt() else 0
-                    onProgress(15 + pct)
+            val legFailures = mutableListOf<String>()
+            for (leg in legs) {
+                try {
+                    copies += uploadLeg(leg, tempFile, opaqueName, caption, file, token, channel, onProgress)
+                } catch (error: Exception) {
+                    // partial success is first-class (parity #25):
+                    // a failed leg is named, the copies that landed
+                    // still save; only zero copies fails the move.
+                    legFailures += "$leg: ${error.message ?: error::class.java.simpleName}"
+                    Log.w(tag, "vault leg $leg failed: ${error.message}")
                 }
-                copies += buildVaultBlobCopy(
-                    host = "terabox",
-                    watchUrl = "https://www.terabox.com/main?category=all&path=${result.path}",
-                    directUrl = result.dlink,
-                    fileId = result.fsId,
-                )
-                Log.d(tag, "vault upload: terabox copy at ${result.path} (fs_id ${result.fsId})")
-            }
-            if ("telegram" in legs) {
-                val result = telegramUploader.uploadDocument(
-                    token = token,
-                    channelId = channel,
-                    file = tempFile,
-                    fileName = opaqueName,
-                    caption = caption.ifBlank { file.name },
-                ) { uploaded, total ->
-                    val pct = if (total > 0) ((uploaded * 20) / total).toInt() else 0
-                    onProgress(70 + pct)
-                }
-                copies += buildVaultBlobCopy(
-                    host = "telegram",
-                    watchUrl = "",
-                    directUrl = "",
-                    fileId = result.fileId,
-                    messageId = result.messageId.toString(),
-                )
-                Log.d(tag, "vault upload: telegram copy message ${result.messageId}")
             }
             if (copies.isEmpty()) {
-                // unreachable — terabox is always a leg — but a vault row
-                // with no host copy would be an undecryptable dead row, so
-                // fail loudly instead of saving it.
-                throw ImgVaultException("Vault upload finished with no host copy — nothing was saved.")
+                throw ImgVaultException(
+                    "Vault upload failed on every picked host — " +
+                        legFailures.joinToString("; ") + ". Nothing was saved.",
+                )
             }
             return EncryptedBlobUpload(
                 copies = copies,
                 opaqueFileName = opaqueName,
                 encryptedSize = encryptedSize,
+                legFailures = legFailures,
             )
         } finally {
             tempFile.delete()
         }
+    }
+
+    /** one vault-blob host leg (parity #25) */
+    private suspend fun uploadLeg(
+        leg: String,
+        tempFile: File,
+        opaqueName: String,
+        caption: String,
+        plainFile: File,
+        token: String,
+        channel: String,
+        onProgress: suspend (percent: Int) -> Unit,
+    ): VaultBlobCopy = when (leg) {
+        "terabox" -> {
+            val result = teraBoxUploader.uploadFile(tempFile, opaqueName) { uploaded, total ->
+                val pct = if (total > 0) ((uploaded * 55) / total).toInt() else 0
+                onProgress(15 + pct)
+            }
+            Log.d(tag, "vault upload: terabox copy at ${result.path} (fs_id ${result.fsId})")
+            buildVaultBlobCopy(
+                host = "terabox",
+                watchUrl = "https://www.terabox.com/main?category=all&path=${result.path}",
+                directUrl = result.dlink,
+                fileId = result.fsId,
+            )
+        }
+        "telegram" -> {
+            if (token.isEmpty() || channel.isEmpty()) {
+                throw ImgVaultException(
+                    "no Telegram bot token + channel configured (add them in Settings)",
+                )
+            }
+            val result = telegramUploader.uploadDocument(
+                token = token,
+                channelId = channel,
+                file = tempFile,
+                fileName = opaqueName,
+                caption = caption.ifBlank { plainFile.name },
+            ) { uploaded, total ->
+                val pct = if (total > 0) ((uploaded * 20) / total).toInt() else 0
+                onProgress(70 + pct)
+            }
+            Log.d(tag, "vault upload: telegram copy message ${result.messageId}")
+            buildVaultBlobCopy(
+                host = "telegram",
+                watchUrl = "",
+                directUrl = "",
+                fileId = result.fileId,
+                messageId = result.messageId.toString(),
+            )
+        }
+        "udrop" -> {
+            val uploader = udropUploader ?: UDropUploader(
+                okhttp3.OkHttpClient(),
+                settings.udropKey1.orEmpty(),
+                settings.udropKey2.orEmpty(),
+            )
+            val result = uploader.uploadVideo(tempFile, opaqueName) { uploaded, total ->
+                val pct = if (total > 0) ((uploaded * 55) / total).toInt() else 0
+                onProgress(15 + pct)
+            }
+            Log.d(tag, "vault upload: udrop copy file ${result.fileId}")
+            buildVaultBlobCopy(
+                host = "udrop",
+                watchUrl = result.watchUrl.ifEmpty { result.shortUrl },
+                directUrl = result.directUrl,
+                fileId = result.fileId,
+            )
+        }
+        else -> throw ImgVaultException("Unknown vault host: $leg")
     }
 
     /**
@@ -338,4 +411,6 @@ data class EncryptedBlobUpload(
     val copies: List<VaultBlobCopy>,
     val opaqueFileName: String,
     val encryptedSize: Long,
+    /** picked legs that failed while others landed — named, never silent */
+    val legFailures: List<String> = emptyList(),
 )

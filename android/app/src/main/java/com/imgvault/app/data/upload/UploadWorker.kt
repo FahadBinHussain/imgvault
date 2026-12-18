@@ -751,6 +751,11 @@ class UploadWorker(
             ),
             telegramUploader = TelegramUploader(ServiceLocator.http),
             settings = ServiceLocator.settings,
+            udropUploader = UDropUploader(
+                ServiceLocator.http,
+                ServiceLocator.settings.udropKey1.orEmpty(),
+                ServiceLocator.settings.udropKey2.orEmpty(),
+            ),
         )
         runner.run(item, file, title, metadata, key) { pct ->
             runCatching { queue.update(item.copy(progress = pct)) }

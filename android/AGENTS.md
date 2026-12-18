@@ -2237,3 +2237,72 @@ title only, no param smuggling, percent-encoding). Suite 662 @Test.
 CI is the verifier; live proof is opening a scene on the phone —
 orbit/pinch/pan, a second open loading from cache, and a TeraBox
 scene opening after its stored dlink has expired.
+
+## 1.0.74 — parity batch 6: vault management (2026-12-18)
+
+**What:** gaps #24–#28 from `~/workspace/imgvault-parity-gaps.md`.
+
+**#24 Create / change passcode.** Locked pane checks the config row:
+none = create form (full password + confirm, ≥4 extension rule,
+loud no-recovery warning); exists = unlock. Create mints via the
+pinned `VaultCrypto.createVaultConfig`, writes the sentinel row
+(web shape: mode/createdAt/updatedAt), reads back and unwraps
+before calling it created; refuses over an existing config
+(overwrite orphans every blob). Change (unlocked overflow) mirrors
+the extension: verify current by passHash, RE-WRAP the same master
+key (`rewrapMasterKey`) — items/blobs never re-encrypted — preserve
+unknown config fields, read back + verify same master key, roll
+the old config back on failed verify. Unlock now always reads the
+DB config (stale local `vaultConfigJson` preference dropped) and a
+wrong password says so instead of raw AEAD.
+
+**#25 Vault blob host picker.** Catalog vault hosts (uDrop /
+TeraBox / Telegram) multi-select in the queue sheet (vault toggle
+on) and the detail move-to-vault dialog; pick stored on the queue
+row (`vaultHostKeys`) before download. Pre-flight
+(`data/vault/VaultManagement.kt`): unconfigured hosts grey naming
+Settings, Telegram greys over the 20 MB Bot API read-back cap on
+the ENCRYPTED size (IVG1 overhead counted), last selected cannot
+be deselected, picked-but-ineligible refuses before upload.
+Runner legs are per-host with partial success first-class: ≥1 copy
+saves, failed legs named (move dialog warning / queue log), zero
+copies fails naming all. uDrop leg is real now
+(`UDropUploader.uploadVideo` + `downloadUrlFor` read-back).
+
+**Read-side copy resolution (the #27 blocker, fixed):**
+`VaultRepository.resolveVaultBlobUrls` resolves PER COPY from
+`encryptedBlobHosts` — TeraBox fileId is an fs_id → fresh dlink
+minted (watch page never GETted as bytes), Telegram fileId →
+getFile, uDrop fileId → signed URL. Legacy rows fall back to
+top-level fields + stored vaultHost. `loadVaultBytes`, video
+stream and download all ride it.
+
+**#26 Vault search/sort/filter/select.** `ui/vault/VaultFilter.kt`:
+search title/file/pageTitle/description/link/tags, kind chips +
+Audio/3D, exact-tag scope (kept), gallery's 7 persisted sort
+orders + menu, kind counts over the searched set. Select mode
+(long-press or overflow): bulk Move out / Trash, every item tried,
+failures counted + first reason named.
+
+**#27 Full view.** Image detail decrypts the full blob on open
+(`loadVaultBytes`, memory only), preview instant, pinch zoom +
+double-tap + scale badge (gallery gesture core), failure keeps
+preview + names reason. Audio streams decrypted like video. Link
+items show decrypted title/URL + Open link. Scene items say
+download/move-out for the viewer (scene vaulting still unbuilt
+everywhere).
+
+**#28 Download-to-device.** Detail download button: media
+stream-decrypts straight into the MediaStore pending row
+(`ItemDownloader.saveStream` + `downloadVaultPlaintext`), progress
++ saved name / loud failure, pending row deleted on failure —
+decrypted bytes never sit in shared storage. Link items save a
+`.url` file.
+
+**Tests:** `VaultManagementTest` (9: passcode rules, wrong-current,
+encrypted-size math, Telegram cap grey, unconfigured grey,
+last-host rule, vault filter/sort/select). Suite 671 @Test.
+CI is the verifier; live proof is creating/changing on a test
+account, a uDrop-leg vault move reading back, bulk move-out, a
+full-image zoom, and a decrypted download landing in
+Downloads/ImgVault.

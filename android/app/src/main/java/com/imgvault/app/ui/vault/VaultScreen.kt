@@ -5,6 +5,7 @@ package com.imgvault.app.ui.vault
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,13 +25,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -99,6 +107,9 @@ fun VaultScreen(
     val unlocking by viewModel.unlocking.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val configExists by viewModel.configExists.collectAsStateWithLifecycle()
+    val working by viewModel.working.collectAsStateWithLifecycle()
+    val notice by viewModel.notice.collectAsStateWithLifecycle()
     // the one persisted pinch density, shared with the gallery (#21)
     val appSettings by com.imgvault.app.core.ServiceLocator.settings.settings
         .collectAsStateWithLifecycle(
@@ -116,7 +127,13 @@ fun VaultScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-            if (locked) {
+            if (locked && configExists == false) {
+                CreateVaultPane(
+                    working = working,
+                    error = error,
+                    onCreate = viewModel::createVault,
+                )
+            } else if (locked) {
                 LockedPane(
                     passcode = passcode,
                     onPasscodeChange = { passcode = it },
@@ -146,6 +163,11 @@ fun VaultScreen(
                         }
                     },
                     onLock = viewModel::lock,
+                    working = working,
+                    notice = notice,
+                    onClearNotice = viewModel::clearNotice,
+                    onChangePasscode = viewModel::changePasscode,
+                    onBulkAction = viewModel::bulkAction,
                     onRequestPreview = viewModel::requestPreview,
                     onOpenItem = onOpenItem,
                     modifier = Modifier.fillMaxSize(),
@@ -300,20 +322,6 @@ private fun LockedPane(
     }
 }
 
-private enum class VaultKindFilter(val label: String) {
-    ALL("All"),
-    VIDEOS("Videos"),
-    IMAGES("Images"),
-    LINKS("Links"),
-}
-
-private fun VaultItem.matchesKind(filter: VaultKindFilter): Boolean = when (filter) {
-    VaultKindFilter.ALL -> true
-    VaultKindFilter.VIDEOS -> isVideo
-    VaultKindFilter.IMAGES -> !isVideo && raw.mediaKind == "image"
-    VaultKindFilter.LINKS -> raw.mediaKind == "link"
-}
-
 @Composable
 private fun UnlockedPane(
     items: List<VaultItem>,
@@ -324,6 +332,11 @@ private fun UnlockedPane(
     density: Float,
     onDensityChange: (Float) -> Unit,
     onLock: () -> Unit,
+    working: Boolean = false,
+    notice: String? = null,
+    onClearNotice: () -> Unit = {},
+    onChangePasscode: (String, String, String) -> Unit = { _, _, _ -> },
+    onBulkAction: (Set<String>, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
     onRequestPreview: (String) -> Unit,
     onOpenItem: (VaultItem) -> Unit,
     modifier: Modifier = Modifier,
@@ -335,14 +348,26 @@ private fun UnlockedPane(
     var tagFilter by remember { mutableStateOf<String?>(null) }
     val tagCounts = com.imgvault.app.ui.gallery.GalleryFilter
         .tagCountsOf(items.map { it.tags })
-    val visible = items.filter { item ->
-        item.matchesKind(filter) &&
-            (tagFilter == null ||
-                item.tags.any { it.trim().equals(tagFilter, ignoreCase = true) }) &&
-            (query.isBlank() ||
-                item.title.contains(query.trim(), ignoreCase = true) ||
-                item.tags.any { it.contains(query.trim(), ignoreCase = true) })
+    // sort (parity #26): the gallery's persisted order, same menu
+    val appSettings by com.imgvault.app.core.ServiceLocator.settings.settings
+        .collectAsStateWithLifecycle(
+            initialValue = com.imgvault.app.core.settings.AppSettings(),
+        )
+    var sortOrder by remember { mutableStateOf(appSettings.sortOrder) }
+    LaunchedEffect(appSettings.sortOrder) { sortOrder = appSettings.sortOrder }
+    val sortScope = androidx.compose.runtime.rememberCoroutineScope()
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var showChangePasscode by remember { mutableStateOf(false) }
+    // select mode (parity #26): long-press or Select, bulk move-out/trash
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBulkTrash by remember { mutableStateOf(false) }
+    fun exitSelection() {
+        selectionMode = false
+        selectedIds = emptySet()
     }
+    val visible = filterVaultItems(items, query, filter, tagFilter, sortOrder)
 
     Column(modifier = modifier) {
         TabPageHeader(
@@ -350,6 +375,32 @@ private fun UnlockedPane(
             subtitle = "${items.size} items · encrypted",
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
             actions = {
+                Box {
+                    CircleIconButton(
+                        icon = Icons.Filled.MoreVert,
+                        description = "Vault options",
+                        onClick = { overflowOpen = true },
+                    )
+                    DropdownMenu(
+                        expanded = overflowOpen,
+                        onDismissRequest = { overflowOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Change vault password") },
+                            onClick = {
+                                overflowOpen = false
+                                showChangePasscode = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (selectionMode) "Done selecting" else "Select items") },
+                            onClick = {
+                                overflowOpen = false
+                                if (selectionMode) exitSelection() else selectionMode = true
+                            },
+                        )
+                    }
+                }
                 CircleIconButton(
                     icon = Icons.Filled.Lock,
                     description = "Lock vault",
@@ -402,7 +453,7 @@ private fun UnlockedPane(
                 .padding(horizontal = 20.dp, vertical = 2.dp),
         ) {
             VaultKindFilter.entries.forEach { entry ->
-                val count = items.count { it.matchesKind(entry) }
+                val count = items.filter { it.matchesVaultQuery(query) }.count { it.matchesVaultKind(entry) }
                 VaultChip(
                     label = entry.label,
                     count = count,
@@ -462,6 +513,93 @@ private fun UnlockedPane(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
         }
+        notice?.let { message ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrandColors.AccentSoft,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClearNotice) {
+                    Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = BrandColors.Muted)
+                }
+            }
+        }
+        // sort row (parity #26) — gallery orders + labels
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 2.dp),
+        ) {
+            Box {
+                androidx.compose.material3.TextButton(onClick = { sortMenuOpen = true }) {
+                    Text(
+                        "Sort: " + com.imgvault.app.core.settings.AppSettings.sortLabel(sortOrder),
+                        color = BrandColors.AccentSoft,
+                    )
+                }
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    com.imgvault.app.core.settings.AppSettings.SORT_ORDERS.forEach { order ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(com.imgvault.app.core.settings.AppSettings.sortLabel(order))
+                            },
+                            onClick = {
+                                sortMenuOpen = false
+                                sortOrder = order
+                                sortScope.launch {
+                                    com.imgvault.app.core.ServiceLocator.settings
+                                        .setSortOrder(order)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (selectionMode) {
+                Text(
+                    "${selectedIds.size} selected",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BrandColors.OnBackground,
+                )
+            }
+        }
+        if (selectionMode) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            ) {
+                Button(
+                    onClick = {
+                        onBulkAction(selectedIds, true) { exitSelection() }
+                    },
+                    enabled = selectedIds.isNotEmpty() && !working,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (working) "Working…" else "Move out") }
+                Button(
+                    onClick = { confirmBulkTrash = true },
+                    enabled = selectedIds.isNotEmpty() && !working,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) { Text("Trash") }
+                androidx.compose.material3.TextButton(onClick = { exitSelection() }) {
+                    Text("Done")
+                }
+            }
+        }
         // pull-to-refresh (parity #20): re-reads the vault rows; a
         // failure lands in the error line above, items stay.
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(
@@ -501,17 +639,63 @@ private fun UnlockedPane(
                         widthDp = widthDp,
                         heightDp = heightDp,
                         onRequestPreview = onRequestPreview,
+                        selectionMode = selectionMode,
+                        selected = item.id in selectedIds,
+                        onLongPress = {
+                            selectionMode = true
+                            selectedIds = selectedIds + item.id
+                        },
                         // prev/next walks the visible (searched /
-                        // kind-filtered) vault list (parity #33)
+                        // kind-filtered / sorted) vault list (#33/#26)
                         onOpen = {
-                            com.imgvault.app.ui.gallery.DetailNavList
-                                .set(visible.map { it.id })
-                            onOpenItem(item)
+                            if (selectionMode) {
+                                selectedIds = toggleVaultSelection(selectedIds, item.id)
+                            } else {
+                                com.imgvault.app.ui.gallery.DetailNavList
+                                    .set(visible.map { it.id })
+                                onOpenItem(item)
+                            }
                         },
                     )
                 }
             }
         }
+    }
+
+    if (showChangePasscode) {
+        ChangePasscodeDialog(
+            working = working,
+            onDismiss = { showChangePasscode = false },
+            onConfirm = { current, new, confirm ->
+                showChangePasscode = false
+                onChangePasscode(current, new, confirm)
+            },
+        )
+    }
+    if (confirmBulkTrash) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkTrash = false },
+            title = { Text("Move ${selectedIds.size} items to trash?") },
+            text = {
+                Text(
+                    "They stay in Trash until deleted forever — restore " +
+                        "puts them back in the vault.",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        confirmBulkTrash = false
+                        onBulkAction(selectedIds, false) { exitSelection() }
+                    },
+                ) { Text("Move to trash") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { confirmBulkTrash = false },
+                ) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -553,6 +737,7 @@ private fun VaultChip(label: String, count: Int, selected: Boolean, onClick: () 
  * An item that cannot be read keeps its place and says so — the grid never
  * pretends a broken item is an empty one.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun VaultTile(
     item: VaultItem,
@@ -561,6 +746,9 @@ private fun VaultTile(
     heightDp: Float,
     onRequestPreview: (String) -> Unit,
     onOpen: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onLongPress: () -> Unit = {},
 ) {
     LaunchedEffect(item.id) { onRequestPreview(item.id) }
     Box(
@@ -569,7 +757,14 @@ private fun VaultTile(
             .height(heightDp.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable { onOpen() },
+            .then(
+                if (selected) {
+                    Modifier.border(3.dp, BrandColors.Accent, RoundedCornerShape(14.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .combinedClickable(onClick = { onOpen() }, onLongClick = { onLongPress() }),
     ) {
         when {
             item.decryptError != null -> VaultTileError(item.decryptError)
@@ -583,6 +778,17 @@ private fun VaultTile(
                 modifier = Modifier.fillMaxSize(),
                 loading = { TileFallback(item.title, isVideo = item.isVideo, loading = true) },
                 error = { VaultTileError("The preview could not be shown.") },
+            )
+        }
+        if (selectionMode) {
+            Icon(
+                if (selected) Icons.Filled.CheckCircle else Icons.Filled.Close,
+                contentDescription = if (selected) "Selected" else "Not selected",
+                tint = if (selected) BrandColors.Accent else Color.White.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp),
             )
         }
         if (item.isVideo) {
@@ -621,6 +827,197 @@ private fun VaultTileError(message: String) {
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+/** create-vault form (parity #24): no config row exists yet */
+@Composable
+private fun CreateVaultPane(
+    working: Boolean,
+    error: String?,
+    onCreate: (String, String) -> Unit,
+) {
+    var passcode by rememberSaveable { mutableStateOf("") }
+    var confirm by rememberSaveable { mutableStateOf("") }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(72.dp))
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = BrandColors.DeepPurple.copy(alpha = 0.55f),
+            modifier = Modifier
+                .size(96.dp)
+                .border(1.dp, BrandColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(28.dp)),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = Color(0xFFE9DEFC),
+                    modifier = Modifier.size(40.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        Text(
+            text = "Create Secret Vault",
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold,
+            color = BrandColors.OnBackground,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "No vault exists on this account yet. Pick a full " +
+                "password — letters, symbols, everything. It unlocks " +
+                "the vault here, in the extension and on the web.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = BrandColors.Muted,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "If you lose this password, the vault cannot be " +
+                "recovered. There is no reset.",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        VaultPasswordField(
+            label = "NEW VAULT PASSWORD",
+            value = passcode,
+            onValueChange = { passcode = it },
+        )
+        Spacer(Modifier.height(14.dp))
+        VaultPasswordField(
+            label = "CONFIRM PASSWORD",
+            value = confirm,
+            onValueChange = { confirm = it },
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = { onCreate(passcode, confirm) },
+            enabled = !working && passcode.isNotEmpty() && confirm.isNotEmpty(),
+            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF7C3AED),
+                contentColor = Color.White,
+                disabledContainerColor = Color(0xFF7C3AED).copy(alpha = 0.4f),
+                disabledContentColor = Color.White.copy(alpha = 0.6f),
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+        ) {
+            Text(
+                if (working) "Creating…" else "Create vault",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        error?.let { message ->
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** change-passcode dialog (parity #24) */
+@Composable
+private fun ChangePasscodeDialog(
+    working: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String) -> Unit,
+) {
+    var current by remember { mutableStateOf("") }
+    var newPasscode by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change vault password") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "This updates the shared vault password — the " +
+                        "extension and web vault will ask for the new " +
+                        "one. Items stay encrypted as they are.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                VaultPasswordField("CURRENT PASSWORD", current, { current = it })
+                VaultPasswordField("NEW PASSWORD", newPasscode, { newPasscode = it })
+                VaultPasswordField("CONFIRM NEW PASSWORD", confirm, { confirm = it })
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                enabled = !working && current.isNotEmpty() &&
+                    newPasscode.isNotEmpty() && confirm.isNotEmpty(),
+                onClick = { onConfirm(current, newPasscode, confirm) },
+            ) { Text("Change password") }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun VaultPasswordField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+) {
+    var show by rememberSaveable(label) { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.1.sp,
+            color = BrandColors.AccentSoft,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+        )
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            placeholder = { Text("Vault password", color = BrandColors.Faint) },
+            visualTransformation = if (show) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton(onClick = { show = !show }) {
+                    Icon(
+                        if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (show) "Hide password" else "Show password",
+                        tint = BrandColors.Muted,
+                    )
+                }
+            },
+            shape = RoundedCornerShape(18.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = BrandColors.Accent,
+                unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                focusedContainerColor = Color.White.copy(alpha = 0.05f),
+                unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                focusedTextColor = BrandColors.OnBackground,
+                unfocusedTextColor = BrandColors.OnBackground,
+                cursorColor = BrandColors.AccentSoft,
+            ),
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

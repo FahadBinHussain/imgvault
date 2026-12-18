@@ -171,6 +171,10 @@ fun DetailScreen(
     var showMoveToVault by remember { mutableStateOf(false) }
     var moveError by remember { mutableStateOf<String?>(null) }
     var moving by remember { mutableStateOf(false) }
+    var moveVaultHosts by remember {
+        mutableStateOf(com.imgvault.app.ui.vault.defaultVaultHosts(0))
+    }
+    var moveWarning by remember { mutableStateOf<String?>(null) }
     var showAssign by remember { mutableStateOf(false) }
     var assignError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -511,6 +515,20 @@ fun DetailScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(text = "The file is encrypted and uploaded as a vault blob, the plaintext columns are blanked, and the item leaves the gallery. The vault must be unlocked — a locked vault fails loudly instead of doing nothing.")
+                    if (readyItem?.isLink != true) {
+                        com.imgvault.app.ui.vault.VaultHostPicker(
+                            selected = moveVaultHosts,
+                            plainBytes = readyItem?.fileSize ?: 0L,
+                            onSelectedChange = { moveVaultHosts = it },
+                        )
+                    }
+                    moveWarning?.let { warning ->
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     moveError?.let { error ->
                         Text(
                             text = error,
@@ -524,13 +542,27 @@ fun DetailScreen(
                 TextButton(
                     enabled = !moving,
                     onClick = {
+                        if (moveWarning != null) {
+                            showMoveToVault = false
+                            moveWarning = null
+                            onBack()
+                            return@TextButton
+                        }
                         scope.launch {
                             moving = true
                             moveError = null
                             try {
-                                ServiceLocator.vaultMoveRunner.moveToVault(currentId)
-                                showMoveToVault = false
-                                onBack()
+                                val warnings = ServiceLocator.vaultMoveRunner
+                                    .moveToVault(currentId, moveVaultHosts)
+                                if (warnings.isEmpty()) {
+                                    showMoveToVault = false
+                                    onBack()
+                                } else {
+                                    // partial success, loud: item is
+                                    // vaulted, these legs failed
+                                    moveWarning = "Moved to vault, but: " +
+                                        warnings.joinToString("; ")
+                                }
                             } catch (e: Exception) {
                                 moveError = e.message ?: "Move to vault failed."
                             } finally {
@@ -538,10 +570,18 @@ fun DetailScreen(
                             }
                         }
                     },
-                ) { Text("Move to vault") }
+                ) { Text(if (moveWarning != null) "Done" else "Move to vault") }
             },
             dismissButton = {
-                TextButton(enabled = !moving, onClick = { showMoveToVault = false }) { Text("Cancel") }
+                TextButton(
+                    enabled = !moving,
+                    onClick = {
+                        val wasWarning = moveWarning != null
+                        showMoveToVault = false
+                        moveWarning = null
+                        if (wasWarning) onBack()
+                    },
+                ) { Text(if (moveWarning != null) "Close" else "Cancel") }
             },
         )
     }

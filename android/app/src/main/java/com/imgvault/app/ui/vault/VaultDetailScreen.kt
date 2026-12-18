@@ -3,6 +3,8 @@
 package com.imgvault.app.ui.vault
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,11 +32,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +87,9 @@ fun VaultDetailScreen(
     val deleted by viewModel.deleted.collectAsStateWithLifecycle()
     val deleteError by viewModel.deleteError.collectAsStateWithLifecycle()
     val restored by viewModel.restored.collectAsStateWithLifecycle()
+    val fullImage by viewModel.fullImage.collectAsStateWithLifecycle()
+    val fullImageError by viewModel.fullImageError.collectAsStateWithLifecycle()
+    val download by viewModel.download.collectAsStateWithLifecycle()
     val restoreError by viewModel.restoreError.collectAsStateWithLifecycle()
     var showDelete by remember { mutableStateOf(false) }
     var showRestore by remember { mutableStateOf(false) }
@@ -105,6 +116,9 @@ fun VaultDetailScreen(
                 },
                 actions = {
                     if (state is VaultDetailState.Ready) {
+                        IconButton(onClick = { viewModel.downloadToDevice() }) {
+                            Icon(Icons.Filled.Download, contentDescription = "Download to device")
+                        }
                         IconButton(onClick = { showRestore = true }) {
                             Icon(Icons.Filled.LockOpen, contentDescription = "Restore from vault")
                         }
@@ -146,7 +160,13 @@ fun VaultDetailScreen(
                     modifier = Modifier.padding(24.dp),
                 )
 
-                is VaultDetailState.Ready -> VaultDetailContent(current.item, current.preview, video)
+                is VaultDetailState.Ready -> VaultDetailContent(
+                    current.item, current.preview, video,
+                    fullImage = fullImage,
+                    fullImageError = fullImageError,
+                    download = download,
+                    onDownload = viewModel::downloadToDevice,
+                )
             }
         }
         com.imgvault.app.ui.gallery.DetailNavRow(
@@ -222,7 +242,16 @@ fun VaultDetailScreen(
 }
 
 @Composable
-private fun VaultDetailContent(item: VaultItem, preview: VaultPreview?, video: VaultVideoState?) {
+private fun VaultDetailContent(
+    item: VaultItem,
+    preview: VaultPreview?,
+    video: VaultVideoState?,
+    fullImage: ByteArray? = null,
+    fullImageError: String? = null,
+    download: VaultDetailViewModel.DownloadState =
+        VaultDetailViewModel.DownloadState.Idle,
+    onDownload: () -> Unit = {},
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
@@ -230,10 +259,31 @@ private fun VaultDetailContent(item: VaultItem, preview: VaultPreview?, video: V
                 .weight(1f),
             contentAlignment = Alignment.Center,
         ) {
-            if (item.isVideo) {
-                VaultVideoPane(item = item, preview = preview, video = video)
-            } else {
-                VaultPreviewImage(item = item, preview = preview, modifier = Modifier.fillMaxSize())
+            when {
+                item.isVideo || item.isAudio ->
+                    VaultVideoPane(item = item, preview = preview, video = video)
+                item.isLink -> VaultLinkPane(item = item, preview = preview)
+                item.isScene -> Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(24.dp),
+                ) {
+                    VaultPreviewImage(item = item, preview = preview)
+                    Text(
+                        "3D scene in the vault — download it to view the " +
+                            "original, or move it out to open the 3D viewer.",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                fullImage != null -> ZoomableBytes(
+                    bytes = fullImage,
+                    contentDescription = item.title,
+                    itemId = item.id,
+                )
+                else -> VaultPreviewImage(
+                    item = item, preview = preview, modifier = Modifier.fillMaxSize(),
+                )
             }
         }
         Surface(color = MaterialTheme.colorScheme.surface) {
@@ -255,6 +305,38 @@ private fun VaultDetailContent(item: VaultItem, preview: VaultPreview?, video: V
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                fullImageError?.let { problem ->
+                    Text(
+                        text = problem,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                when (val dl = download) {
+                    is VaultDetailViewModel.DownloadState.Downloading -> Text(
+                        text = if (dl.total > 0) {
+                            "Downloading decrypted original… " +
+                                "${dl.done * 100 / dl.total}%"
+                        } else {
+                            "Downloading decrypted original…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    is VaultDetailViewModel.DownloadState.Done -> Text(
+                        text = "Saved to Downloads/ImgVault/${dl.fileName}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    is VaultDetailViewModel.DownloadState.Failed -> Text(
+                        text = "Download failed: ${dl.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    else -> Unit
+                }
+                TextButton(onClick = onDownload) {
+                    Icon(Icons.Filled.Download, contentDescription = null)
+                    Text(" Download decrypted original")
+                }
                 item.decryptError?.let { problem ->
                     Text(
                         text = problem,
@@ -384,4 +466,128 @@ private fun formatSize(bytes: Long): String {
     if (bytes >= 1024L * 1024L) return String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
     if (bytes >= 1024L) return String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     return "$bytes B"
+}
+
+/** decrypted full image with pinch zoom + double-tap (parity #27) */
+@Composable
+private fun ZoomableBytes(bytes: ByteArray, contentDescription: String, itemId: String) {
+    var scale by remember(itemId) { mutableFloatStateOf(1f) }
+    var offset by remember(itemId) { mutableStateOf(Offset.Zero) }
+    Box(modifier = Modifier.fillMaxSize()) {
+        SubcomposeAsyncImage(
+            model = bytes,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(itemId) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val next = (scale * zoom).coerceIn(1f, 8f)
+                        scale = next
+                        offset = if (next > 1f) offset + pan else Offset.Zero
+                    }
+                }
+                .pointerInput(itemId) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.05f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                                offset = Offset.Zero
+                            }
+                        },
+                    )
+                }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+            loading = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            },
+            error = {
+                Text(
+                    "The decrypted full image could not be shown.",
+                    color = Color.White,
+                    modifier = Modifier.padding(24.dp),
+                )
+            },
+        )
+        if (scale > 1.05f) {
+            Surface(
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp),
+            ) {
+                TextButton(onClick = { scale = 1f; offset = Offset.Zero }) {
+                    Text(String.format(Locale.US, "%.1fx", scale))
+                }
+            }
+        }
+    }
+}
+
+/** a vault link item: decrypted title/URL + open (parity #27) */
+@Composable
+private fun VaultLinkPane(item: VaultItem, preview: VaultPreview?) {
+    val context = LocalContext.current
+    var openError by remember(item.id) { mutableStateOf<String?>(null) }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+    ) {
+        VaultPreviewImage(item = item, preview = preview)
+        Text(
+            text = item.pageTitle.ifBlank { item.title },
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+        )
+        if (item.linkUrl.isNotBlank()) {
+            Text(
+                text = item.linkUrl,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFB9A8E8),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(
+                onClick = {
+                    try {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(item.linkUrl),
+                            ),
+                        )
+                    } catch (error: Exception) {
+                        openError = "Could not open the link: " +
+                            (error.message ?: error::class.java.simpleName)
+                    }
+                },
+            ) {
+                Icon(Icons.Filled.OpenInBrowser, contentDescription = null)
+                Text(" Open link")
+            }
+        } else {
+            Text(
+                "This link item has no URL in its decrypted metadata.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        openError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+        }
+    }
 }

@@ -112,6 +112,21 @@ class UDropUploader(
         uploaded.copy(directUrl = directUrl)
     }
 
+    /**
+     * The signed download URL for a stored file id (parity #25/#27:
+     * reading a uDrop vault blob back). Loud on missing keys / a
+     * refused file — a read path must name why it cannot read.
+     */
+    suspend fun downloadUrlFor(fileId: String): String {
+        requireKeys()
+        if (fileId.isBlank()) {
+            throw ImgVaultException("This uDrop copy has no file id stored — it cannot be read back.")
+        }
+        val auth = authorize()
+        return generateDownloadUrl(auth, fileId)
+            ?: throw ImgVaultException("uDrop refused a download URL for file $fileId.")
+    }
+
     /** Step 3: the signed download URL for a file id — best effort, null on any failure. */
     private suspend fun generateDownloadUrl(auth: UdropAuth, fileId: String): String? {
         if (fileId.isBlank()) return null

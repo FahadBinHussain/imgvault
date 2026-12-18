@@ -82,7 +82,12 @@ object ServiceLocator {
 
     /** the vault half of a queue upload — encrypt + upload + save a vault row */
     val vaultUploadRunner: VaultUploadRunner by lazy {
-        VaultUploadRunner(appContext, galleryRepository, teraBoxUploader, telegramUploader, settings)
+        VaultUploadRunner(
+            appContext, galleryRepository, teraBoxUploader, telegramUploader, settings,
+            com.imgvault.app.data.upload.UDropUploader(
+                http, settings.udropKey1.orEmpty(), settings.udropKey2.orEmpty(),
+            ),
+        )
     }
 
     /** derives a vault video's preview on demand (moov mid-frame) */

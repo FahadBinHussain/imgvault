@@ -25,7 +25,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -57,7 +56,19 @@ data class VaultItem(
      * the blank plaintext columns
      */
     val tags: List<String> = emptyList(),
+    /** decrypted kind: image/video/audio/link/scene (parity #26/#27) */
+    val kind: String = "image",
+    val description: String = "",
+    /** decrypted link URL for link items, "" otherwise */
+    val linkUrl: String = "",
+    val pageTitle: String = "",
+    /** sort key: when the row was added (ISO text) */
+    val addedTimestamp: String = "",
+    val collectionId: String? = null,
 ) {
+    val isAudio: Boolean get() = kind == "audio"
+    val isLink: Boolean get() = kind == "link"
+    val isScene: Boolean get() = kind == "scene"
     /**
      * The tile's shape — the picture's own, never squashed into a square.
      *
@@ -142,16 +153,161 @@ class VaultRepository(
 
     /** unlock the vault: the passcode unwraps the master key */
     suspend fun unlock(passcode: String): SecretKey {
-        val config = settings.vaultConfigJson
-            ?.let { parseConfig(it) }
-            ?: fetchVaultConfig()
-        val key = VaultCrypto.unwrapMasterKey(config, passcode)
+        // the DB config is the truth (parity #24): a stale local copy
+        // must never shadow it, so the local preference is dropped
+        settings.vaultConfigJson = null
+        val config = fetchVaultConfig()
+        val key = try {
+            VaultCrypto.unwrapMasterKey(config, passcode)
+        } catch (error: Exception) {
+            if (config.wrappedMasterKey.isEmpty() || config.kdfSalt.isEmpty()) throw error
+            throw ImgVaultException("Wrong vault password.", error)
+        }
         inMemoryKey = key
         // the key belongs to THIS configuration - remember which one, so a
         // changed configuration can never be read with a foreign key
         settings.vaultKeyBinding = VaultKeyBinding.idOf(config)
         return key
     }
+
+    /** does a vault configuration row exist at all (parity #24) */
+    suspend fun vaultConfigExists(): Boolean = withContext(Dispatchers.IO) {
+        client().query(VAULT_CONFIG_SQL).isNotEmpty()
+    }
+
+    /**
+     * Create the vault (parity #24) — extension/web semantics: mint
+     * the config with [VaultCrypto.createVaultConfig], write the
+     * sentinel row, read it BACK and unwrap it with the passcode
+     * before calling it created. Refuses when a config already
+     * exists: overwriting would orphan every encrypted item.
+     */
+    suspend fun createVault(passcode: String): SecretKey = withContext(Dispatchers.IO) {
+        if (vaultConfigExists()) {
+            throw ImgVaultException(
+                "A vault already exists on this account — unlock it instead. " +
+                    "Creating over it would orphan every encrypted item.",
+            )
+        }
+        val config = VaultCrypto.createVaultConfig(passcode)
+        val now = java.time.Instant.now().toString()
+        saveVaultConfig(config, mapOf("mode" to "hidden", "createdAt" to now, "updatedAt" to now))
+        val stored = fetchVaultConfig()
+        val key = VaultCrypto.unwrapMasterKey(stored, passcode)
+        val expected = VaultCrypto.unwrapMasterKey(config, passcode)
+        if (!key.encoded.contentEquals(expected.encoded)) {
+            throw ImgVaultException(
+                "The vault was written but read back with a different key — " +
+                    "do not store anything in it; create it from the extension instead.",
+            )
+        }
+        settings.vaultConfigJson = null
+        inMemoryKey = key
+        settings.vaultKeyBinding = VaultKeyBinding.idOf(stored)
+        key
+    }
+
+    /**
+     * Change the passcode (parity #24) — extension semantics: the
+     * master key is RE-WRAPPED under the new passcode, items/blobs
+     * are never re-encrypted. Wrong current password fails before
+     * anything is written; the new config is read back and verified
+     * to unwrap to the SAME master key, and a failed verify rolls
+     * the old config back.
+     */
+    suspend fun changePasscode(current: String, newPasscode: String) =
+        withContext(Dispatchers.IO) {
+            val raw = fetchVaultConfigRaw()
+                ?: throw ImgVaultException("This account has no vault configuration yet.")
+            val config = parseConfigObject(raw)
+            val currentOk = config.passHash.isNotEmpty() &&
+                VaultCrypto.hashVaultPasscode(current, config.salt) == config.passHash
+            com.imgvault.app.data.vault.validateVaultPasscodeChange(
+                currentOk, newPasscode, newPasscode,
+            )?.let { throw ImgVaultException(it) }
+            val oldKey = VaultCrypto.unwrapMasterKey(config, current)
+            val rewrapped = VaultCrypto.rewrapMasterKey(config, current, newPasscode)
+            val now = java.time.Instant.now().toString()
+            // preserve unknown fields (mode/createdAt/…) like the JS spread
+            val preserved = raw.entries
+                .filter { it.key !in CONFIG_FIELDS }
+                .associate { it.key to (it.value as? JsonPrimitive)?.content.orEmpty() }
+                .filterValues { it.isNotEmpty() } +
+                mapOf("updatedAt" to now, "passcodeUpdatedAt" to now)
+            saveVaultConfig(rewrapped, preserved)
+            try {
+                val stored = fetchVaultConfig()
+                val newKey = VaultCrypto.unwrapMasterKey(stored, newPasscode)
+                if (!newKey.encoded.contentEquals(oldKey.encoded)) {
+                    throw ImgVaultException("read-back key mismatch")
+                }
+                settings.vaultConfigJson = null
+                inMemoryKey = newKey
+                settings.vaultKeyBinding = VaultKeyBinding.idOf(stored)
+            } catch (error: Exception) {
+                // roll the old config back — a half-changed vault is
+                // worse than a failed change
+                runCatching { saveVaultConfig(config, preserved) }
+                throw ImgVaultException(
+                    "The passcode change could not be verified (${error.message}) — " +
+                        "the old password was restored.",
+                    error,
+                )
+            }
+        }
+
+    /** write the sentinel config row, extension shape */
+    private suspend fun saveVaultConfig(config: VaultConfig, extraFields: Map<String, String>) {
+        val configJson = kotlinx.serialization.json.buildJsonObject {
+            put("salt", JsonPrimitive(config.salt))
+            put("passHash", JsonPrimitive(config.passHash))
+            put("kdfSalt", JsonPrimitive(config.kdfSalt))
+            put("kdfIterations", JsonPrimitive(config.kdfIterations))
+            put("wrappedMasterKey", JsonPrimitive(config.wrappedMasterKey))
+            put("vaultVersion", JsonPrimitive(config.vaultVersion))
+            extraFields.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+        }
+        val extraJson = kotlinx.serialization.json.buildJsonObject {
+            put("systemType", JsonPrimitive("secretVaultConfig"))
+            put("secretVaultConfig", configJson)
+        }.toString()
+        val now = java.time.Instant.now().toString()
+        client().query(
+            """
+            insert into public.media_items
+              (id, kind, is_video, is_link, page_title, description, tags,
+               internal_added_timestamp, extra_metadata)
+            values ('__imgvault_vault_config__', 'image', false, false,
+                    'ImgVault Secret Vault Config',
+                    'Internal ImgVault vault configuration', '[]'::jsonb,
+                    ${'$'}1, ${'$'}2::jsonb)
+            on conflict (id) do update
+              set extra_metadata = excluded.extra_metadata,
+                  page_title = excluded.page_title,
+                  description = excluded.description,
+                  updated_at = now()
+            """.trimIndent(),
+            listOf(JsonPrimitive(now), JsonPrimitive(extraJson)),
+        )
+    }
+
+    private suspend fun fetchVaultConfigRaw(): JsonObject? {
+        val row = client().query(VAULT_CONFIG_SQL).firstOrNull() ?: return null
+        val config = row["extra_metadata"].asJsonObjectOrEmpty()["secretVaultConfig"]
+            .asJsonObjectOrEmpty()
+        return config.ifEmpty { null }
+    }
+
+    private fun parseConfigObject(config: JsonObject): VaultConfig = VaultConfig(
+        salt = config["salt"].asTextOrEmpty(),
+        passHash = config["passHash"].asTextOrEmpty(),
+        kdfSalt = config["kdfSalt"].asTextOrEmpty(),
+        kdfIterations = config["kdfIterations"].asTextOrEmpty().toIntOrNull()
+            ?: VaultCrypto.KDF_ITERATIONS,
+        wrappedMasterKey = config["wrappedMasterKey"].asTextOrEmpty(),
+        vaultVersion = config["vaultVersion"].asTextOrEmpty().toIntOrNull()
+            ?: VaultCrypto.VAULT_VERSION,
+    )
 
     /**
      * The vault configuration, straight from the database.
@@ -161,24 +317,11 @@ class VaultRepository(
      * reads it from, so the phone does not need the config pasted in by hand.
      */
     private suspend fun fetchVaultConfig(): VaultConfig = withContext(Dispatchers.IO) {
-        val row = client().query(VAULT_CONFIG_SQL).firstOrNull()
+        val config = fetchVaultConfigRaw()
             ?: throw ImgVaultException(
-                "This account has no vault configuration yet. Create the vault from the extension, then unlock it here.",
+                "This account has no vault configuration yet. Create the vault below, then it unlocks here, in the extension and on the web.",
             )
-        val config = row["extra_metadata"].asJsonObjectOrEmpty()["secretVaultConfig"].asJsonObjectOrEmpty()
-        if (config.isEmpty()) {
-            throw ImgVaultException("The stored vault configuration is empty - save the passcode in the extension once.")
-        }
-        VaultConfig(
-            salt = config["salt"].asTextOrEmpty(),
-            passHash = config["passHash"].asTextOrEmpty(),
-            kdfSalt = config["kdfSalt"].asTextOrEmpty(),
-            kdfIterations = config["kdfIterations"].asTextOrEmpty().toIntOrNull()
-                ?: VaultCrypto.KDF_ITERATIONS,
-            wrappedMasterKey = config["wrappedMasterKey"].asTextOrEmpty(),
-            vaultVersion = config["vaultVersion"].asTextOrEmpty().toIntOrNull()
-                ?: VaultCrypto.VAULT_VERSION,
-        )
+        parseConfigObject(config)
     }
 
     /**
@@ -272,6 +415,21 @@ class VaultRepository(
                 ),
                 dayKey = dayKey,
                 tags = meta?.get("tags").asJsonListOrEmpty(),
+                kind = meta?.get("kind").asTextOrEmpty().ifEmpty {
+                    when {
+                        meta?.get("isLink").asBooleanOrFalse() || item.isLink -> "link"
+                        meta?.get("isAudio").asBooleanOrFalse() -> "audio"
+                        meta?.get("isVideo").asBooleanOrFalse() || item.isVideo -> "video"
+                        item.kind.isNotEmpty() -> item.kind
+                        else -> "image"
+                    }
+                },
+                description = meta?.get("description").asTextOrEmpty(),
+                linkUrl = meta?.get("linkUrl").asTextOrEmpty(),
+                pageTitle = meta?.get("pageTitle").asTextOrEmpty(),
+                addedTimestamp = item.internalAddedTimestamp
+                    .ifEmpty { item.extra["vaultedAt"].asTextOrEmpty() },
+                collectionId = item.collectionId,
             )
         }
         VaultLoadResult(items = items, failed = failed, total = items.size)
@@ -326,55 +484,165 @@ class VaultRepository(
     suspend fun loadVaultBytes(item: MediaItem): ByteArray = withContext(Dispatchers.IO) {
         val key = masterKey()
             ?: throw ImgVaultException("The vault is locked — unlock it to read this file.")
-        val defaultSource = settings.current().defaultVideoSource
-
-        val failures = mutableListOf<String>()
-        if (item.encryptedBlobFileId.isNotEmpty() && settings.telegramBotToken == null) {
-            failures += "telegram: no bot token is configured (add it in Settings)"
-        }
-        val hosts = vaultBlobHosts(
-            item.encryptedBlobFileId,
-            item.encryptedBlobUrl,
-            defaultSource,
-            settings.telegramBotToken != null,
-        )
-        if (hosts.isEmpty()) {
-            if (failures.isEmpty()) {
-                throw ImgVaultException(
-                    "This vault blob has no readable host link (file id and url are both empty). " +
-                        "Open it from the extension.",
-                )
-            }
+        val (urls, failures) = resolveVaultBlobUrls(item)
+        if (urls.isEmpty()) {
             throw ImgVaultException(
-                "The vault blob could not be read — " + failures.joinToString("; "),
+                "The vault blob could not be read — " +
+                    failures.ifEmpty {
+                        listOf("no readable host copy is stored (open it from the extension)")
+                    }.joinToString("; "),
             )
         }
-
-        var bytes: ByteArray? = null
-        for (host in hosts) {
+        var blob: ByteArray? = null
+        val errors = failures.toMutableList()
+        for ((host, url) in urls) {
             try {
-                bytes = when (host) {
-                    "telegram" -> downloadFromTelegram(item.encryptedBlobFileId)
-                    "terabox" -> downloadFromUrl(item.encryptedBlobUrl)
-                    else -> throw ImgVaultException("Unknown vault host: $host")
-                }
+                blob = downloadFromUrl(url)
                 break
             } catch (error: Exception) {
-                failures += "$host: ${error.message ?: error::class.java.simpleName}"
+                errors += "$host: ${error.message ?: error::class.java.simpleName}"
             }
         }
-        val blob = bytes ?: throw ImgVaultException(
-            "The vault blob could not be read from any host — " + failures.joinToString("; "),
+        val bytes = blob ?: throw ImgVaultException(
+            "The vault blob could not be read from any host — " + errors.joinToString("; "),
         )
-
         try {
-            VaultCrypto.decryptBlob(key, blob)
+            VaultCrypto.decryptBlob(key, bytes)
         } catch (error: Exception) {
             throw ImgVaultException(
                 "The vault blob could not be decrypted: ${error.message ?: "wrong key or damaged file"}",
                 error,
             )
         }
+    }
+
+    /**
+     * Every readable copy of a vault blob as (host, direct URL),
+     * resolved PER COPY from `encryptedBlobHosts` (parity #25/#27).
+     * The old path treated any top-level file id as Telegram and
+     * GETted the TeraBox watch page as bytes — Android-written
+     * TeraBox-primary rows could never read back. Now: TeraBox copy
+     * fileId = fs_id → fresh dlink minted; Telegram copy fileId →
+     * Bot API getFile; uDrop copy fileId → signed download URL.
+     * Legacy rows without the copies list fall back to the top-level
+     * fields with the stored vaultHost naming the host. Failures are
+     * collected and named, never swallowed.
+     */
+    suspend fun resolveVaultBlobUrls(
+        item: MediaItem,
+    ): Pair<List<Pair<String, String>>, List<String>> = withContext(Dispatchers.IO) {
+        val copies = com.imgvault.app.data.upload.parseVaultBlobCopies(item.extra)
+            .ifEmpty {
+                val host = item.vaultHosts.firstOrNull().orEmpty()
+                if (item.encryptedBlobFileId.isEmpty() && item.encryptedBlobUrl.isEmpty()) {
+                    emptyList()
+                } else {
+                    listOf(
+                        com.imgvault.app.data.upload.VaultBlobCopy(
+                            host = host.ifEmpty {
+                                if (item.encryptedBlobUrl.startsWith("http")) "terabox" else "telegram"
+                            },
+                            encryptedBlobUrl = item.encryptedBlobUrl,
+                            encryptedBlobWatchUrl = "",
+                            encryptedBlobFileId = item.encryptedBlobFileId,
+                            encryptedBlobMessageId = item.encryptedBlobMessageId,
+                        ),
+                    )
+                }
+            }
+        val preferred = settings.current().defaultVideoSource.trim().lowercase()
+        val ordered = copies.sortedBy { if (it.host == preferred) 0 else 1 }
+        val urls = mutableListOf<Pair<String, String>>()
+        val failures = mutableListOf<String>()
+        for (copy in ordered) {
+            try {
+                val url = when (copy.host) {
+                    "telegram" -> {
+                        if (settings.telegramBotToken.isNullOrBlank()) {
+                            throw ImgVaultException(
+                                "no bot token is configured (add it in Settings)",
+                            )
+                        }
+                        if (copy.encryptedBlobFileId.isEmpty()) {
+                            throw ImgVaultException("no Telegram file id stored")
+                        }
+                        telegramFileUrl(copy.encryptedBlobFileId)
+                    }
+                    "terabox" -> {
+                        val fsId = copy.encryptedBlobFileId
+                            .ifEmpty { TeraBoxClient.fsIdFromUrl(copy.encryptedBlobUrl) }
+                        val fresh = if (fsId.isNotEmpty()) {
+                            ServiceLocator.teraBoxClient.resolveDlink(fsId, "")
+                        } else {
+                            null
+                        }
+                        fresh ?: copy.encryptedBlobUrl.takeIf {
+                            it.startsWith("http") && !it.contains("terabox.com/main")
+                        } ?: throw ImgVaultException(
+                            "could not mint a fresh TeraBox download link " +
+                                "(log in to TeraBox in Settings)",
+                        )
+                    }
+                    "udrop" -> com.imgvault.app.data.upload.UDropUploader(
+                        http,
+                        settings.udropKey1.orEmpty(),
+                        settings.udropKey2.orEmpty(),
+                    ).downloadUrlFor(copy.encryptedBlobFileId)
+                    else -> copy.encryptedBlobUrl.takeIf { it.startsWith("http") }
+                        ?: throw ImgVaultException("unknown vault host with no direct URL")
+                }
+                urls += copy.host to url
+            } catch (error: Exception) {
+                failures += "${copy.host}: ${error.message ?: error::class.java.simpleName}"
+            }
+        }
+        urls to failures
+    }
+
+    /**
+     * Download a vault item's decrypted original (parity #28):
+     * resolve copies, stream-decrypt the first that reads into
+     * the stream [openStream] provides (the MediaStore pending
+     * row), name every failure. A copy that fails mid-stream
+     * aborts the whole download loudly — the pending row is
+     * deleted by the caller, nothing half-saved remains, and a
+     * retry tries the copies again. Returns bytes written.
+     */
+    suspend fun downloadVaultPlaintext(
+        item: MediaItem,
+        openStream: () -> java.io.OutputStream,
+    ): Long = withContext(Dispatchers.IO) {
+        val key = masterKey()
+            ?: throw ImgVaultException("The vault is locked — unlock it to read this file.")
+        val (urls, failures) = resolveVaultBlobUrls(item)
+        val errors = failures.toMutableList()
+        for ((host, url) in urls) {
+            try {
+                val reader = com.imgvault.app.data.vault.VaultPlaintextReader(http, url, key)
+                val total = reader.totalBytes
+                val out = openStream()
+                reader.copyAllTo(out)
+                out.flush()
+                return@withContext total
+            } catch (error: Exception) {
+                errors += "$host: ${error.message ?: error::class.java.simpleName}"
+                // if bytes already reached the caller's stream the
+                // caller deletes the pending row; trying the next
+                // copy into the same stream would corrupt it, so a
+                // failure after opening is terminal and loud.
+                throw ImgVaultException(
+                    "Download from $host failed: " +
+                        (error.message ?: error::class.java.simpleName) +
+                        " — nothing was saved. Retry to try again.",
+                    error,
+                )
+            }
+        }
+        throw ImgVaultException(
+            "The vault file could not be read — " +
+                errors.ifEmpty { listOf("no readable host copy is stored") }
+                    .joinToString("; "),
+        )
     }
 
     /**
@@ -402,51 +670,21 @@ class VaultRepository(
         withContext(Dispatchers.IO) {
             val key = masterKey()
                 ?: throw ImgVaultException("The vault is locked — unlock it to read this file.")
-            val defaultSource = settings.current().defaultVideoSource
-
-            val failures = mutableListOf<String>()
-            if (item.raw.encryptedBlobFileId.isNotEmpty() && settings.telegramBotToken == null) {
-                failures += "telegram: no bot token is configured (add it in Settings)"
-            }
-            val candidates = mutableListOf<Pair<String, String>>()
-            for (host in vaultVideoHosts(item, defaultSource, settings.telegramBotToken != null)) {
-                when (host) {
-                    "telegram" -> runCatching { telegramFileUrl(item.raw.encryptedBlobFileId) }
-                        .onSuccess { candidates += "telegram" to it }
-                        .onFailure { failures += "telegram: ${it.message}" }
-                    "terabox" -> {
-                        // A stored TeraBox dlink expires in 8h — the player
-                        // gets HTTP 403 on the Range read. Mint a fresh one
-                        // from the blob file's fs_id (same as gallery video);
-                        // fall back to the stored link when that fails.
-                        val stored = item.raw.encryptedBlobUrl
-                        val fsId = TeraBoxClient.fsIdFromUrl(stored)
-                        val fresh = if (fsId.isNotEmpty()) {
-                            runCatching {
-                                ServiceLocator.teraBoxClient.resolveDlink(fsId, "")
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-                        candidates += "terabox" to (fresh ?: stored)
-                    }
-                }
-            }
-            if (candidates.isEmpty()) {
-                if (failures.isEmpty()) {
-                    throw ImgVaultException(
-                        "This vault blob has no readable host link (file id and url are both empty). " +
-                            "Open it from the extension.",
-                    )
-                }
-                throw ImgVaultException(
-                    "The vault video could not be read — " + failures.joinToString("; "),
+            // per-copy resolution (parity #27): TeraBox fs_id mints a
+            // fresh dlink, Telegram file id goes through getFile,
+            // uDrop regenerates its signed URL — the watch page is
+            // never handed to the player as bytes.
+            val (urls, failures) = resolveVaultBlobUrls(item.raw)
+            val first = urls.firstOrNull()
+                ?: throw ImgVaultException(
+                    "The vault video could not be read — " +
+                        failures.ifEmpty {
+                            listOf("no readable host copy is stored")
+                        }.joinToString("; "),
                 )
-            }
-            VaultVideoSource(candidates.first().second, key)
+            VaultVideoSource(first.second, key)
         }
 
-    private fun downloadFromTelegram(fileId: String): ByteArray = getBytes(telegramFileUrl(fileId))
 
     /**
      * The download URL of a Telegram-hosted vault blob.
@@ -512,23 +750,12 @@ class VaultRepository(
         }
     }
 
-    private fun parseConfig(raw: String): VaultConfig {
-        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrElse { error ->
-            throw ImgVaultException("The stored vault configuration is not valid JSON", error)
-        }
-        return VaultConfig(
-            salt = root["salt"]?.jsonPrimitive?.content.orEmpty(),
-            passHash = root["passHash"]?.jsonPrimitive?.content.orEmpty(),
-            kdfSalt = root["kdfSalt"]?.jsonPrimitive?.content.orEmpty(),
-            kdfIterations = root["kdfIterations"]?.jsonPrimitive?.content?.toIntOrNull()
-                ?: VaultCrypto.KDF_ITERATIONS,
-            wrappedMasterKey = root["wrappedMasterKey"]?.jsonPrimitive?.content.orEmpty(),
-            vaultVersion = root["vaultVersion"]?.jsonPrimitive?.content?.toIntOrNull()
-                ?: VaultCrypto.VAULT_VERSION,
-        )
-    }
-
     companion object {
+        /** the 6 config fields create/change write; anything else is preserved */
+        val CONFIG_FIELDS = setOf(
+            "salt", "passHash", "kdfSalt", "kdfIterations", "wrappedMasterKey", "vaultVersion",
+        )
+
         /**
          * The vault rows: an item is vaulted when it carries the vault flag or
          * any encrypted metadata (a vault MOVE blanks the plaintext columns).

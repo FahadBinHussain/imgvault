@@ -45,6 +45,20 @@ class VaultViewModel : ViewModel() {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** null = not checked yet; false = no vault exists, offer create (parity #24) */
+    private val _configExists = MutableStateFlow<Boolean?>(null)
+    val configExists: StateFlow<Boolean?> = _configExists.asStateFlow()
+
+    /** a create/change/bulk action is running */
+    private val _working = MutableStateFlow(false)
+    val working: StateFlow<Boolean> = _working.asStateFlow()
+
+    /** loud result of the last management action (change/bulk) */
+    private val _notice = MutableStateFlow<String?>(null)
+    val notice: StateFlow<String?> = _notice.asStateFlow()
+
+    fun clearNotice() { _notice.value = null }
+
     /**
      * The real vault row count for the locked screen (null = not
      * read yet, or the read failed — the screen then shows no count
@@ -66,6 +80,105 @@ class VaultViewModel : ViewModel() {
     init {
         load()
         refreshCount()
+        checkConfig()
+    }
+
+    fun checkConfig() {
+        viewModelScope.launch {
+            _configExists.value = try {
+                repository.vaultConfigExists()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                null
+            }
+        }
+    }
+
+    /** create the vault (parity #24), then it is unlocked */
+    fun createVault(passcode: String, confirm: String) {
+        com.imgvault.app.data.vault.validateNewVaultPasscode(passcode, confirm)?.let {
+            _error.value = it
+            return
+        }
+        viewModelScope.launch {
+            _working.value = true
+            _error.value = null
+            try {
+                withContext(Dispatchers.IO) { repository.createVault(passcode) }
+                _configExists.value = true
+                apply(repository.loadVaultItems())
+                _notice.value = "Vault created. If you lose this password, " +
+                    "the vault cannot be recovered — there is no reset."
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _error.value = error.message ?: "The vault could not be created."
+                checkConfig()
+            } finally {
+                _working.value = false
+            }
+        }
+    }
+
+    /** change the passcode (parity #24): re-wrap only, items untouched */
+    fun changePasscode(current: String, newPasscode: String, confirm: String) {
+        com.imgvault.app.data.vault.validateNewVaultPasscode(newPasscode, confirm)?.let {
+            _notice.value = it
+            return
+        }
+        viewModelScope.launch {
+            _working.value = true
+            try {
+                withContext(Dispatchers.IO) { repository.changePasscode(current, newPasscode) }
+                _notice.value = "Vault password changed. The same password now " +
+                    "unlocks the extension and web vault too."
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _notice.value = error.message ?: "The password could not be changed."
+            } finally {
+                _working.value = false
+            }
+        }
+    }
+
+    /**
+     * Bulk move-out / bulk trash (parity #26): every item tried,
+     * failures named with count, successes stay done.
+     */
+    fun bulkAction(ids: Set<String>, moveOut: Boolean, onDone: () -> Unit) {
+        if (ids.isEmpty() || _working.value) return
+        viewModelScope.launch {
+            _working.value = true
+            val failures = mutableListOf<String>()
+            for (id in ids) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (moveOut) {
+                            ServiceLocator.vaultMoveRunner.restoreFromVault(id)
+                        } else {
+                            val moved = ServiceLocator.galleryRepository.deleteVaultItem(id)
+                            if (!moved) throw Exception("item is gone already")
+                        }
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    failures += error.message ?: error::class.java.simpleName
+                }
+            }
+            _working.value = false
+            _notice.value = if (failures.isEmpty()) {
+                if (moveOut) "${ids.size} items moved out of the vault."
+                else "${ids.size} items moved to Trash."
+            } else {
+                "${ids.size - failures.size} of ${ids.size} done; " +
+                    "${failures.size} failed: ${failures.first()}"
+            }
+            onDone()
+            refresh()
+        }
     }
 
     /** read the locked screen's count; a failure leaves it unknown, never fake */

@@ -66,20 +66,27 @@ class VaultMoveRunner(
 ) {
     private val tag = "ImgVault"
 
-    /** move one gallery item into the vault — same row, vaulted */
-    suspend fun moveToVault(itemId: String) {
+    /**
+     * Move one gallery item into the vault — same row, vaulted.
+     * Returns loud partial-success warnings (picked legs that
+     * failed while others landed); empty = every leg landed.
+     */
+    suspend fun moveToVault(
+        itemId: String,
+        selectedHosts: List<String>? = null,
+    ): List<String> {
         val key = requireVaultUnlocked(vaultRepository.masterKey())
         val item = galleryRepository.loadRowAny(itemId)
             ?: throw ImgVaultException("Item not found.")
         if (item.isVaulted) {
             Log.d(tag, "vault move-in: $itemId is already vaulted")
-            return
+            return emptyList()
         }
         if (item.isLink) {
             moveLinkToVault(item, key)
-            return
+            return emptyList()
         }
-        moveMediaToVault(item, key)
+        return moveMediaToVault(item, key, selectedHosts)
     }
 
     /** move one vault item out — same row, a gallery item again */
@@ -115,7 +122,11 @@ class VaultMoveRunner(
         Log.d(tag, "vault move-in: link ${item.id} vaulted (metadata only, no blob)")
     }
 
-    private suspend fun moveMediaToVault(item: MediaItem, key: SecretKey) = withContext(Dispatchers.IO) {
+    private suspend fun moveMediaToVault(
+        item: MediaItem,
+        key: SecretKey,
+        selectedHosts: List<String>? = null,
+    ): List<String> = withContext(Dispatchers.IO) {
         val preferred = settings.current().defaultVideoSource
         val sourceUrl = moveInSourceUrl(item, preferred)
             ?: throw ImgVaultException(
@@ -130,6 +141,7 @@ class VaultMoveRunner(
                 tempName = "vault-move-${item.id}",
                 masterKey = key,
                 caption = item.fileName,
+                selectedHosts = selectedHosts,
                 onProgress = {},
             )
             val isVideo = item.isVideo
@@ -177,6 +189,7 @@ class VaultMoveRunner(
             // unreferenced. Say so loudly instead of pretending they are gone.
             Log.d(tag, "vault move-in: ${item.id} vaulted (${uploaded.copies.map { it.host }}); " +
                 "the original plaintext host copies were NOT deleted, only unlinked.")
+            uploaded.legFailures
         } finally {
             plainFile.delete()
         }

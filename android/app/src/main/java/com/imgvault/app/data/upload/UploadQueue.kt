@@ -93,6 +93,8 @@ data class QueuedUpload(
     val collectionId: String = "",
     val collectionName: String = "",
     val tags: List<String> = emptyList(),
+    /** vault blob hosts picked in the sheet (parity #25); empty = fixed legs */
+    val vaultHostKeys: List<String> = emptyList(),
 ) {
     /** a share that carried only a URL / text, no file */
     val isLinkOnly: Boolean get() = localFileName.isEmpty() && sourceText.isNotBlank()
@@ -323,6 +325,7 @@ class UploadQueue(
         collectionId: String? = null,
         collectionName: String? = null,
         tags: List<String>? = null,
+        vaultHostKeys: List<String>? = null,
     ) {
         update(
             item.copy(
@@ -335,6 +338,7 @@ class UploadQueue(
                 collectionId = collectionId ?: item.collectionId,
                 collectionName = collectionName ?: item.collectionName,
                 tags = tags ?: item.tags,
+                vaultHostKeys = vaultHostKeys ?: item.vaultHostKeys,
             ),
         )
         val request = OneTimeWorkRequestBuilder<UploadWorker>()
