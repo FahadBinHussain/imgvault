@@ -118,7 +118,7 @@ class ResolveLogicTest {
         )
         val result = classifyListedHost(UploadDestination.UDROP, emptyList(), listed)
         assertEquals(2, result.orphanCount)
-        val group = result.entries.first { it.file?.isSceneGroup == true }
+        val group = result.entries.first { it.file?.textureFiles?.isNotEmpty() == true }
         assertEquals("room-scene.spz", group.title)
         assertEquals(1, group.file?.textureFiles?.size)
     }
