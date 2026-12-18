@@ -6,10 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins the queue modal's host list per kind — the extension's catalog
- * lists (images pixvid/imgbb/telegram, videos filemoon/udrop/terabox/
- * telegram), with a blank key showing disabled + its reason, never
- * hidden. Pure logic, no Compose — the modal renders this list.
+ * Pins the destination sheet's host list (1.0.67): EVERY host always,
+ * in the mockup's order, driven by the one generalized capability
+ * list — a host that cannot take the shared item's kind is greyed
+ * out automatically with the reason named, never hidden; a blank
+ * key and an over-cap file grey the same way. Pure logic, no
+ * Compose — the sheet renders this list.
  */
 class UploadDestinationsTest {
 
@@ -24,22 +26,107 @@ class UploadDestinationsTest {
             hasTelegramToken = true,
         )
 
+    private val sheetOrder = listOf(
+        "TeraBox", "Telegram", "Filemoon", "uDrop", "Pixvid", "ImgBB",
+    )
+
     @Test
-    fun `images offer imgbb pixvid terabox telegram in order`() {
-        val labels = allConfigured(isVideo = false, isImage = true).map { it.label }
-        assertEquals(listOf("ImgBB", "Pixvid", "TeraBox", "Telegram"), labels)
+    fun `every kind lists every host in sheet order`() {
+        assertEquals(sheetOrder, allConfigured(isVideo = false, isImage = true).map { it.label })
+        assertEquals(sheetOrder, allConfigured(isVideo = true, isImage = false).map { it.label })
+        assertEquals(sheetOrder, allConfigured(isVideo = false, isImage = false).map { it.label })
     }
 
     @Test
-    fun `videos offer filemoon udrop terabox telegram in order`() {
-        val labels = allConfigured(isVideo = true, isImage = false).map { it.label }
-        assertEquals(listOf("Filemoon", "uDrop", "TeraBox", "Telegram"), labels)
+    fun `an image greys filemoon and udrop, keeps the image hosts`() {
+        val options = destinationsForKind(
+            isVideo = false, isImage = true,
+            hasPixvidKey = true, hasImgbbKey = true,
+            hasFilemoonKey = true, hasUdropKeys = true, hasTelegramToken = true,
+            fileName = "photo.jpg", mimeType = "image/jpeg",
+        )
+        val byDestination = options.associateBy { it.destination }
+        // Pixvid is an IMAGE host (code reality) — enabled for images
+        assertEquals(true, byDestination.getValue(UploadDestination.PIXVID).enabled)
+        assertEquals(true, byDestination.getValue(UploadDestination.IMGBB).enabled)
+        assertEquals(true, byDestination.getValue(UploadDestination.TERABOX).enabled)
+        assertEquals(true, byDestination.getValue(UploadDestination.TELEGRAM).enabled)
+        val filemoon = byDestination.getValue(UploadDestination.FILEMOON)
+        assertEquals(false, filemoon.enabled)
+        assertEquals(false, filemoon.kindSupported)
+        assertEquals("Video only · can't take this image", filemoon.disabledReason)
+        val udrop = byDestination.getValue(UploadDestination.UDROP)
+        assertEquals(false, udrop.enabled)
+        assertEquals("Video · Audio · 3D · can't take this image", udrop.disabledReason)
     }
 
     @Test
-    fun `other kinds offer only terabox and telegram`() {
-        val labels = allConfigured(isVideo = false, isImage = false).map { it.label }
-        assertEquals(listOf("TeraBox", "Telegram"), labels)
+    fun `a video greys imgbb and pixvid automatically`() {
+        // his example Dec 18: share a video, ImgBB greys out by itself
+        val options = destinationsForKind(
+            isVideo = true, isImage = false,
+            hasPixvidKey = true, hasImgbbKey = true,
+            hasFilemoonKey = true, hasUdropKeys = true, hasTelegramToken = true,
+            fileName = "clip.mp4", mimeType = "video/mp4",
+        )
+        val byDestination = options.associateBy { it.destination }
+        val imgbb = byDestination.getValue(UploadDestination.IMGBB)
+        assertEquals(false, imgbb.enabled)
+        assertEquals("Image only · can't take this video", imgbb.disabledReason)
+        val pixvid = byDestination.getValue(UploadDestination.PIXVID)
+        assertEquals(false, pixvid.enabled)
+        assertEquals("Image only · can't take this video", pixvid.disabledReason)
+        for (destination in listOf(
+            UploadDestination.TERABOX, UploadDestination.TELEGRAM,
+            UploadDestination.FILEMOON, UploadDestination.UDROP,
+        )) {
+            assertEquals(true, byDestination.getValue(destination).enabled)
+        }
+    }
+
+    @Test
+    fun `audio greys the image and video-only hosts`() {
+        val options = destinationsForKind(
+            isVideo = false, isImage = false,
+            hasPixvidKey = true, hasImgbbKey = true,
+            hasFilemoonKey = true, hasUdropKeys = true, hasTelegramToken = true,
+            fileName = "song.mp3", mimeType = "audio/mpeg",
+        )
+        val byDestination = options.associateBy { it.destination }
+        assertEquals(true, byDestination.getValue(UploadDestination.UDROP).enabled)
+        assertEquals(true, byDestination.getValue(UploadDestination.TERABOX).enabled)
+        assertEquals(true, byDestination.getValue(UploadDestination.TELEGRAM).enabled)
+        assertEquals(false, byDestination.getValue(UploadDestination.FILEMOON).enabled)
+        assertEquals(false, byDestination.getValue(UploadDestination.IMGBB).enabled)
+        assertEquals(false, byDestination.getValue(UploadDestination.PIXVID).enabled)
+    }
+
+    @Test
+    fun `a 3d file greys everything but the 3d hosts`() {
+        val options = destinationsForKind(
+            isVideo = false, isImage = false,
+            hasPixvidKey = true, hasImgbbKey = true,
+            hasFilemoonKey = true, hasUdropKeys = true, hasTelegramToken = true,
+            fileName = "scene.spz", mimeType = "application/octet-stream",
+        )
+        val byDestination = options.associateBy { it.destination }
+        assertEquals(true, byDestination.getValue(UploadDestination.UDROP).enabled)
+        assertEquals(true, byDestination.getValue(UploadDestination.TERABOX).enabled)
+        assertEquals(true, byDestination.getValue(UploadDestination.TELEGRAM).enabled)
+        assertEquals(false, byDestination.getValue(UploadDestination.FILEMOON).enabled)
+        assertEquals(false, byDestination.getValue(UploadDestination.IMGBB).enabled)
+    }
+
+    @Test
+    fun `capability lines name what each host takes`() {
+        val options = allConfigured(isVideo = true, isImage = false)
+        val lines = options.associate { it.destination to it.capabilityLine }
+        assertEquals("Image · Video · Audio · 3D", lines[UploadDestination.TERABOX])
+        assertEquals("Image · Video · Audio · 3D", lines[UploadDestination.TELEGRAM])
+        assertEquals("Video", lines[UploadDestination.FILEMOON])
+        assertEquals("Video · Audio · 3D", lines[UploadDestination.UDROP])
+        assertEquals("Image", lines[UploadDestination.PIXVID])
+        assertEquals("Image", lines[UploadDestination.IMGBB])
     }
 
     // --- unknown kind: a shared link with no file yet (1.0.59) ---
@@ -53,16 +140,14 @@ class UploadDestinationsTest {
         )
 
     @Test
-    fun `unknown kind offers every host in order`() {
+    fun `unknown kind offers every host in order, nothing greyed on kind`() {
         val options = allConfiguredUnknownKind()
-        assertEquals(
-            listOf("ImgBB", "Pixvid", "TeraBox", "Telegram", "Filemoon", "uDrop"),
-            options.map { it.label },
-        )
-        // No file yet means no size and no mime to partition on — no
-        // host is cap-rejected before the download.
+        assertEquals(sheetOrder, options.map { it.label })
+        // No file yet means no kind, no size and no mime to partition
+        // on — no host is greyed before the download.
         assertEquals(listOf(null, null, null, null, null, null), options.map { it.disabledReason })
         assertEquals(listOf(true, true, true, true, true, true), options.map { it.enabled })
+        assertEquals(listOf(true, true, true, true, true, true), options.map { it.kindSupported })
     }
 
     @Test
@@ -82,14 +167,21 @@ class UploadDestinationsTest {
     }
 
     @Test
-    fun `all hosts enabled when every key is set`() {
+    fun `kind-supported hosts enabled when every key is set`() {
         val options = allConfigured(isVideo = true, isImage = false)
         assertEquals(
-            listOf(UploadDestination.FILEMOON, UploadDestination.UDROP, UploadDestination.TERABOX, UploadDestination.TELEGRAM),
+            listOf(
+                UploadDestination.TERABOX, UploadDestination.TELEGRAM,
+                UploadDestination.FILEMOON, UploadDestination.UDROP,
+                UploadDestination.PIXVID, UploadDestination.IMGBB,
+            ),
             options.map { it.destination },
         )
-        assertEquals(listOf(null, null, null, null), options.map { it.disabledReason })
-        assertEquals(listOf(true, true, true, true), options.map { it.enabled })
+        // a video: the four video hosts enabled, the image-only two greyed
+        assertEquals(
+            listOf(true, true, true, true, false, false),
+            options.map { it.enabled },
+        )
     }
 
     @Test

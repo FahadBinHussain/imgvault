@@ -48,6 +48,31 @@ class CollectionsRepository(
         rows.map { it.toCollection() }
     }
 
+    /**
+     * Cover thumbnails per collection (1.0.67 cards): up to three
+     * real item thumbs, newest first. One query for every
+     * collection; the grouping is [coverThumbsOf] (pure, tested).
+     * Vaulted rows are excluded — their plaintext columns are blank
+     * and their previews are encrypted.
+     */
+    suspend fun coverThumbs(): Map<String, List<String>> = withContext(Dispatchers.IO) {
+        val rows = client().query(COVER_SQL)
+        coverThumbsOf(
+            rows.map { row ->
+                CoverThumbRow(
+                    collectionId = row["collection_id"].asTextOrEmpty(),
+                    thumbUrl = listOf(
+                        row["imgbb_thumb_url"].asTextOrEmpty(),
+                        row["link_preview_image_url"].asTextOrEmpty(),
+                        row["imgbb_url"].asTextOrEmpty(),
+                        row["pixvid_url"].asTextOrEmpty(),
+                        row["source_image_url"].asTextOrEmpty(),
+                    ).firstOrNull { it.startsWith("http") }.orEmpty(),
+                )
+            },
+        )
+    }
+
     /** one collection by id, or null when it does not exist */
     suspend fun loadCollection(id: String): Collection? = withContext(Dispatchers.IO) {
         val rows = client().query(LOAD_SQL, listOf(JsonPrimitive(id)))
@@ -190,6 +215,17 @@ class CollectionsRepository(
             select id, name, description, color, image_count, created_at, updated_at
             from public.collections
             order by name asc
+        """.trimIndent()
+
+        val COVER_SQL = """
+            select collection_id, imgbb_thumb_url, link_preview_image_url,
+              imgbb_url, pixvid_url, source_image_url
+            from public.media_items
+            where collection_id is not null
+              and deleted_at is null
+              and left(id, 9) <> '__imgvault_'
+              and coalesce(lower(extra_metadata->>'isVaulted'), 'false') not in ('true', '1', 'yes')
+            order by internal_added_timestamp desc, created_at desc
         """.trimIndent()
 
         val LOAD_SQL = """

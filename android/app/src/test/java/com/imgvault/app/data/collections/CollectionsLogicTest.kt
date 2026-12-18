@@ -243,4 +243,22 @@ class CollectionsLogicTest {
         assertEquals("", collection.description)
         assertEquals("", collection.color)
     }
+
+    @Test
+    fun `cover thumbs group newest first, capped at three, blanks and repeats dropped`() {
+        val rows = listOf(
+            CoverThumbRow("c1", "https://x/1.jpg"),
+            CoverThumbRow("c1", ""),
+            CoverThumbRow("c1", "https://x/2.jpg"),
+            CoverThumbRow("c1", "https://x/1.jpg"),
+            CoverThumbRow("c1", "https://x/3.jpg"),
+            CoverThumbRow("c1", "https://x/4.jpg"),
+            CoverThumbRow("c2", "https://x/9.jpg"),
+            CoverThumbRow("", "https://x/none.jpg"),
+        )
+        val covers = coverThumbsOf(rows)
+        assertEquals(listOf("https://x/1.jpg", "https://x/2.jpg", "https://x/3.jpg"), covers["c1"])
+        assertEquals(listOf("https://x/9.jpg"), covers["c2"])
+        assertEquals(null, covers[""])
+    }
 }

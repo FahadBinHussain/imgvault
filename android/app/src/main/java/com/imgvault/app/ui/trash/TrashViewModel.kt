@@ -79,6 +79,50 @@ class TrashViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Restore every trashed item (the mockup's pinned Restore all).
+     * One failure does not stop the rest; the notice counts what
+     * came back and names how many failed.
+     */
+    fun restoreAll() {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val trashed = repository.loadTrash()
+                var restored = 0
+                var failed = 0
+                for (item in trashed) {
+                    try {
+                        if (repository.restoreFromTrash(item.id)) restored++ else failed++
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        failed++
+                    }
+                }
+                _state.value = TrashUiState.Ready(
+                    repository.loadTrash(),
+                    notice = when {
+                        trashed.isEmpty() -> "Trash is already empty."
+                        failed == 0 -> "$restored item${if (restored == 1) "" else "s"} restored to the gallery."
+                        else -> "$restored restored, $failed could not be restored — they stay in trash."
+                    },
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val items = runCatching { repository.loadTrash() }.getOrNull()
+                if (items != null) {
+                    _state.value = TrashUiState.Ready(items, notice = "Restore all failed: ${error.message}")
+                } else {
+                    _state.value = TrashUiState.Failed(error.message ?: "Restore all failed.")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     fun deleteForever(id: String) {
         viewModelScope.launch {
             _busy.value = true

@@ -113,6 +113,27 @@ object CollectionsLogic {
         if (collectionId.isNullOrEmpty() || wasVaultItem) 0 else 1
 }
 
+/** one cover-thumb candidate row, newest first from the query */
+data class CoverThumbRow(
+    val collectionId: String,
+    val thumbUrl: String,
+)
+
+/**
+ * Group cover candidates into up to [limit] real thumbs per
+ * collection (1.0.67 cards). Blank urls and repeats drop out; the
+ * query's newest-first order is kept.
+ */
+fun coverThumbsOf(rows: List<CoverThumbRow>, limit: Int = 3): Map<String, List<String>> {
+    val byCollection = linkedMapOf<String, MutableList<String>>()
+    for (row in rows) {
+        if (row.collectionId.isEmpty() || row.thumbUrl.isEmpty()) continue
+        val list = byCollection.getOrPut(row.collectionId) { mutableListOf() }
+        if (list.size < limit && row.thumbUrl !in list) list += row.thumbUrl
+    }
+    return byCollection
+}
+
 /** map a `public.collections` row (Neon: text values, column names) to a collection */
 fun Map<String, JsonElement>.toCollection(): Collection =
     Collection(

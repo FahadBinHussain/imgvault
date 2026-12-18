@@ -1,48 +1,50 @@
 package com.imgvault.app.ui.upload
 
+import com.imgvault.app.data.upload.DESTINATION_SHEET_ORDER
 import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.UploadDestination
-import com.imgvault.app.data.upload.destinationForHostKey
+import com.imgvault.app.data.upload.UploadKind
+import com.imgvault.app.data.upload.capabilityLine
 import com.imgvault.app.data.upload.hostKey
+import com.imgvault.app.data.upload.hostSupportsKind
 import com.imgvault.app.data.upload.partitionHostsByUploadLimit
+import com.imgvault.app.data.upload.unsupportedKindReason
+import com.imgvault.app.data.upload.uploadKindOf
 
 /**
- * One host radio in the upload modal: the destination, its label, and
- * why it cannot be picked (null when it can). A host with a blank key
- * is DISABLED with its reason, never hidden — the user sees what is
- * missing instead of wondering where the host went. The same goes for
- * a host whose published cap cannot take this file: the pre-upload
- * partition (`partitionHostsByUploadLimit`) disables it with the cap
- * named, so the pick never starts toward a host that will refuse it.
+ * One host row in the destination sheet: the destination, its label,
+ * its capability line, and why it cannot be picked (null when it
+ * can). A host that cannot take this item's kind, a host with a
+ * blank key, and a host whose published cap cannot take this file
+ * are all DISABLED with the reason named — never hidden (his order
+ * Dec 18: the greying is automatic from the shared item's kind, a
+ * video share greys ImgBB, an image share greys Filemoon).
  */
 data class DestinationOption(
     val destination: UploadDestination,
     val label: String,
+    val capabilityLine: String,
+    val kindSupported: Boolean,
     val disabledReason: String? = null,
 ) {
     val enabled: Boolean get() = disabledReason == null
 }
 
 /**
- * The modal's host list per kind — the order and the labels come from
- * the catalog ([ProviderCatalog], a port of
- * `packages/shared/providerCatalog.js`):
- * images = the catalog's image options, default first, with TeraBox
- * inserted before Telegram (the Android extra — the catalog lists
- * TeraBox as a video host only, and offering it for images is
- * pre-existing Android behaviour, kept, not removed);
- * videos = the catalog's video services in catalog order;
- * anything that is neither image nor video (a document, an audio
- * file) keeps the old TeraBox / Telegram list.
+ * The destination sheet's host list: EVERY host, always, in the
+ * mockup's order ([DESTINATION_SHEET_ORDER]), driven by the one
+ * generalized capability list (`HostCapabilities.kt`, derived from
+ * [ProviderCatalog]). The item's kind decides the greying:
+ * `unknownKind` is a shared link with no file yet (1.0.59) — the
+ * kind is not known, so nothing greys on kind and no cap partition
+ * runs (the worker re-checks with the real file after extraction,
+ * and a picked host that then cannot take it fails loudly there).
+ * A known file's kind comes from its mime/name ([uploadKindOf]);
+ * the `isVideo`/`isImage` booleans stay as the caller's coarse
+ * signal when the mime is blank.
  *
- * `fileSizeBytes` / `fileName` / `mimeType` (0 / "" when the caller
- * does not know the file yet) feed the cap partition: a host that
- * cannot take this file shows disabled with the reason, never hidden.
- * `unknownKind` is a shared link with no file yet (1.0.59): the kind
- * is unknown, so the modal offers EVERY host — the image options
- * first, then the video-only hosts — with no cap partition at all
- * (size 0 / blank mime rejects nothing; the worker re-checks with the
- * real file after extraction).
+ * Reason priority: kind first (the host physically cannot take it),
+ * then the missing key, then the size cap.
  */
 fun destinationsForKind(
     isVideo: Boolean,
@@ -57,18 +59,32 @@ fun destinationsForKind(
     mimeType: String = "",
     unknownKind: Boolean = false,
 ): List<DestinationOption> {
-    // every host the catalog knows, for the cap partition — a host
-    // that cannot take this file is disabled with the cap named.
-    val allDestinations = (ProviderCatalog.IMAGE_UPLOAD_SERVICES + ProviderCatalog.VIDEO_UPLOAD_SERVICES)
-        .mapNotNull { destinationForHostKey(it.key) }
-        .distinct()
-    val rejected = partitionHostsByUploadLimit(
-        allDestinations,
-        fileSizeBytes,
-        fileName,
-        mimeType,
-    ).rejected.associate { it.destination to it.reason }
-    fun capReason(destination: UploadDestination): String? = rejected[destination]
+    val kind = when {
+        unknownKind -> UploadKind.UNKNOWN
+        else -> uploadKindOf(mimeType, fileName).let { detected ->
+            // a nameless/generic-mime share still carries the
+            // caller's coarse signal — trust it over OTHER
+            if (detected != UploadKind.OTHER) detected
+            else if (isVideo) UploadKind.VIDEO
+            else if (isImage) UploadKind.IMAGE
+            else UploadKind.OTHER
+        }
+    }
+
+    // the cap partition over every host — a host that cannot take
+    // this file's SIZE is disabled with the cap named. Kind
+    // rejection inside the partition (Filemoon non-video) is
+    // superseded by the capability reason below, same verdict.
+    val rejected = if (unknownKind) {
+        emptyMap()
+    } else {
+        partitionHostsByUploadLimit(
+            DESTINATION_SHEET_ORDER,
+            fileSizeBytes,
+            fileName,
+            mimeType,
+        ).rejected.associate { it.destination to it.reason }
+    }
 
     fun missingKeyReason(destination: UploadDestination): String? = when (destination) {
         UploadDestination.IMGBB -> if (hasImgbbKey) null else "No ImgBB API key in Settings"
@@ -79,28 +95,17 @@ fun destinationsForKind(
         UploadDestination.TERABOX -> null
     }
 
-    fun optionFor(destination: UploadDestination): DestinationOption {
+    return DESTINATION_SHEET_ORDER.map { destination ->
         val label = ProviderCatalog.serviceForKey(destination.hostKey)?.label ?: destination.name
-        return DestinationOption(
+        val kindReason = unsupportedKindReason(destination, kind)
+        DestinationOption(
             destination = destination,
             label = label,
-            disabledReason = missingKeyReason(destination) ?: capReason(destination),
+            capabilityLine = capabilityLine(destination),
+            kindSupported = hostSupportsKind(destination, kind),
+            disabledReason = kindReason
+                ?: missingKeyReason(destination)
+                ?: rejected[destination],
         )
     }
-
-    // Images: the catalog's image options (default first) with the
-    // Android TeraBox extra slotted in before Telegram.
-    val imageOrder = ProviderCatalog.IMAGE_SOURCE_OPTIONS.map { it.first }.toMutableList()
-    val telegramIndex = imageOrder.indexOf("telegram")
-    if ("terabox" !in imageOrder) {
-        if (telegramIndex >= 0) imageOrder.add(telegramIndex, "terabox") else imageOrder.add("terabox")
-    }
-    val videoOrder = ProviderCatalog.VIDEO_UPLOAD_SERVICES.map { it.key }
-    val keys = when {
-        unknownKind -> (imageOrder + videoOrder).distinct()
-        isImage -> imageOrder
-        isVideo -> videoOrder
-        else -> listOf("terabox", "telegram")
-    }
-    return keys.mapNotNull { destinationForHostKey(it) }.map { optionFor(it) }
 }

@@ -63,6 +63,19 @@ data class MediaItem(
     val faviconUrl: String = "",
     val spzUrl: String = "",
     val deletedAt: String = "",
+    // 1.0.67: the detail screen shows the extension's full field set
+    // (`packages/shared/mediaFieldRegistry.js`); the queries always
+    // selected these columns, the mapper just dropped them. Defaults
+    // keep old cache blobs decoding (missing keys fill defaults).
+    val fileTypeSource: String = "",
+    val creationDateSource: String = "",
+    val lastVisitedAt: String = "",
+    val spzFileSize: Long? = null,
+    val textureUrl: String = "",
+    val textureFileSize: Long? = null,
+    val configJson: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
     val extra: JsonObject = JsonObject(emptyMap()),
 ) {
     /** the image hosts the item actually has links for */
@@ -317,6 +330,59 @@ data class MediaItem(
     val linkTargetUrl: String
         get() = linkUrl.ifEmpty { linkUrlCanonical }
 
+    /** a song: same hosts as video, `isAudio` in extra_metadata separates it */
+    val isAudio: Boolean
+        get() = extra["isAudio"].asBooleanOrFalse() ||
+            fileType.startsWith("audio/") ||
+            kind.trim().lowercase() == "audio"
+
+    /** a 3D scene row (the registry's scene kind: spz link or a model file) */
+    val isScene: Boolean
+        get() = spzUrl.isNotEmpty() || kind.trim().lowercase() == "scene" ||
+            fileType.startsWith("model/")
+
+    /**
+     * The registry kind (`getMediaItemKind` in
+     * `packages/shared/mediaFieldRegistry.js`, the branches a gallery
+     * row can take): link / scene / audio / video / image.
+     */
+    val mediaKind: String
+        get() = when {
+            isLink || linkUrl.isNotEmpty() -> "link"
+            isScene -> "scene"
+            isAudio -> "audio"
+            isVideo || fileType.startsWith("video/") -> "video"
+            else -> "image"
+        }
+
+    /** EXIF entries from extra_metadata, key → value text; empty when none stored */
+    val exifEntries: List<Pair<String, String>>
+        get() {
+            val exif = extra["exifMetadata"].asJsonObjectOrEmpty()
+            return exif.entries
+                .map { (key, value) -> key to value.asTextOrEmpty() }
+                .filter { it.second.isNotEmpty() }
+                .sortedBy { it.first }
+        }
+
+    /**
+     * The AI metadata status line (`extra_metadata.ai`): its stored
+     * status (+ provider/model when present), or "" when no AI
+     * metadata was ever generated — the detail screen says
+     * "Not generated" for the empty case, never invents a status.
+     */
+    val aiStatusLine: String
+        get() {
+            val ai = extra["ai"].asJsonObjectOrEmpty()
+            if (ai.isEmpty()) return ""
+            val status = ai["status"].asTextOrEmpty()
+            val provider = ai["provider"].asTextOrEmpty()
+            val model = ai["model"].asTextOrEmpty()
+            val who = listOf(provider, model).filter { it.isNotEmpty() }.joinToString(" · ")
+            return listOf(status, who).filter { it.isNotEmpty() }.joinToString(" · ")
+                .ifEmpty { "Stored" }
+        }
+
     /** a vaulted item keeps its plaintext columns blank and carries encrypted metadata */
     val isVaulted: Boolean
         get() = extra["isVaulted"].asBooleanOrFalse() ||
@@ -551,6 +617,19 @@ fun Map<String, JsonElement>.toMediaItem(): MediaItem {
         faviconUrl = column("favicon_url").asTextOrEmpty(),
         spzUrl = column("spz_url").asTextOrEmpty(),
         deletedAt = column("deleted_at").asTextOrEmpty(),
+        fileTypeSource = column("file_type_source").asTextOrEmpty()
+            .ifEmpty { extra["fileTypeSource"].asTextOrEmpty() },
+        creationDateSource = column("creation_date_source").asTextOrEmpty()
+            .ifEmpty { extra["creationDateSource"].asTextOrEmpty() },
+        lastVisitedAt = column("last_visited_at").asTextOrEmpty()
+            .ifEmpty { extra["lastVisitedAt"].asTextOrEmpty() },
+        spzFileSize = column("spz_file_size").asLongOrNull(),
+        textureUrl = column("texture_url").asTextOrEmpty()
+            .ifEmpty { extra["textureUrl"].asTextOrEmpty() },
+        textureFileSize = column("texture_file_size").asLongOrNull(),
+        configJson = column("config_json").asTextOrEmpty(),
+        createdAt = column("created_at").asTextOrEmpty(),
+        updatedAt = column("updated_at").asTextOrEmpty(),
         extra = extra,
     )
 }

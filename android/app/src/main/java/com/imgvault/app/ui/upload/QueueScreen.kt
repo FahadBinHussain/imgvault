@@ -3,51 +3,69 @@
 package com.imgvault.app.ui.upload
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,9 +78,20 @@ import androidx.work.WorkManager
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.upload.QueuedUpload
 import com.imgvault.app.data.upload.UploadDestination
+import com.imgvault.app.data.upload.UploadKind
 import com.imgvault.app.data.upload.UploadStatus
 import com.imgvault.app.data.upload.UploadWorker
 import com.imgvault.app.data.upload.extractLinkShare
+import com.imgvault.app.data.upload.hostKey
+import com.imgvault.app.data.upload.uploadKindOf
+import com.imgvault.app.ui.common.BrandCard
+import com.imgvault.app.ui.common.BrandPageBackground
+import com.imgvault.app.ui.common.CircleIconButton
+import com.imgvault.app.ui.common.HostTile
+import com.imgvault.app.ui.common.StatusBad
+import com.imgvault.app.ui.common.StatusOk
+import com.imgvault.app.ui.common.TabPageHeader
+import com.imgvault.app.ui.theme.BrandColors
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -140,17 +169,16 @@ fun QueuedUpload.canUploadFromModal(): Boolean =
     !isLinkOnly || status == UploadStatus.QUEUED || status == UploadStatus.FAILED
 
 /**
- * The upload queue: everything the user shared into the app, waiting.
+ * The upload queue — the approved mockup (1.0.67): header with the
+ * real count, card rows with real states (uploading progress,
+ * failed reason + Retry, done), and the destination pick as a
+ * bottom sheet driven by the one generalized capability list —
+ * hosts that cannot take the shared item's kind are greyed out
+ * automatically with the reason on the row, never hidden.
  *
- * A shared FILE lands here first — it does NOT upload on its own. The
- * user opens the app, taps the item, picks where it goes (TeraBox /
- * Telegram) and whether it goes to the Secret Vault in the modal, and
- * the upload starts in WorkManager, so it keeps going even after the
- * app is killed. A shared REEL / page link waits here the same way
- * (1.0.59) — the app opens straight onto the modal for the first
- * shared item, the user picks the destination BEFORE any download,
- * and only then does the link extract and upload. A failed item keeps
- * its error on screen and can be retried from the same modal.
+ * Behaviour is unchanged: a shared file waits here, the pick happens
+ * before any download (1.0.59), dismissing downloads nothing, the
+ * upload runs in WorkManager.
  */
 @Composable
 fun QueueScreen(
@@ -164,6 +192,7 @@ fun QueueScreen(
     var selected by remember { mutableStateOf<QueuedUpload?>(null) }
     var refreshingSession by remember { mutableStateOf(false) }
     var extracting by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Extraction runs in the ACTIVITY scope, not the screen's: the
@@ -172,7 +201,7 @@ fun QueueScreen(
     // cancel a 37 MB download the moment the user pressed Back.
     val extractionScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
 
-    // A share's first item auto-opens its modal — once. The effect
+    // A share's first item auto-opens its sheet — once. The effect
     // waits until the row shows up in the list (the DataStore Flow
     // lags the enqueue by a frame) and consumes the id, so a rotation
     // or recomposition never re-opens it.
@@ -183,60 +212,101 @@ fun QueueScreen(
         onAutoOpenConsumed()
     }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text("Upload queue") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
+    val uploadingCount = items.count {
+        it.status == UploadStatus.UPLOADING || it.status == UploadStatus.EXTRACTING
+    }
+    val hasFinished = items.any {
+        it.status == UploadStatus.DONE || it.status == UploadStatus.FAILED
+    }
+
+    BrandPageBackground(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+        ) {
+            TabPageHeader(
+                title = "Queue",
+                subtitle = when {
+                    items.isEmpty() -> "Nothing waiting"
+                    uploadingCount > 0 -> "${items.size} items · $uploadingCount uploading"
+                    else -> "${items.size} item${if (items.size == 1) "" else "s"} waiting"
                 },
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
                 actions = {
-                    if (items.any { it.status == UploadStatus.DONE || it.status == UploadStatus.FAILED }) {
-                        TextButton(onClick = viewModel::clearFinished) { Text("Clear finished") }
+                    Box {
+                        CircleIconButton(
+                            icon = Icons.Filled.MoreVert,
+                            description = "More",
+                            onClick = { overflowOpen = true },
+                        )
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Clear finished") },
+                                enabled = hasFinished,
+                                onClick = {
+                                    overflowOpen = false
+                                    viewModel.clearFinished()
+                                },
+                            )
+                        }
                     }
                 },
             )
-        },
-    ) { padding ->
-        if (items.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(Icons.Filled.CloudUpload, contentDescription = null)
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "Nothing queued yet",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Share a photo or video from any app to ImgVault and it " +
-                        "will wait here until you pick where it uploads. " +
-                        "Share a reel link and the app opens straight onto " +
-                        "the pick — the download starts only after you " +
-                        "choose where it goes. Nothing uploads before you choose.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp),
-            ) {
-                items(items, key = { it.id }) { item ->
-                    QueueRow(
-                        item = item,
-                        onClick = { selected = item },
-                        onDelete = { viewModel.remove(item) },
-                        onUploadAnyway = { viewModel.uploadAnyway(item) },
+            if (items.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        Icons.Filled.CloudUpload,
+                        contentDescription = null,
+                        tint = BrandColors.AccentSoft,
+                        modifier = Modifier.size(44.dp),
                     )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Nothing queued yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandColors.OnBackground,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Share a photo or video from any app to ImgVault and it " +
+                            "will wait here until you pick where it uploads. " +
+                            "Share a reel link and the app opens straight onto " +
+                            "the pick — the download starts only after you " +
+                            "choose where it goes. Nothing uploads before you choose.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BrandColors.Muted,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 10.dp,
+                        bottom = 104.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(items, key = { it.id }) { item ->
+                        QueueRow(
+                            item = item,
+                            onClick = { selected = item },
+                            onDelete = { viewModel.remove(item) },
+                            onUploadAnyway = { viewModel.uploadAnyway(item) },
+                        )
+                    }
                 }
             }
         }
@@ -247,7 +317,7 @@ fun QueueScreen(
         // The single path that starts an upload for a row that HAS a
         // file: refresh the TeraBox page context first when the upload
         // writes to TeraBox (or the vault), then enqueue the worker and
-        // close the modal.
+        // close the sheet.
         val beginUpload: (QueuedUpload, UploadDestination, String, Boolean) -> Unit =
             { ready, destination, title, uploadToVault ->
                 if (destination == UploadDestination.TERABOX || uploadToVault) {
@@ -277,7 +347,7 @@ fun QueueScreen(
                     selected = null
                 }
             }
-        UploadModal(
+        UploadSheet(
             item = item,
             telegramAvailable = viewModel.hasTelegramToken,
             imgbbAvailable = viewModel.hasImgbbKey,
@@ -291,15 +361,15 @@ fun QueueScreen(
                 if (item.needsExtractionBeforeUpload()) {
                     // Pre-download pick (1.0.59): the destination is
                     // already picked — extract NOW, then upload to it.
-                    // The modal stays open while extracting (the
+                    // The sheet stays open while extracting (the
                     // EXTRACTING branch shows) and on failure stays open
                     // on the FAILED row (the error branch shows, Upload
                     // retries). `extracting` closes the double-tap
                     // window between the tap and the recomposition that
-                    // hides the Upload button. Dismissing the modal
+                    // hides the Upload button. Dismissing the sheet
                     // without Upload downloads NOTHING — the row stays
                     // QUEUED for a later tap.
-                    if (extracting) return@UploadModal
+                    if (extracting) return@UploadSheet
                     extracting = true
                     selected = item.copy(status = UploadStatus.EXTRACTING, error = "")
                     extractionScope.launch {
@@ -336,97 +406,150 @@ private fun QueueRow(
     onDelete: () -> Unit,
     onUploadAnyway: () -> Unit = {},
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val icon = when {
-                item.mimeType.startsWith("video/") -> Icons.Filled.Movie
-                item.mimeType.startsWith("image/") -> Icons.Filled.Image
-                else -> Icons.Filled.Description
-            }
-            Icon(icon, contentDescription = null)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    item.fileName,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (item.isLinkOnly && item.status == UploadStatus.QUEUED)
-                        "Shared link · from ${item.sourceApp} — tap to pick where it goes"
-                    else "from ${item.sourceApp} · ${formatSize(item.sizeBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            when (item.status) {
-                UploadStatus.DONE -> Icon(
-                    Icons.Filled.CheckCircle,
-                    contentDescription = "Uploaded",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                UploadStatus.FAILED -> Icon(
-                    Icons.Filled.Error,
-                    contentDescription = "Failed",
-                    tint = MaterialTheme.colorScheme.error,
-                )
-                else -> IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Remove")
+    BrandCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val kind = if (item.isLinkOnly) {
+                    UploadKind.UNKNOWN
+                } else {
+                    uploadKindOf(item.mimeType, item.fileName)
+                }
+                val icon = when (kind) {
+                    UploadKind.VIDEO -> Icons.Filled.Movie
+                    UploadKind.IMAGE -> Icons.Filled.Image
+                    UploadKind.AUDIO -> Icons.Filled.MusicNote
+                    UploadKind.UNKNOWN -> Icons.Filled.Link
+                    else -> Icons.Filled.Description
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandColors.SurfaceVariant,
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            icon,
+                            contentDescription = null,
+                            tint = BrandColors.AccentSoft,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.fileName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = BrandColors.OnBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        queueStatusLine(item),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (item.status) {
+                            UploadStatus.FAILED -> StatusBad
+                            UploadStatus.DONE -> StatusOk
+                            else -> BrandColors.Muted
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                when (item.status) {
+                    UploadStatus.DONE -> Icon(
+                        Icons.Filled.CheckCircle,
+                        contentDescription = "Uploaded",
+                        tint = StatusOk,
+                    )
+                    UploadStatus.FAILED -> Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = BrandColors.SurfaceVariant,
+                        modifier = Modifier.clickable(onClick = onClick),
+                    ) {
+                        Text(
+                            "Retry",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BrandColors.OnBackground,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        )
+                    }
+                    else -> IconButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "Remove",
+                            tint = BrandColors.Muted,
+                        )
+                    }
                 }
             }
-        }
-        if (item.status == UploadStatus.EXTRACTING) {
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(
-                "Extracting reel…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (item.status == UploadStatus.UPLOADING) {
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { item.progress / 100f },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                "Uploading… ${item.progress}%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (item.status == UploadStatus.FAILED && item.error.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                item.error,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        if (item.status == UploadStatus.FAILED && item.duplicateBlocked) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onUploadAnyway) {
-                Text("Upload anyway")
+            if (item.status == UploadStatus.EXTRACTING) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = BrandColors.Accent,
+                    trackColor = Color.White.copy(alpha = 0.12f),
+                )
             }
-        }
-        if (item.status == UploadStatus.DONE) {
-            Text(
-                if (item.uploadToVault) "Saved to Secret Vault"
-                else "Uploaded to ${item.destination.name.lowercase()}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (item.status == UploadStatus.UPLOADING) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { item.progress / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = BrandColors.Accent,
+                    trackColor = Color.White.copy(alpha = 0.12f),
+                )
+            }
+            if (item.status == UploadStatus.FAILED && item.duplicateBlocked) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onUploadAnyway) {
+                    Text("Upload anyway")
+                }
+            }
         }
     }
 }
 
-/** where this queued file goes — the same choice the extension's upload modal asks */
+/** the row's second line — the real state, with the reason when it failed */
+private fun queueStatusLine(item: QueuedUpload): String = when (item.status) {
+    UploadStatus.EXTRACTING -> "Extracting from the link…"
+    UploadStatus.UPLOADING ->
+        "Uploading to ${destinationLabel(item.destination)} · ${item.progress}% · " +
+            "${formatSize(item.sizeBytes * item.progress / 100)} / ${formatSize(item.sizeBytes)}"
+    UploadStatus.FAILED ->
+        if (item.error.isNotBlank()) "Failed · ${item.error}" else "Failed"
+    UploadStatus.DONE ->
+        if (item.uploadToVault) "Saved to Secret Vault"
+        else "Uploaded to ${destinationLabel(item.destination)}"
+    UploadStatus.QUEUED ->
+        if (item.isLinkOnly) {
+            "Shared link · from ${item.sourceApp} — tap to pick where it goes"
+        } else {
+            "Waiting · from ${item.sourceApp} · ${formatSize(item.sizeBytes)}"
+        }
+}
+
+private fun destinationLabel(destination: UploadDestination): String =
+    com.imgvault.app.data.model.hostLabel(destination.hostKey)
+
+/**
+ * The destination pick as a bottom sheet — the approved mockup.
+ * Every host is listed; the generalized capability list greys out
+ * the ones that cannot take this item's kind (automatically, from
+ * the shared item), a missing key or an over-cap file greys with
+ * its own reason. The vault toggle + Upload button close the sheet.
+ */
 @Composable
-private fun UploadModal(
+private fun UploadSheet(
     item: QueuedUpload,
     telegramAvailable: Boolean,
     imgbbAvailable: Boolean,
@@ -443,176 +566,255 @@ private fun UploadModal(
     var destination by remember(item.id) { mutableStateOf(item.destination) }
     var uploadToVault by remember(item.id) { mutableStateOf(item.uploadToVault) }
     val canUpload = item.canUploadFromModal()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    AlertDialog(
+    val options = destinationsForKind(
+        isVideo = item.mimeType.startsWith("video/"),
+        isImage = item.mimeType.startsWith("image/"),
+        hasPixvidKey = pixvidAvailable,
+        hasImgbbKey = imgbbAvailable,
+        hasFilemoonKey = filemoonAvailable,
+        hasUdropKeys = udropAvailable,
+        hasTelegramToken = telegramAvailable,
+        fileSizeBytes = if (item.isLinkOnly) 0L else item.sizeBytes,
+        fileName = if (item.isLinkOnly) "" else item.fileName,
+        mimeType = if (item.isLinkOnly) "" else item.mimeType,
+        unknownKind = item.isLinkOnly,
+    )
+    // the picked host must be one that can actually take the item —
+    // a stale default that greys out for this kind moves to the
+    // first host that can, visibly (the radio moves with it)
+    LaunchedEffect(options) {
+        val picked = options.firstOrNull { it.destination == destination }
+        if (picked != null && !picked.enabled) {
+            options.firstOrNull { it.enabled }?.let { destination = it.destination }
+        }
+    }
+    val pickedEnabled = options.firstOrNull { it.destination == destination }?.enabled == true
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Upload to ImgVault") },
-        text = {
-            Column {
-                // A link row has no file yet: its fileName IS the shared
-                // URL (truncated at intake), so show it as the link,
-                // with no fake byte size — the size is the URL's length,
-                // not a file's.
+        sheetState = sheetState,
+        containerColor = Color(0xFF1B0E33),
+        contentColor = BrandColors.OnBackground,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Text(
+                "Upload to",
+                style = MaterialTheme.typography.headlineSmall,
+                color = BrandColors.OnBackground,
+            )
+            Text(
+                sheetSubtitle(item),
+                style = MaterialTheme.typography.bodySmall,
+                color = BrandColors.Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(14.dp))
+            if (item.status == UploadStatus.EXTRACTING) {
                 Text(
-                    item.fileName,
+                    "Extracting the media from this link… the upload " +
+                        "to your picked host starts as soon as the " +
+                        "download finishes.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrandColors.Muted,
+                )
+            } else {
+                if (item.showsLinkError()) {
+                    Text(
+                        "This share was only a link, and no video or image " +
+                            "could be extracted from it — the reason is on the queue " +
+                            "row. A post that needs login needs Facebook logged " +
+                            "in (Settings), then tap Upload below to try again. " +
+                            "Or share the file itself instead.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StatusBad,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandColors.Accent,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+                        focusedContainerColor = Color.White.copy(alpha = 0.05f),
+                        unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                        focusedTextColor = BrandColors.OnBackground,
+                        unfocusedTextColor = BrandColors.OnBackground,
+                        cursorColor = BrandColors.AccentSoft,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(14.dp))
+                for (option in options) {
+                    DestinationRow(
+                        option = option,
+                        selected = destination == option.destination,
+                        selectable = option.enabled && !uploadToVault,
+                        onSelect = {
+                            if (!uploadToVault && option.enabled) {
+                                destination = option.destination
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Move to Secret Vault",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BrandColors.OnBackground,
+                        )
+                        Text(
+                            when {
+                                !vaultUnlocked -> "Unlock the vault in the Vault tab first."
+                                uploadToVault ->
+                                    "Encrypt after upload — stored as an opaque file on TeraBox" +
+                                        if (telegramAvailable) " and Telegram." else "."
+                                else -> "Encrypt after upload"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BrandColors.Muted,
+                        )
+                    }
+                    Switch(
+                        checked = uploadToVault,
+                        onCheckedChange = { if (vaultUnlocked) uploadToVault = it },
+                        enabled = vaultUnlocked,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                if (canUpload) {
+                    Button(
+                        onClick = { onUpload(destination, title, uploadToVault) },
+                        enabled = !refreshingSession && (uploadToVault || pickedEnabled),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF7C3AED),
+                            contentColor = Color.White,
+                            disabledContainerColor = Color(0xFF7C3AED).copy(alpha = 0.4f),
+                            disabledContentColor = Color.White.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp),
+                    ) {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null)
+                        Text(
+                            if (refreshingSession) "Refreshing session…" else "Upload",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(onClick = onDelete) { Text("Delete", color = StatusBad) }
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                }
+                Text(
+                    "The upload runs in the background and keeps going even " +
+                        "if the app is closed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandColors.Faint,
+                )
+            }
+        }
+    }
+}
+
+/** "Shared link · instagram.com/reel/… · video" / "photo.jpg · 2.1 MB · image" */
+private fun sheetSubtitle(item: QueuedUpload): String {
+    return if (item.isLinkOnly) {
+        val url = item.sourceText.trim().ifEmpty { item.fileName }
+        val short = url.removePrefix("https://").removePrefix("http://")
+            .removePrefix("www.")
+        "Shared link · ${short.take(48)}"
+    } else {
+        val kind = uploadKindOf(item.mimeType, item.fileName)
+        "${item.fileName} · ${formatSize(item.sizeBytes)} · ${kind.label.lowercase()}"
+    }
+}
+
+/**
+ * One host row in the sheet: letter tile, name, capability line (or
+ * the greyed reason), radio. A greyed host is visibly dimmed whole —
+ * tile, text and radio — never hidden.
+ */
+@Composable
+private fun DestinationRow(
+    option: DestinationOption,
+    selected: Boolean,
+    selectable: Boolean,
+    onSelect: () -> Unit,
+) {
+    val greyed = !option.enabled
+    val isSelected = selected && option.enabled
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (isSelected) {
+            BrandColors.DeepPurple.copy(alpha = 0.45f)
+        } else {
+            Color.White.copy(alpha = 0.04f)
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 68.dp)
+            .border(
+                1.dp,
+                if (isSelected) BrandColors.Accent else Color.White.copy(alpha = 0.09f),
+                RoundedCornerShape(18.dp),
+            )
+            .clickable(enabled = selectable, onClick = onSelect),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            HostTile(hostKey = option.destination.hostKey, greyed = greyed)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    option.label,
                     style = MaterialTheme.typography.titleSmall,
+                    color = if (greyed) BrandColors.Faint else BrandColors.OnBackground,
+                )
+                Text(
+                    option.disabledReason ?: option.capabilityLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (greyed) BrandColors.Faint.copy(alpha = 0.8f) else BrandColors.Muted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    if (item.isLinkOnly) "Shared link · from ${item.sourceApp}"
-                    else "${formatSize(item.sizeBytes)} · from ${item.sourceApp}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                if (item.status == UploadStatus.EXTRACTING) {
-                    Text(
-                        "Extracting the media from this link… the upload " +
-                            "to your picked host starts as soon as the " +
-                            "download finishes.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    if (item.showsLinkError()) {
-                        Text(
-                            "This share was only a link, and no video or image " +
-                                "could be extracted from it — the reason is on the queue " +
-                                "row. A post that needs login needs Facebook logged " +
-                                "in (Settings), then tap Upload below to try again. " +
-                                "Or share the file itself instead.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Title") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Upload to Secret Vault", style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                if (vaultUnlocked) "Encrypts the file and stores it hidden in the Secret Vault."
-                                else "Unlock the vault in the Vault tab first.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = uploadToVault,
-                            onCheckedChange = { if (vaultUnlocked) uploadToVault = it },
-                            enabled = vaultUnlocked,
-                        )
-                    }
-                    if (uploadToVault) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Stored as an opaque encrypted file on TeraBox" +
-                                if (telegramAvailable) " and Telegram." else " (Telegram copy needs a bot token in Settings).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text("Upload to", style = MaterialTheme.typography.labelLarge)
-                    // The host list is kind-aware (the extension's
-                    // catalog: images pixvid/imgbb/telegram, videos
-                    // filemoon/udrop/terabox/telegram — plus TeraBox for
-                    // images, pre-existing on Android). A host with a
-                    // blank key shows disabled with its reason. A link
-                    // row has no file yet, so the kind is unknown: every
-                    // host is offered, with no size or mime to partition
-                    // on (the worker re-checks with the real file after
-                    // extraction, and the picked host failing there fails
-                    // loudly with the reason).
-                    val options = destinationsForKind(
-                        isVideo = item.mimeType.startsWith("video/"),
-                        isImage = item.mimeType.startsWith("image/"),
-                        hasPixvidKey = pixvidAvailable,
-                        hasImgbbKey = imgbbAvailable,
-                        hasFilemoonKey = filemoonAvailable,
-                        hasUdropKeys = udropAvailable,
-                        hasTelegramToken = telegramAvailable,
-                        fileSizeBytes = if (item.isLinkOnly) 0L else item.sizeBytes,
-                        fileName = if (item.isLinkOnly) "" else item.fileName,
-                        mimeType = if (item.isLinkOnly) "" else item.mimeType,
-                        unknownKind = item.isLinkOnly,
-                    )
-                    for (option in options) {
-                        DestinationRow(
-                            label = option.label,
-                            note = option.disabledReason,
-                            selected = destination == option.destination,
-                            enabled = option.enabled && !uploadToVault,
-                            onSelect = { if (!uploadToVault && option.enabled) destination = option.destination },
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "The upload runs in the background and keeps going even " +
-                            "if the app is closed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
-        },
-        confirmButton = {
-            if (canUpload) {
-                Button(
-                    onClick = { onUpload(destination, title, uploadToVault) },
-                    enabled = !refreshingSession,
-                ) {
-                    Text(if (refreshingSession) "Refreshing session…" else "Upload")
-                }
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(onClick = onDelete) { Text("Delete") }
-                TextButton(onClick = onDismiss) { Text("Close") }
-            }
-        },
-    )
-}
-
-/** One host radio in the upload modal: a label, an optional "why it is off" note, and the radio. */
-@Composable
-private fun DestinationRow(
-    label: String,
-    note: String?,
-    selected: Boolean,
-    enabled: Boolean,
-    onSelect: () -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable { if (enabled) onSelect() },
-    ) {
-        RadioButton(
-            selected = selected,
-            onClick = { if (enabled) onSelect() },
-            enabled = enabled,
-        )
-        Column {
-            Text(label)
-            if (note != null) {
-                Text(
-                    note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            RadioButton(
+                selected = isSelected,
+                onClick = { if (selectable) onSelect() },
+                enabled = selectable,
+                colors = RadioButtonDefaults.colors(
+                    selectedColor = BrandColors.AccentSoft,
+                    unselectedColor = BrandColors.Faint,
+                    disabledSelectedColor = BrandColors.Faint,
+                    disabledUnselectedColor = BrandColors.Faint.copy(alpha = 0.5f),
+                ),
+            )
         }
     }
 }

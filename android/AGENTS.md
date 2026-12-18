@@ -1841,3 +1841,76 @@ cheaply in Settings and no auto-delete exists; the row opens Trash.
 **Trap:** the collected `cookieSyncStatus` String flow shadows the
 pure `cookieSyncStatus(summary, now)` function — the screen collects
 it as `cookieSyncText`. Keep it that way.
+
+## 1.0.67 — remaining pages: vault, queue sheet, detail, trash, collections (2026-12-18)
+
+**What:** all remaining approved mockups built in one release, same
+design language as gallery/settings. Shared chrome lives in
+`ui/common/PageChrome.kt` (gradient + glow, real-icon tab header,
+back-circle pushed header, section labels, grouped card, host
+letter tiles) — one copy, every page draws it.
+
+**Vault:** locked = full-password entry (letters/symbols, NOT a
+numeric PIN — his correction), eye toggle, lock tile, REAL row
+count (`VaultRepository.countVaultItems`, counts rows, decrypts
+nothing; a failed read shows no count, never a made-up one).
+Unlocked = Secret Vault header + lock action, search pill, kind
+chips with real counts, the shared justified grid. Unlock/move
+logic untouched.
+
+**Queue + destination sheet:** card rows with real states; the pick
+is a bottom sheet driven by ONE generalized capability list
+(`data/upload/HostCapabilities.kt`), DERIVED from `ProviderCatalog`
+(image = catalog image services + TeraBox Android extra; video =
+catalog video services; audio = catalog audio services; 3D =
+`threeDHost`). Every host always listed; a host that cannot take
+the shared item's kind greys out AUTOMATICALLY (his example: share
+a video → ImgBB greyed) with the reason on the row ("Image only ·
+can't take this video"), never hidden. Reason priority: kind >
+missing key > size cap. A stale picked host that greys out moves
+the radio to the first host that can take it. Unknown-kind link
+rows grey nothing (1.0.59 pre-download pick unchanged; dismiss
+downloads nothing).
+**Code-reality corrections vs the mockup:** Pixvid is an IMAGE host
+(`PixvidUploader.uploadImage`) — the mockup greyed it for an image,
+wrong; uDrop is video/audio/3D with no image leg. Capability sets:
+TeraBox + Telegram image/video/audio/3D, ImgBB + Pixvid image-only,
+Filemoon video-only, uDrop video/audio/3D. Settings' Pixvid editor
+subtitle said "Video host" — fixed to "Image host".
+
+**Detail:** scroll page, media card at the item's aspect (link
+items natural height, never clipped), served-by + duration pills,
+title/description/chips, tags + collection (Change wired), host
+copies with per-host detail (TeraBox path + fs_id, Telegram
+message id, watch+direct; missing host = Missing row), source,
+file & dates, technical (ID/kind/hashes/EXIF/vault/AI). Field set
+= `packages/shared/mediaFieldRegistry.js`; mapping is pure in
+`ui/gallery/DetailFields.kt`, pinned by `DetailFieldsTest`.
+`MediaItem` gained the columns the queries always selected but the
+mapper dropped (fileTypeSource, creationDateSource, lastVisitedAt,
+spz/texture sizes, configJson, createdAt, updatedAt) — defaults
+keep old cache blobs decoding. Display depth only: description/tag
+editing and missing-host re-upload are NOT wired on Android
+(parity gap), so no Edit/Add/Retry affordance is drawn for them;
+per-host open + download are real. In-pane Download button
+removed — host-copy rows carry per-host download.
+
+**Trash:** card rows, deleted date, per-item restore/delete,
+Restore all (new, counts failures loudly) + Empty trash pinned.
+**No days-left countdown:** no auto-delete/retention rule exists
+anywhere in the data (checked extension/web/Android Dec 18), so
+the mockup's "28 days left" would be a fake — the header says
+items stay until deleted forever. Host-cleanup delete unchanged.
+
+**Collections:** two-column cards, cover collage of up to three
+REAL item thumbs (`CollectionsRepository.coverThumbs`, one query,
+vaulted rows excluded; none = folder mark, never a fake picture),
+name + real count, dashed New collection card, rename/delete on
+the card overflow. CRUD untouched.
+
+**Tests:** `HostCapabilitiesTest` (4), `DetailFieldsTest` (7),
+`UploadDestinationsTest` reworked for all-hosts-greyed (image/
+video/audio/3D greying, capability lines), `CollectionsLogicTest`
++1 (cover grouping). CI is the verifier; live proof is each page
+matching its mockup on his phone, a video share greying ImgBB in
+the sheet, and the vault count reading real.

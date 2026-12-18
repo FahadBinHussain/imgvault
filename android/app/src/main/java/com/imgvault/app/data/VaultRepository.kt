@@ -174,6 +174,17 @@ class VaultRepository(
         )
     }
 
+    /**
+     * How many vault rows exist — the locked screen's real count
+     * (1.0.67 mockup: "192 items · encrypted on this device"). The
+     * count needs no key: it counts rows, it decrypts nothing. Same
+     * row rule as [VAULT_SQL].
+     */
+    suspend fun countVaultItems(): Int = withContext(Dispatchers.IO) {
+        val row = client().query(COUNT_SQL).firstOrNull()
+        row?.get("count").asTextOrEmpty().toIntOrNull() ?: 0
+    }
+
     fun lock() {
         inMemoryKey = null
         // drop any key a 1.0.8/1.0.9 build stored, so the old persisted key
@@ -537,6 +548,21 @@ class VaultRepository(
                 or extra_metadata->>'vaultHosts' is not null
               )
             order by internal_added_timestamp desc, created_at desc
+        """.trimIndent()
+
+        /** the locked screen's count — same row rule as [VAULT_SQL], no decryption */
+        val COUNT_SQL = """
+            select count(*) as count
+            from public.media_items
+            where deleted_at is null
+              and left(id, 9) <> '__imgvault_'
+              and coalesce(extra_metadata->>'systemType', '') <> 'secretVaultConfig'
+              and (
+                extra_metadata->>'isVaulted' = 'true'
+                or extra_metadata->>'encryptedMetadata' is not null
+                or extra_metadata->>'vaultHost' is not null
+                or extra_metadata->>'vaultHosts' is not null
+              )
         """.trimIndent()
 
         /** the vault configuration the extension writes into its own row */

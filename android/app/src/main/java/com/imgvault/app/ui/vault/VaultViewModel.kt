@@ -41,6 +41,14 @@ class VaultViewModel : ViewModel() {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /**
+     * The real vault row count for the locked screen (null = not
+     * read yet, or the read failed — the screen then shows no count
+     * rather than a made-up one).
+     */
+    private val _itemCount = MutableStateFlow<Int?>(null)
+    val itemCount: StateFlow<Int?> = _itemCount.asStateFlow()
+
     /** the decrypted previews, by item id */
     private val _previews = MutableStateFlow<Map<String, VaultPreview>>(emptyMap())
     val previews: StateFlow<Map<String, VaultPreview>> = _previews.asStateFlow()
@@ -53,6 +61,20 @@ class VaultViewModel : ViewModel() {
 
     init {
         load()
+        refreshCount()
+    }
+
+    /** read the locked screen's count; a failure leaves it unknown, never fake */
+    fun refreshCount() {
+        viewModelScope.launch {
+            _itemCount.value = try {
+                repository.countVaultItems()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                null
+            }
+        }
     }
 
     /** read the vault rows when a master key is around (it survives a restart) */
@@ -123,6 +145,7 @@ class VaultViewModel : ViewModel() {
         _items.value = emptyList()
         _previews.value = emptyMap()
         _locked.value = true
+        refreshCount()
     }
 
     /**
@@ -189,6 +212,7 @@ class VaultViewModel : ViewModel() {
     /** show what was loaded and say how many items could not be read */
     private fun apply(result: VaultLoadResult) {
         _items.value = result.items
+        _itemCount.value = result.total
         _locked.value = false
         _error.value = unreadableMessage(result.failed, result.total)
     }

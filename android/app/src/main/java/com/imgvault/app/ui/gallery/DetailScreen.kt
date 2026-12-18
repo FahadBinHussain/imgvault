@@ -10,29 +10,45 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,13 +56,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +76,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -81,6 +98,16 @@ import com.imgvault.app.data.link.LinkPreviewRefreshResult
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.data.model.hostLabel
+import com.imgvault.app.ui.common.BrandCard
+import com.imgvault.app.ui.common.BrandPageBackground
+import com.imgvault.app.ui.common.CardDivider
+import com.imgvault.app.ui.common.CircleIconButton
+import com.imgvault.app.ui.common.HostTile
+import com.imgvault.app.ui.common.PushedPageHeader
+import com.imgvault.app.ui.common.SectionLabel
+import com.imgvault.app.ui.common.StatusBad
+import com.imgvault.app.ui.common.StatusOk
+import com.imgvault.app.ui.theme.BrandColors
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -191,50 +218,75 @@ fun DetailScreen(
         }.getOrDefault(emptyList())
     }
 
-    val title = when (val current = state) {
-        is DetailLoadState.Ready -> current.item.title.ifBlank { "Item" }
-        else -> "Item"
-    }
+    val readyItem = (state as? DetailLoadState.Ready)?.item
+    var overflowOpen by remember { mutableStateOf(false) }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text(title) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
+    BrandPageBackground(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+        ) {
+            PushedPageHeader(
+                title = readyItem?.let { detailKindLabel(it) } ?: "Item",
+                subtitle = readyItem?.let {
+                    formatAddedLine(it.internalAddedTimestamp.ifEmpty { it.createdAt })
+                }.orEmpty(),
+                onBack = onBack,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
                 actions = {
-                    // Move to trash, not a hard delete — the item stays
-                    // recoverable until it is deleted forever from Trash.
-                    if (state is DetailLoadState.Ready) {
-                        IconButton(onClick = { showAssign = true }) {
-                            Icon(Icons.Filled.Folder, contentDescription = "Assign to collection")
-                        }
-                        IconButton(onClick = { showMoveToVault = true }) {
-                            Icon(Icons.Filled.Lock, contentDescription = "Move to vault")
-                        }
-                        IconButton(onClick = { showDelete = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Move to trash")
+                    if (readyItem != null) {
+                        Box {
+                            CircleIconButton(
+                                icon = Icons.Filled.MoreVert,
+                                description = "More",
+                                onClick = { overflowOpen = true },
+                            )
+                            DropdownMenu(
+                                expanded = overflowOpen,
+                                onDismissRequest = { overflowOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Assign to collection") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Folder, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        showAssign = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move to vault") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Lock, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        showMoveToVault = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move to trash") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Delete, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        showDelete = true
+                                    },
+                                )
+                            }
                         }
                     }
                 },
             )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
             when (val current = state) {
                 DetailLoadState.Loading -> Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(color = BrandColors.Accent)
                 }
 
                 DetailLoadState.Missing -> DetailMessage(
@@ -254,38 +306,82 @@ fun DetailScreen(
                     val onDownload: (String, String) -> Unit = { url, key ->
                         startDownload(item, url, key)
                     }
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp),
                     ) {
-                        when {
-                            item.isLink -> LinkPane(
-                                item = item,
-                                onReload = { reloadKey++ },
-                            )
-
-                            item.isVideo -> VideoPane(
-                                item = item,
-                                provider = hosts.video,
-                                onDownload = onDownload,
-                            )
-
-                            else -> ZoomableImage(
-                                item = item,
-                                provider = hosts.image,
-                                onDownload = onDownload,
-                            )
-                        }
-                    }
-                    if (!item.isLink) {
-                        DownloadStatusRow(state = downloadState)
-                        ItemInfo(
+                        Spacer(Modifier.height(8.dp))
+                        DetailMediaCard(
                             item = item,
                             hosts = hosts,
-                            collectionName = collections.find { it.id == item.collectionId }?.name,
-                            onAssign = { showAssign = true },
+                            onDownload = onDownload,
+                            onReload = { reloadKey++ },
                         )
+                        DownloadStatusRow(state = downloadState)
+                        DetailSections(
+                            item = item,
+                            collection = collections.find { it.id == item.collectionId },
+                            onAssign = { showAssign = true },
+                            onDownload = onDownload,
+                        )
+                        Spacer(Modifier.height(18.dp))
+                    }
+                    // pinned actions — the mockup's bottom pair
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                    ) {
+                        Button(
+                            onClick = { showMoveToVault = true },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.08f),
+                                contentColor = BrandColors.OnBackground,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .border(
+                                    1.dp,
+                                    Color.White.copy(alpha = 0.12f),
+                                    RoundedCornerShape(18.dp),
+                                ),
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null)
+                            Text(
+                                "Move to vault",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        Button(
+                            onClick = { showDelete = true },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF4C1D2E),
+                                contentColor = Color(0xFFFDA4AF),
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .border(
+                                    1.dp,
+                                    Color(0xFFF43F5E).copy(alpha = 0.35f),
+                                    RoundedCornerShape(18.dp),
+                                ),
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null)
+                            Text(
+                                "Trash",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -575,27 +671,6 @@ private fun ZoomableImage(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
-        if (link != null && url.isNotEmpty()) {
-            DownloadButtonRow(
-                onDownload = { onDownload(url, link.sourceKey) },
-            )
-        }
-    }
-}
-
-/** the Download button under the media pane — the original file, not a thumb */
-@Composable
-private fun DownloadButtonRow(onDownload: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedButton(onClick = onDownload) {
-            Icon(Icons.Filled.Download, contentDescription = null)
-            Text("Download", modifier = Modifier.padding(start = 4.dp))
-        }
     }
 }
 
@@ -739,7 +814,6 @@ private fun VideoPane(
                     retryKey++
                 },
             )
-            DownloadButtonRow(onDownload = { onDownload(effectiveUrl, current.sourceKey) })
         }
     }
 }
@@ -1102,7 +1176,7 @@ private fun LinkPane(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
+                    .heightIn(max = 320.dp),
                 onError = {
                     previewFailed = true
                     healPreview(previewUrl)
@@ -1114,7 +1188,6 @@ private fun LinkPane(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
                     .padding(vertical = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1166,59 +1239,366 @@ private fun LinkPane(
     }
 }
 
+/**
+ * The media card: the player/image/link pane in a rounded frame at
+ * the item's own aspect, with the served-by pill (the host that
+ * actually answered, never silently another host's file) and the
+ * duration pill for video.
+ */
 @Composable
-private fun ItemInfo(
+private fun DetailMediaCard(
     item: MediaItem,
     hosts: HostDefaults,
-    collectionName: String?,
-    onAssign: () -> Unit,
+    onDownload: (url: String, sourceKey: String) -> Unit,
+    onReload: () -> Unit,
 ) {
-    val servingHost = if (item.isVideo) {
-        item.displayVideo(hosts.video)?.sourceKey
-    } else {
-        item.displayImage(hosts.image)?.sourceKey
+    val servingHost = when {
+        item.isLink -> null
+        item.isVideo || item.isAudio -> item.displayVideo(hosts.video)?.sourceKey
+        else -> item.displayImage(hosts.image)?.sourceKey
     }
-    val availableHosts = if (item.isVideo) item.videoHosts.keys else item.imageHosts.keys
-
-    Column(
+    if (item.isLink) {
+        // a link pane is text + preview + button — natural height in
+        // a card, never clipped into a media aspect box
+        BrandCard {
+            LinkPane(item = item, onReload = onReload)
+        }
+        return
+    }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .aspectRatio(item.aspectRatio.coerceIn(0.65f, 1.8f))
+            .clip(RoundedCornerShape(20.dp))
+            .background(BrandColors.SurfaceVariant),
     ) {
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
-        if (item.description.isNotBlank()) {
-            Text(
-                text = item.description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        when {
+            item.isVideo || item.isAudio -> VideoPane(
+                item = item,
+                provider = hosts.video,
+                onDownload = onDownload,
+            )
+            else -> ZoomableImage(
+                item = item,
+                provider = hosts.image,
+                onDownload = onDownload,
             )
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "Collection: ${collectionName ?: "none"}",
-                style = MaterialTheme.typography.labelMedium,
-            )
-            TextButton(onClick = onAssign) {
-                Text(if (item.collectionId != null) "Change collection" else "Add to collection")
+        if (servingHost != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF0C0518).copy(alpha = 0.62f),
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = "Served by ${hostLabel(servingHost)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
             }
         }
+        if ((item.isVideo || item.isAudio) && item.durationLabel.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF0C0518).copy(alpha = 0.62f),
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = item.durationLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Everything under the media — the extension's full field set
+ * (1.0.67): title, description, meta chips, tags + collection,
+ * host copies with per-host detail, source, file & dates,
+ * technical. Display depth only: description/tag editing is not
+ * wired on Android yet (parity gap), so no Edit/Add affordance is
+ * drawn for it; collection Change is wired and stays.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailSections(
+    item: MediaItem,
+    collection: Collection?,
+    onAssign: () -> Unit,
+    onDownload: (url: String, sourceKey: String) -> Unit,
+) {
+    val context = LocalContext.current
+    Spacer(Modifier.height(16.dp))
+    Text(
+        text = item.title.ifBlank { item.fileName.ifBlank { "Untitled" } },
+        style = MaterialTheme.typography.headlineSmall,
+        color = BrandColors.OnBackground,
+    )
+    if (item.description.isNotBlank()) {
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = "Served by: ${servingHost ?: "no host"}",
-            style = MaterialTheme.typography.labelMedium,
+            text = item.description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = BrandColors.Muted,
         )
-        if (availableHosts.isNotEmpty()) {
+    }
+    Spacer(Modifier.height(12.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        detailChips(item).forEach { chip ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.06f),
+                modifier = Modifier.border(
+                    1.dp,
+                    Color.White.copy(alpha = 0.1f),
+                    RoundedCornerShape(16.dp),
+                ),
+            ) {
+                Text(
+                    text = chip,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFFD9CDF2),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+
+    SectionLabel("Tags & collection")
+    BrandCard {
+        Column(modifier = Modifier.padding(14.dp)) {
+            if (item.tags.isEmpty()) {
+                Text(
+                    text = "No tags",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrandColors.Faint,
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item.tags.forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = BrandColors.SurfaceVariant,
+                        ) {
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = BrandColors.OnBackground,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(13.dp),
+                    color = BrandColors.SurfaceVariant,
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Folder,
+                            contentDescription = null,
+                            tint = BrandColors.AccentSoft,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = collection?.name ?: "No collection",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = BrandColors.OnBackground,
+                    )
+                    Text(
+                        text = if (collection != null) {
+                            "Collection · ${collection.imageCount} items"
+                        } else {
+                            "Not in a collection"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandColors.Muted,
+                    )
+                }
+                TextButton(onClick = onAssign) {
+                    Text(
+                        if (item.collectionId != null) "Change" else "Add",
+                        color = BrandColors.AccentSoft,
+                    )
+                }
+            }
+        }
+    }
+
+    val hostCopies = detailHostCopies(item)
+    if (hostCopies.isNotEmpty()) {
+        SectionLabel("Host copies")
+        BrandCard {
+            hostCopies.forEachIndexed { index, copy ->
+                if (index > 0) CardDivider(startIndentDp = 68)
+                HostCopyRowView(
+                    copy = copy,
+                    onOpen = { openExternalUrl(context, copy.openUrl) },
+                    onDownload = { onDownload(copy.downloadUrl, copy.key) },
+                )
+            }
+        }
+    }
+
+    val sourceRows = detailSourceRows(item)
+    if (sourceRows.isNotEmpty()) {
+        SectionLabel("Source")
+        BrandCard {
+            sourceRows.forEachIndexed { index, row ->
+                if (index > 0) CardDivider()
+                DetailRowView(row = row, onOpen = { openExternalUrl(context, row.openUrl) })
+            }
+        }
+    }
+
+    SectionLabel("File & dates")
+    BrandCard {
+        detailFileRows(item).forEachIndexed { index, row ->
+            if (index > 0) CardDivider()
+            DetailRowView(row = row, onOpen = { openExternalUrl(context, row.openUrl) })
+        }
+    }
+
+    SectionLabel("Technical")
+    BrandCard {
+        detailTechnicalRows(item).forEachIndexed { index, row ->
+            if (index > 0) CardDivider()
+            DetailRowView(row = row, onOpen = {})
+        }
+    }
+}
+
+@Composable
+private fun HostCopyRowView(
+    copy: HostCopyRow,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        HostTile(hostKey = copy.key, greyed = !copy.stored)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Hosts with a link: ${availableHosts.joinToString(", ")}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = copy.label,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (copy.stored) BrandColors.OnBackground else BrandColors.Faint,
+            )
+            Text(
+                text = copy.statusLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (copy.stored) StatusOk else StatusBad,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            if (copy.detailLine.isNotEmpty()) {
+                Text(
+                    text = copy.detailLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandColors.Faint,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (copy.openUrl.isNotEmpty()) {
+            DetailActionButton(
+                icon = Icons.Filled.OpenInNew,
+                description = "Open on ${copy.label}",
+                onClick = onOpen,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        if (copy.downloadUrl.isNotEmpty()) {
+            DetailActionButton(
+                icon = Icons.Filled.Download,
+                description = "Download from ${copy.label}",
+                onClick = onDownload,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(13.dp),
+        color = Color.White.copy(alpha = 0.06f),
+        modifier = Modifier
+            .size(42.dp)
+            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(13.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                icon,
+                contentDescription = description,
+                tint = Color(0xFFE9DEFC),
+                modifier = Modifier.size(19.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailRowView(row: DetailRow, onOpen: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = row.label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = BrandColors.Faint,
+            modifier = Modifier.width(118.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = row.value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = BrandColors.OnBackground,
+            )
+            if (row.note.isNotEmpty()) {
+                Text(
+                    text = row.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandColors.Faint,
+                )
+            }
+        }
+        if (row.openUrl.isNotEmpty()) {
+            DetailActionButton(
+                icon = Icons.Filled.Link,
+                description = "Open ${row.label}",
+                onClick = onOpen,
             )
         }
     }

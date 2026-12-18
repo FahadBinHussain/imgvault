@@ -15,7 +15,12 @@ sealed interface CollectionsUiState {
     data object Loading : CollectionsUiState
 
     /** the collections, A–Z; [notice] is a one-shot line (the result of the last action) */
-    data class Ready(val collections: List<Collection>, val notice: String? = null) : CollectionsUiState
+    data class Ready(
+        val collections: List<Collection>,
+        val notice: String? = null,
+        /** cover thumbs per collection id (real item thumbs, up to 3) */
+        val covers: Map<String, List<String>> = emptyMap(),
+    ) : CollectionsUiState
 
     data class Failed(val message: String) : CollectionsUiState
 }
@@ -39,11 +44,18 @@ class CollectionsViewModel : ViewModel() {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    /** the list + its cover thumbs; a cover failure never blanks the list */
+    private suspend fun ready(notice: String? = null): CollectionsUiState.Ready {
+        val collections = repository.listCollections()
+        val covers = runCatching { repository.coverThumbs() }.getOrDefault(emptyMap())
+        return CollectionsUiState.Ready(collections, notice = notice, covers = covers)
+    }
+
     fun load() {
         viewModelScope.launch {
             _state.value = CollectionsUiState.Loading
             try {
-                _state.value = CollectionsUiState.Ready(repository.listCollections())
+                _state.value = ready()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -59,11 +71,7 @@ class CollectionsViewModel : ViewModel() {
             _busy.value = true
             try {
                 val created = repository.createCollection(name, description)
-                val collections = repository.listCollections()
-                _state.value = CollectionsUiState.Ready(
-                    collections,
-                    notice = "Collection \"${created.name}\" created.",
-                )
+                _state.value = ready(notice = "Collection \"${created.name}\" created.")
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -84,11 +92,7 @@ class CollectionsViewModel : ViewModel() {
             _busy.value = true
             try {
                 val renamed = repository.renameCollection(id, name)
-                val collections = repository.listCollections()
-                _state.value = CollectionsUiState.Ready(
-                    collections,
-                    notice = "Renamed to \"${renamed.name}\".",
-                )
+                _state.value = ready(notice = "Renamed to \"${renamed.name}\".")
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -109,9 +113,7 @@ class CollectionsViewModel : ViewModel() {
             _busy.value = true
             try {
                 val unassigned = repository.deleteCollection(id)
-                val collections = repository.listCollections()
-                _state.value = CollectionsUiState.Ready(
-                    collections,
+                _state.value = ready(
                     notice = "Collection \"$name\" deleted — $unassigned item${if (unassigned == 1) "" else "s"} kept in the gallery, unassigned.",
                 )
             } catch (error: CancellationException) {

@@ -690,7 +690,7 @@ private fun SettingsEditor(
         SettingsPage.TELEGRAM -> "Telegram" to "Bot token and channel"
         SettingsPage.FILEMOON -> "Filemoon" to "Video host API key"
         SettingsPage.UDROP -> "uDrop" to "Both API keys"
-        SettingsPage.PIXVID -> "Pixvid" to "Video host API key"
+        SettingsPage.PIXVID -> "Pixvid" to "Image host API key"
         SettingsPage.IMGBB -> "ImgBB" to "Image host API key"
         SettingsPage.FACEBOOK -> "Facebook" to "Login for restricted reels"
         SettingsPage.COOKIE_SYNC -> "Cookie sync" to "Browser cookies from the extension"

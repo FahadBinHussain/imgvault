@@ -1,35 +1,45 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package com.imgvault.app.ui.collections
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,18 +48,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import com.imgvault.app.data.collections.Collection
+import com.imgvault.app.ui.common.BrandPageBackground
+import com.imgvault.app.ui.common.CircleIconButton
+import com.imgvault.app.ui.common.PushedPageHeader
+import com.imgvault.app.ui.common.StatusBad
+import com.imgvault.app.ui.theme.BrandColors
 
 /**
- * The collections list.
- *
- * Each row names the collection and how many items it holds (the stored
- * `image_count`, kept by the item operations — trash, restore, assign).
- * Tapping a row opens the collection in the gallery, scoped to that
- * collection's items, with a banner and a way back to all items.
+ * The collections page — the approved mockup (1.0.67): two-column
+ * cards, a cover collage of up to three REAL item thumbs (one big,
+ * two stacked), name + real count, and a dashed New collection card
+ * as the create affordance. Rename/delete live on each card's
+ * overflow — the CRUD itself is untouched.
  */
 @Composable
 fun CollectionsScreen(
@@ -67,114 +90,100 @@ fun CollectionsScreen(
 
     LaunchedEffect(Unit) { viewModel.load() }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text("Collections") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showCreate = true }, enabled = !busy) {
-                        Icon(Icons.Filled.Add, contentDescription = "New collection")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Box(
+    val ready = state as? CollectionsUiState.Ready
+    val totalItems = ready?.collections?.sumOf { it.imageCount } ?: 0
+
+    BrandPageBackground(modifier = modifier) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .statusBarsPadding(),
         ) {
+            PushedPageHeader(
+                title = "Collections",
+                subtitle = if (ready == null) {
+                    ""
+                } else {
+                    "${ready.collections.size} collection" +
+                        "${if (ready.collections.size == 1) "" else "s"} · $totalItems items"
+                },
+                onBack = onBack,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
+                actions = {
+                    CircleIconButton(
+                        icon = Icons.Filled.Add,
+                        description = "New collection",
+                        onClick = { showCreate = true },
+                        enabled = !busy,
+                    )
+                },
+            )
             when (val current = state) {
-                CollectionsUiState.Loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                CollectionsUiState.Loading -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = BrandColors.Accent)
+                }
 
                 is CollectionsUiState.Failed -> Column(
                     modifier = Modifier
-                        .align(Alignment.Center)
+                        .fillMaxSize()
                         .padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(text = "The collections could not be loaded", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "The collections could not be loaded",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BrandColors.OnBackground,
+                    )
                     Text(
                         text = current.message,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = StatusBad,
                     )
                     Button(onClick = viewModel::load) { Text("Retry") }
                 }
 
                 is CollectionsUiState.Ready -> {
-                    if (current.collections.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(text = "No collections yet", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Create one, then assign items to it from an item's detail screen.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            if (current.notice != null) {
-                                item {
-                                    Text(
-                                        text = current.notice,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                    )
-                                }
-                            }
-                            items(current.collections, key = { it.id }) { collection ->
-                                ListItem(
-                                    headlineContent = { Text(collection.name) },
-                                    supportingContent = {
-                                        Text(
-                                            text = listOfNotNull(
-                                                collection.description.ifBlank { null },
-                                                "${collection.imageCount} item${if (collection.imageCount == 1) "" else "s"}",
-                                            ).joinToString(" · "),
-                                        )
-                                    },
-                                    leadingContent = {
-                                        Icon(Icons.Filled.Folder, contentDescription = null)
-                                    },
-                                    trailingContent = {
-                                        Row {
-                                            IconButton(onClick = { renaming = collection }, enabled = !busy) {
-                                                Icon(Icons.Filled.Edit, contentDescription = "Rename ${collection.name}")
-                                            }
-                                            IconButton(onClick = { deleting = collection }, enabled = !busy) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Delete ${collection.name}")
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.clickable { onOpenCollection(collection) },
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        contentPadding = PaddingValues(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = 10.dp,
+                            bottom = 28.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (current.notice != null) {
+                            item(span = { GridItemSpan(2) }) {
+                                Text(
+                                    text = current.notice,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = BrandColors.Muted,
                                 )
                             }
                         }
-                    }
-                    if (current.notice != null && current.collections.isEmpty()) {
-                        Text(
-                            text = current.notice,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(16.dp),
-                        )
+                        items(current.collections, key = { it.id }) { collection ->
+                            CollectionCard(
+                                collection = collection,
+                                covers = current.covers[collection.id].orEmpty(),
+                                busy = busy,
+                                onOpen = { onOpenCollection(collection) },
+                                onRename = { renaming = collection },
+                                onDelete = { deleting = collection },
+                            )
+                        }
+                        item(key = "new-collection") {
+                            NewCollectionCard(
+                                enabled = !busy,
+                                onClick = { showCreate = true },
+                            )
+                        }
                     }
                 }
             }
@@ -224,6 +233,212 @@ fun CollectionsScreen(
                 TextButton(onClick = { deleting = null }) { Text("Cancel") }
             },
         )
+    }
+}
+
+@Composable
+private fun CollectionCard(
+    collection: Collection,
+    covers: List<String>,
+    busy: Boolean,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color.White.copy(alpha = 0.05f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
+            .clickable(onClick = onOpen),
+    ) {
+        Column {
+            CoverCollage(covers = covers)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = collection.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = BrandColors.OnBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${collection.imageCount} item" +
+                            if (collection.imageCount == 1) "" else "s",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandColors.Muted,
+                    )
+                    if (collection.description.isNotBlank()) {
+                        Text(
+                            text = collection.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BrandColors.Faint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clickable(enabled = !busy) { menuOpen = true },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "More for ${collection.name}",
+                                tint = BrandColors.Muted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onRename()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The cover: one big thumb left, two stacked right — real item
+ * thumbs only. Fewer thumbs = bigger tiles; none = the folder mark
+ * on the brand surface, never a fake picture.
+ */
+@Composable
+private fun CoverCollage(covers: List<String>) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1.25f)
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+            .background(BrandColors.SurfaceVariant),
+    ) {
+        when {
+            covers.isEmpty() -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Folder,
+                    contentDescription = null,
+                    tint = BrandColors.AccentSoft,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+            covers.size == 1 -> AsyncImage(
+                model = covers[0],
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            else -> Row(modifier = Modifier.fillMaxSize()) {
+                AsyncImage(
+                    model = covers[0],
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .weight(2f)
+                        .fillMaxHeight(),
+                )
+                Spacer(Modifier.size(2.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    AsyncImage(
+                        model = covers[1],
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                    if (covers.size > 2) {
+                        Spacer(Modifier.height(2.dp))
+                        AsyncImage(
+                            model = covers[2],
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewCollectionCard(enabled: Boolean, onClick: () -> Unit) {
+    val dashColor = BrandColors.Accent.copy(alpha = 0.55f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(0.82f)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White.copy(alpha = 0.03f))
+            .drawBehind {
+                drawRoundRect(
+                    color = dashColor,
+                    cornerRadius = CornerRadius(20.dp.toPx()),
+                    style = Stroke(
+                        width = 1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                    ),
+                )
+            }
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Surface(
+                shape = CircleShape,
+                color = BrandColors.SurfaceVariant,
+                modifier = Modifier.size(52.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = BrandColors.AccentSoft,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "New collection",
+                style = MaterialTheme.typography.titleSmall,
+                color = BrandColors.OnBackground,
+            )
+        }
     }
 }
 
