@@ -2306,3 +2306,65 @@ CI is the verifier; live proof is creating/changing on a test
 account, a uDrop-leg vault move reading back, bulk move-out, a
 full-image zoom, and a decrypted download landing in
 Downloads/ImgVault.
+
+## 1.0.75 — parity batch 7: bulk + trash + grid (2026-12-18)
+
+**What:** gaps #16, #17, #29, #30, #19, #18 from
+`~/workspace/imgvault-parity-gaps.md`. Shared bulk accounting in
+`data/bulk/BulkLogic.kt`: sequential, every item tried, partial
+success counted, first failures named with reasons, warnings kept,
+cancellation rethrown (never counted as an item failure).
+
+**#16 Bulk download.** Gallery select → Download: preferred host
+per kind first (`bulkDownloadTarget`, source named), TeraBox
+dlinks minted fresh or the item fails with the mint reason (never
+the dead stored link), link items save `.url`, scenes save the
+`.spz` (texture/config are separate bundle parts, not silently
+bundled). Vault select → Download: decrypted originals through
+the 1.0.74 `saveStream` + `downloadVaultPlaintext` path, `.url`
+for links, undecryptable items fail named. Progress dialog
+(item n of m + bytes) and a counted summary both sides.
+
+**#17 Bulk vault move.** Gallery select → Vault: the 1.0.74 host
+picker over the whole selection (eligibility judged on the
+largest item, said in the dialog), links vault as metadata,
+scenes refuse named (no vault shape for the bundle), leg
+warnings and per-item failures counted + named.
+
+**#29 Trash search/filter/select.** Search pill + kind chips with
+counts (`ui/trash/TrashFilter.kt`, gallery search/kind rules) +
+Select mode (long-press too): bulk Restore / Delete forever,
+host cleanup per item fail-closed (a failed host delete keeps
+that row), every item tried, failures counted + named. Per-item
+actions, Restore all and Empty trash unchanged.
+
+**#30 Trash detail.** Tap a trashed row: preview + detail field
+set read-only (host copies, source, file & dates, technical),
+Restore / Delete forever pinned, and the extension's one
+trashed-row edit — creation date (`updateTrashedCreationDate`,
+SQL requires `deleted_at is not null`; provenance becomes
+"Manual edit (Android)"). Vault-provenance items say fields stay
+encrypted and refuse the date edit (it lives in the metadata).
+
+**#19 Grid/list toggle.** One persisted `feedLayout` (grid
+default, list) shared gallery + vault like density; segmented
+toggle in both sort rows. List rows reuse the tile composables
+as 112×96 thumbs + title/meta/tags; toggling keeps the place
+(first-visible-item anchor across layouts).
+
+**#18 Timeline scrollbar.** Date rail overlay in the shared
+grid/list (`ui/grid/DateRail.kt` + pure `TimelineRail.kt`): drag
+handle jumps by date with a date bubble, only under date sorts
+(newest/oldest) and only when there are ≥2 date sections to
+scrub. Sibling overlay consuming its own drags — pinch density
+and pull-to-refresh are untouched; a drag starting on the rail
+is a scrub (Google Photos shape). Index-proportional, not
+height-proportional: the bubble names the exact section.
+
+**Tests:** `BulkLogicTest` (6), `TimelineRailTest` (6),
+`TrashFilterTest` (3), `ItemDownloadTest` +4 (bulk target),
+`GridDensityTest` +1 (feed layout), `DetailEditTest` +1 (trashed
+date SQL). Suite 692 @Test. CI is the verifier; live proof is a
+bulk download landing in Downloads/ImgVault, a bulk vault move,
+trash bulk restore/delete, a trash detail date edit, list mode
+both feeds, and a rail scrub.

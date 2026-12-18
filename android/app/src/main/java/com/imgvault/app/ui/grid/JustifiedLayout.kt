@@ -36,7 +36,12 @@ data class GridRow<out T>(
 
 /** the feed is a list of date headers and tile rows */
 sealed interface GridEntry<out T> {
-    data class Header(val label: String, val detail: String = "") : GridEntry<Nothing>
+    data class Header(
+        val label: String,
+        val detail: String = "",
+        /** ISO day ("2026-11-26"), null when unknown — the timeline rail's stop */
+        val dayKey: String? = null,
+    ) : GridEntry<Nothing>
     data class Photos<T>(val row: GridRow<T>) : GridEntry<T>
 }
 
@@ -99,7 +104,7 @@ fun <T> buildGrid(
         while (end < items.size && dayLabel(dayKeyOf(items[end]), today) == label) end++
         val dayItems = items.subList(index, end)
         val (headerLabel, headerDetail) = gridHeaderText(dayKey, dayItems.size, today)
-        entries += GridEntry.Header(headerLabel, headerDetail)
+        entries += GridEntry.Header(headerLabel, headerDetail, dayKey)
         var dayIndex = 0
         while (dayIndex < dayItems.size) {
             val rowItems = mutableListOf<T>()

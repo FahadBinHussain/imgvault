@@ -202,6 +202,8 @@ fun buildDetailEditQuery(
     edits: DetailEdits,
     currentExtra: JsonObject,
     zone: ZoneId = ZoneId.systemDefault(),
+    /** trash detail (#30): the row must STILL be trashed, not live */
+    trashedOnly: Boolean = false,
 ): Pair<String, List<JsonElement>> {
     val sets = mutableListOf<String>()
     val params = mutableListOf<JsonElement>(JsonPrimitive(id))
@@ -254,8 +256,9 @@ fun buildDetailEditQuery(
     }
     require(sets.isNotEmpty()) { "No editable fields provided to update" }
     sets += "updated_at = now()"
+    val trashClause = if (trashedOnly) "deleted_at is not null" else "deleted_at is null"
     val sql = "update public.media_items set ${sets.joinToString(", ")} " +
-        "where id = \$1 and deleted_at is null returning id"
+        "where id = \$1 and $trashClause returning id"
     return sql to params
 }
 

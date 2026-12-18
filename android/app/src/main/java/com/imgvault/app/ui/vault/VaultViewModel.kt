@@ -6,6 +6,8 @@ import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.VaultItem
 import com.imgvault.app.data.VaultLoadResult
 import com.imgvault.app.data.VaultPreview
+import com.imgvault.app.data.bulk.BulkProgress
+import com.imgvault.app.data.bulk.runBulk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,6 +60,10 @@ class VaultViewModel : ViewModel() {
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
     fun clearNotice() { _notice.value = null }
+
+    /** a bulk download in flight (parity #16, vault side) */
+    private val _bulkProgress = MutableStateFlow<BulkProgress?>(null)
+    val bulkProgress: StateFlow<BulkProgress?> = _bulkProgress.asStateFlow()
 
     /**
      * The real vault row count for the locked screen (null = not
@@ -178,6 +184,72 @@ class VaultViewModel : ViewModel() {
             }
             onDone()
             refresh()
+        }
+    }
+
+    /**
+     * Bulk download (parity #16): decrypted originals to
+     * Downloads/ImgVault, sequential, the 1.0.74 single-download
+     * path per item (link items as .url). Counted summary in the
+     * notice, first failures named.
+     */
+    fun bulkDownload(ids: Set<String>, onDone: () -> Unit) {
+        if (ids.isEmpty() || _working.value) return
+        val selected = _items.value.filter { it.id in ids }
+        viewModelScope.launch {
+            _working.value = true
+            val result = runBulk(
+                items = selected,
+                labelOf = { it.pageTitle.ifBlank { it.fileName.ifBlank { it.id } } },
+                onProgress = { _bulkProgress.value = it },
+            ) { item ->
+                if (item.decryptError != null) {
+                    throw Exception(
+                        "metadata could not be decrypted with this vault key",
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    if (item.isLink) {
+                        val url = item.linkUrl.ifBlank {
+                            throw Exception("This link item has no URL stored.")
+                        }
+                        val fileName = item.pageTitle.ifBlank { item.title }
+                            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                            .trim().ifBlank { "link" } + ".url"
+                        ServiceLocator.itemDownloader.saveStream(
+                            fileName, "text/plain", url.length.toLong(),
+                        ) { out ->
+                            val bytes = "[InternetShortcut]\r\nURL=$url\r\n"
+                                .toByteArray(Charsets.UTF_8)
+                            out.write(bytes)
+                            bytes.size.toLong()
+                        }
+                    } else {
+                        val fileName = item.fileName.ifBlank { "vault-item" }
+                        ServiceLocator.itemDownloader.saveStream(
+                            fileName,
+                            item.mimeType.ifBlank { "application/octet-stream" },
+                            item.sizeBytes,
+                            onProgress = { done, total ->
+                                val current = _bulkProgress.value
+                                if (current != null) {
+                                    _bulkProgress.value = current.copy(
+                                        bytesRead = done,
+                                        bytesTotal = total,
+                                    )
+                                }
+                            },
+                        ) { out ->
+                            repository.downloadVaultPlaintext(item.raw) { out }
+                        }
+                    }
+                }
+                emptyList()
+            }
+            _bulkProgress.value = null
+            _working.value = false
+            _notice.value = result.summary("saved to Downloads/ImgVault")
+            onDone()
         }
     }
 

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -74,7 +75,13 @@ import com.imgvault.app.data.VaultPreview
 import com.imgvault.app.ui.common.BrandPageBackground
 import com.imgvault.app.ui.common.CircleIconButton
 import com.imgvault.app.ui.common.TabPageHeader
+import com.imgvault.app.ui.common.BulkProgressDialog
+import com.imgvault.app.ui.common.ViewModeToggle
 import com.imgvault.app.ui.grid.JustifiedGrid
+import com.imgvault.app.ui.grid.ListFeed
+import com.imgvault.app.ui.grid.buildGrid
+import com.imgvault.app.ui.grid.buildListEntries
+import com.imgvault.app.ui.grid.entryIndexOfKey
 import com.imgvault.app.ui.grid.TileFallback
 import com.imgvault.app.ui.grid.VideoBadge
 import com.imgvault.app.ui.theme.BrandColors
@@ -109,6 +116,7 @@ fun VaultScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
     val configExists by viewModel.configExists.collectAsStateWithLifecycle()
     val working by viewModel.working.collectAsStateWithLifecycle()
+    val bulkProgress by viewModel.bulkProgress.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     // the one persisted pinch density, shared with the gallery (#21)
     val appSettings by com.imgvault.app.core.ServiceLocator.settings.settings
@@ -168,6 +176,8 @@ fun VaultScreen(
                     onClearNotice = viewModel::clearNotice,
                     onChangePasscode = viewModel::changePasscode,
                     onBulkAction = viewModel::bulkAction,
+                    bulkProgress = bulkProgress,
+                    onBulkDownload = viewModel::bulkDownload,
                     onRequestPreview = viewModel::requestPreview,
                     onOpenItem = onOpenItem,
                     modifier = Modifier.fillMaxSize(),
@@ -337,6 +347,8 @@ private fun UnlockedPane(
     onClearNotice: () -> Unit = {},
     onChangePasscode: (String, String, String) -> Unit = { _, _, _ -> },
     onBulkAction: (Set<String>, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
+    bulkProgress: com.imgvault.app.data.bulk.BulkProgress? = null,
+    onBulkDownload: (Set<String>, () -> Unit) -> Unit = { _, _ -> },
     onRequestPreview: (String) -> Unit,
     onOpenItem: (VaultItem) -> Unit,
     modifier: Modifier = Modifier,
@@ -355,6 +367,8 @@ private fun UnlockedPane(
         )
     var sortOrder by remember { mutableStateOf(appSettings.sortOrder) }
     LaunchedEffect(appSettings.sortOrder) { sortOrder = appSettings.sortOrder }
+    var feedLayout by remember { mutableStateOf(appSettings.feedLayout) }
+    LaunchedEffect(appSettings.feedLayout) { feedLayout = appSettings.feedLayout }
     val sortScope = androidx.compose.runtime.rememberCoroutineScope()
     var sortMenuOpen by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
@@ -564,7 +578,18 @@ private fun UnlockedPane(
                 }
             }
             Spacer(Modifier.weight(1f))
+            ViewModeToggle(
+                layout = feedLayout,
+                onLayoutChange = { layout ->
+                    feedLayout = layout
+                    sortScope.launch {
+                        com.imgvault.app.core.ServiceLocator.settings
+                            .setFeedLayout(layout)
+                    }
+                },
+            )
             if (selectionMode) {
+                Spacer(Modifier.width(10.dp))
                 Text(
                     "${selectedIds.size} selected",
                     style = MaterialTheme.typography.labelLarge,
@@ -579,6 +604,17 @@ private fun UnlockedPane(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 4.dp),
             ) {
+                Button(
+                    onClick = {
+                        onBulkDownload(selectedIds) { exitSelection() }
+                    },
+                    enabled = selectedIds.isNotEmpty() && !working,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (working) "Working…" else "Download")
+                }
                 Button(
                     onClick = {
                         onBulkAction(selectedIds, true) { exitSelection() }
@@ -625,43 +661,37 @@ private fun UnlockedPane(
                     )
                 }
             } else {
-                JustifiedGrid(
-                    items = visible,
-                    ratioOf = { it.aspectRatio },
-                    dayKeyOf = { it.dayKey },
-                    bottomPaddingDp = 104f,
+                VaultFeed(
+                    visible = visible,
+                    previews = previews,
                     density = density,
                     onDensityChange = onDensityChange,
-                ) { item, widthDp, heightDp ->
-                    VaultTile(
-                        item = item,
-                        preview = previews[item.id],
-                        widthDp = widthDp,
-                        heightDp = heightDp,
-                        onRequestPreview = onRequestPreview,
-                        selectionMode = selectionMode,
-                        selected = item.id in selectedIds,
-                        onLongPress = {
-                            selectionMode = true
-                            selectedIds = selectedIds + item.id
-                        },
-                        // prev/next walks the visible (searched /
-                        // kind-filtered / sorted) vault list (#33/#26)
-                        onOpen = {
-                            if (selectionMode) {
-                                selectedIds = toggleVaultSelection(selectedIds, item.id)
-                            } else {
-                                com.imgvault.app.ui.gallery.DetailNavList
-                                    .set(visible.map { it.id })
-                                onOpenItem(item)
-                            }
-                        },
-                    )
-                }
+                    layout = feedLayout,
+                    sortOrder = sortOrder,
+                    selectionMode = selectionMode,
+                    selectedIds = selectedIds,
+                    onRequestPreview = onRequestPreview,
+                    onLongPress = { item ->
+                        selectionMode = true
+                        selectedIds = selectedIds + item.id
+                    },
+                    onOpen = { item ->
+                        if (selectionMode) {
+                            selectedIds = toggleVaultSelection(selectedIds, item.id)
+                        } else {
+                            com.imgvault.app.ui.gallery.DetailNavList
+                                .set(visible.map { it.id })
+                            onOpenItem(item)
+                        }
+                    },
+                )
             }
         }
     }
 
+    bulkProgress?.let { progress ->
+        BulkProgressDialog(title = "Downloading", progress = progress)
+    }
     if (showChangePasscode) {
         ChangePasscodeDialog(
             working = working,
@@ -697,6 +727,188 @@ private fun UnlockedPane(
             },
         )
     }
+}
+
+/** vault feed: justified grid or list rows, same anchor + rail rules */
+@Composable
+private fun VaultFeed(
+    visible: List<VaultItem>,
+    previews: Map<String, VaultPreview>,
+    density: Float,
+    onDensityChange: (Float) -> Unit,
+    layout: String,
+    sortOrder: String,
+    selectionMode: Boolean,
+    selectedIds: Set<String>,
+    onRequestPreview: (String) -> Unit,
+    onLongPress: (VaultItem) -> Unit,
+    onOpen: (VaultItem) -> Unit,
+) {
+    var anchorKey by remember { mutableStateOf<String?>(null) }
+    val showRail = sortOrder ==
+        com.imgvault.app.core.settings.AppSettings.SORT_NEWEST ||
+        sortOrder == com.imgvault.app.core.settings.AppSettings.SORT_OLDEST
+    if (layout == com.imgvault.app.core.settings.AppSettings.FEED_LAYOUT_LIST) {
+        val initial = remember {
+            entryIndexOfKey(buildListEntries(visible, { it.dayKey }), { it.id }, anchorKey)
+        }
+        ListFeed(
+            items = visible,
+            dayKeyOf = { it.dayKey },
+            keyOf = { it.id },
+            bottomPaddingDp = 104f,
+            initialEntryIndex = initial,
+            onFirstVisibleKey = { anchorKey = it },
+            showRail = showRail,
+        ) { item ->
+            VaultListRow(
+                item = item,
+                preview = previews[item.id],
+                selectionMode = selectionMode,
+                selected = item.id in selectedIds,
+                onRequestPreview = onRequestPreview,
+                onLongPress = { onLongPress(item) },
+                onOpen = { onOpen(item) },
+            )
+        }
+        return
+    }
+    val initial = remember {
+        entryIndexOfKey(
+            buildGrid(
+                items = visible,
+                ratioOf = { it.aspectRatio },
+                dayKeyOf = { it.dayKey },
+                containerWidthDp = 390f,
+                targetRatio = com.imgvault.app.core.settings.AppSettings
+                    .gridColumnsFor(density).toFloat(),
+            ),
+            { it.id },
+            anchorKey,
+        )
+    }
+    JustifiedGrid(
+        items = visible,
+        ratioOf = { it.aspectRatio },
+        dayKeyOf = { it.dayKey },
+        bottomPaddingDp = 104f,
+        density = density,
+        onDensityChange = onDensityChange,
+        keyOf = { it.id },
+        initialEntryIndex = initial,
+        onFirstVisibleKey = { anchorKey = it },
+        showRail = showRail,
+    ) { item, widthDp, heightDp ->
+        VaultTile(
+            item = item,
+            preview = previews[item.id],
+            widthDp = widthDp,
+            heightDp = heightDp,
+            onRequestPreview = onRequestPreview,
+            selectionMode = selectionMode,
+            selected = item.id in selectedIds,
+            onLongPress = { onLongPress(item) },
+            onOpen = { onOpen(item) },
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun VaultListRow(
+    item: VaultItem,
+    preview: VaultPreview?,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onRequestPreview: (String) -> Unit,
+    onLongPress: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.045f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                if (selected) BrandColors.Accent else Color.White.copy(alpha = 0.08f),
+                RoundedCornerShape(16.dp),
+            )
+            .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(8.dp),
+        ) {
+            VaultTile(
+                item = item,
+                preview = preview,
+                widthDp = 112f,
+                heightDp = 96f,
+                onRequestPreview = onRequestPreview,
+                selectionMode = selectionMode,
+                selected = selected,
+                onLongPress = onLongPress,
+                onOpen = onOpen,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = item.pageTitle.ifBlank { item.fileName.ifBlank { "unnamed file" } },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = BrandColors.OnBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = vaultListMeta(item),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandColors.Muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (item.tags.isNotEmpty()) {
+                    Text(
+                        text = item.tags.take(3).joinToString("  ") { "#$it" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BrandColors.AccentSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.decryptError != null) {
+                    Text(
+                        text = item.decryptError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun vaultListMeta(item: VaultItem): String {
+    val bits = mutableListOf<String>()
+    item.dayKey?.let { bits += it }
+    bits += when (item.kind) {
+        "video" -> "Video"
+        "audio" -> "Song"
+        "link" -> "Link"
+        "scene" -> "3D Scene"
+        else -> "Image"
+    }
+    if (item.sizeBytes > 0) {
+        bits += com.imgvault.app.ui.gallery.formatDetailBytes(item.sizeBytes)
+    }
+    if (item.durationLabel.isNotEmpty()) bits += item.durationLabel
+    if (item.hosts.isNotEmpty()) bits += item.hosts.joinToString(", ")
+    return bits.joinToString(" · ")
 }
 
 @Composable

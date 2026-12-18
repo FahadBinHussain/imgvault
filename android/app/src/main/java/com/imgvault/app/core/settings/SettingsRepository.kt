@@ -28,6 +28,12 @@ data class AppSettings(
      * the same way they share the geometry. 1f ≈ three photos per row.
      */
     val gridDensity: Float = GRID_DENSITY_DEFAULT,
+    /**
+     * Feed layout (parity #19): justified grid (default) or list
+     * rows. ONE value for gallery + vault, like the density —
+     * both draw the same feed, so both remember the same shape.
+     */
+    val feedLayout: String = FEED_LAYOUT_GRID,
 ) {
     companion object {
         const val DEFAULT_GALLERY_SOURCE = "imgbb"
@@ -107,6 +113,18 @@ data class AppSettings(
                 value.coerceIn(GRID_DENSITY_MIN, GRID_DENSITY_MAX)
             }
 
+        const val FEED_LAYOUT_GRID = "grid"
+        const val FEED_LAYOUT_LIST = "list"
+        val FEED_LAYOUTS = listOf(FEED_LAYOUT_GRID, FEED_LAYOUT_LIST)
+
+        /** a stored layout, read back valid: only "list" is list */
+        fun normalizeFeedLayout(value: String?): String =
+            if (value?.trim()?.lowercase() == FEED_LAYOUT_LIST) {
+                FEED_LAYOUT_LIST
+            } else {
+                FEED_LAYOUT_GRID
+            }
+
         /** photos per row a density asks for — the grid's own mapping */
         fun gridColumnsFor(density: Float): Int =
             (GRID_BASE_COLUMNS / normalizeGridDensity(density))
@@ -136,6 +154,7 @@ class SettingsRepository(
             gridDensity = AppSettings.normalizeGridDensity(
                 prefs[KEY_GRID_DENSITY]?.toFloatOrNull(),
             ),
+            feedLayout = AppSettings.normalizeFeedLayout(prefs[KEY_FEED_LAYOUT]),
         )
     }
 
@@ -164,6 +183,12 @@ class SettingsRepository(
         context.settingsDataStore.edit {
             it[KEY_GRID_DENSITY] = AppSettings.normalizeGridDensity(value).toString()
         }
+    }
+
+    /** remember grid vs list, so the next launch opens the same way */
+    suspend fun setFeedLayout(value: String) {
+        require(value in AppSettings.FEED_LAYOUTS) { "unknown feed layout: $value" }
+        context.settingsDataStore.edit { it[KEY_FEED_LAYOUT] = value }
     }
 
     /** the current settings, read once (a suspend read of the DataStore) */
@@ -342,6 +367,7 @@ class SettingsRepository(
         val KEY_SORT_ORDER = stringPreferencesKey("sortOrder")
         val KEY_UPDATE_CHECK = stringPreferencesKey("updateCheckEnabled")
         val KEY_GRID_DENSITY = stringPreferencesKey("gridDensity")
+        val KEY_FEED_LAYOUT = stringPreferencesKey("feedLayout")
         val KEY_SYNC_BASELINE = stringPreferencesKey("settingsSyncBaseline")
         val KEY_SYNC_LAST_AT = stringPreferencesKey("settingsSyncLastAtMs")
     }

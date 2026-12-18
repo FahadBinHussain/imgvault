@@ -42,4 +42,14 @@ class GridDensityTest {
         assertEquals("2.0 MB", AppCache.formatBytes(2 * 1024 * 1024))
         assertEquals("1.0 GB", AppCache.formatBytes(1024L * 1024 * 1024))
     }
+
+    @Test
+    fun `feed layout reads back grid unless list was stored`() {
+        // parity #19: justified grid is the default, list only when chosen
+        assertEquals(AppSettings.FEED_LAYOUT_GRID, AppSettings.normalizeFeedLayout(null))
+        assertEquals(AppSettings.FEED_LAYOUT_GRID, AppSettings.normalizeFeedLayout(""))
+        assertEquals(AppSettings.FEED_LAYOUT_GRID, AppSettings.normalizeFeedLayout("mosaic"))
+        assertEquals(AppSettings.FEED_LAYOUT_LIST, AppSettings.normalizeFeedLayout("list"))
+        assertEquals(AppSettings.FEED_LAYOUT_LIST, AppSettings.normalizeFeedLayout(" List "))
+    }
 }

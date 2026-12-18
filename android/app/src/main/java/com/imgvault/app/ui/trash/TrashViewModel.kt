@@ -3,6 +3,8 @@ package com.imgvault.app.ui.trash
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.imgvault.app.core.ServiceLocator
+import com.imgvault.app.data.bulk.BulkProgress
+import com.imgvault.app.data.bulk.runBulk
 import com.imgvault.app.data.model.MediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +40,10 @@ class TrashViewModel : ViewModel() {
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /** a bulk restore/delete in flight (parity #29) */
+    private val _bulkProgress = MutableStateFlow<BulkProgress?>(null)
+    val bulkProgress: StateFlow<BulkProgress?> = _bulkProgress.asStateFlow()
 
     fun load() {
         viewModelScope.launch {
@@ -145,6 +151,131 @@ class TrashViewModel : ViewModel() {
                     _state.value = TrashUiState.Ready(items, notice = "Delete failed: ${error.message}")
                 } else {
                     _state.value = TrashUiState.Failed(error.message ?: "Delete failed.")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    /**
+     * Bulk restore of the selected items (parity #29): every item
+     * tried, failures counted + named, successes stay restored.
+     */
+    fun restoreSelected(items: List<MediaItem>, onDone: () -> Unit) {
+        if (items.isEmpty() || _busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val result = runBulk(
+                    items = items,
+                    labelOf = { it.title.ifBlank { it.fileName.ifBlank { it.id } } },
+                    onProgress = { _bulkProgress.value = it },
+                ) { item ->
+                    if (!repository.restoreFromTrash(item.id)) {
+                        throw Exception("not in trash any more")
+                    }
+                    emptyList()
+                }
+                _state.value = TrashUiState.Ready(
+                    repository.loadTrash(),
+                    notice = result.summary("restored"),
+                )
+                onDone()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val current = runCatching { repository.loadTrash() }.getOrNull()
+                if (current != null) {
+                    _state.value = TrashUiState.Ready(
+                        current,
+                        notice = "Bulk restore failed: ${error.message}",
+                    )
+                } else {
+                    _state.value = TrashUiState.Failed(error.message ?: "Bulk restore failed.")
+                }
+            } finally {
+                _bulkProgress.value = null
+                _busy.value = false
+            }
+        }
+    }
+
+    /**
+     * Bulk delete-forever of the selected items (parity #29): host
+     * cleanup per item, fail-closed per item (a failed host delete
+     * keeps THAT row in trash), every item tried, failures counted
+     * + named, host warnings kept.
+     */
+    fun deleteSelectedForever(items: List<MediaItem>, onDone: () -> Unit) {
+        if (items.isEmpty() || _busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val result = runBulk(
+                    items = items,
+                    labelOf = { it.title.ifBlank { it.fileName.ifBlank { it.id } } },
+                    onProgress = { _bulkProgress.value = it },
+                ) { item ->
+                    repository.permanentlyDelete(item.id, hostDeleter)
+                }
+                _state.value = TrashUiState.Ready(
+                    repository.loadTrash(),
+                    notice = result.summary("deleted forever"),
+                )
+                onDone()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val current = runCatching { repository.loadTrash() }.getOrNull()
+                if (current != null) {
+                    _state.value = TrashUiState.Ready(
+                        current,
+                        notice = "Bulk delete failed: ${error.message}",
+                    )
+                } else {
+                    _state.value = TrashUiState.Failed(error.message ?: "Bulk delete failed.")
+                }
+            } finally {
+                _bulkProgress.value = null
+                _busy.value = false
+            }
+        }
+    }
+
+    /**
+     * Trash detail creation-date edit (parity #30) — the one
+     * trashed-row update the extension supports. Returns the saved
+     * item through [onSaved]; a refusal lands in the notice.
+     */
+    fun saveCreationDate(
+        item: MediaItem,
+        creationDate: String,
+        onSaved: (MediaItem) -> Unit,
+    ) {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val saved = repository.updateTrashedCreationDate(item.id, creationDate)
+                _state.value = TrashUiState.Ready(
+                    repository.loadTrash(),
+                    notice = "Creation date updated.",
+                )
+                onSaved(saved)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val current = runCatching { repository.loadTrash() }.getOrNull()
+                if (current != null) {
+                    _state.value = TrashUiState.Ready(
+                        current,
+                        notice = "Creation date did not save: ${error.message}",
+                    )
+                } else {
+                    _state.value = TrashUiState.Failed(
+                        error.message ?: "Creation date did not save.",
+                    )
                 }
             } finally {
                 _busy.value = false

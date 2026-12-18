@@ -5,6 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.settings.AppSettings
+import com.imgvault.app.core.terabox.TeraBoxMintOutcome
+import com.imgvault.app.data.bulk.BulkProgress
+import com.imgvault.app.data.bulk.BulkResult
+import com.imgvault.app.data.bulk.runBulk
+import com.imgvault.app.data.download.bulkDownloadTarget
 import com.imgvault.app.data.model.MediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +82,21 @@ class GalleryViewModel : ViewModel() {
     /** the host the grid asks first — the user's own default from Settings */
     private val _provider = MutableStateFlow(AppSettings.DEFAULT_GALLERY_SOURCE)
     val provider: StateFlow<String> = _provider.asStateFlow()
+
+    private val _videoProvider = MutableStateFlow(AppSettings.DEFAULT_VIDEO_SOURCE)
+    val videoProvider: StateFlow<String> = _videoProvider.asStateFlow()
+
+    /** grid vs list (parity #19), persisted, shared with the vault */
+    private val _feedLayout = MutableStateFlow(AppSettings.FEED_LAYOUT_GRID)
+    val feedLayout: StateFlow<String> = _feedLayout.asStateFlow()
+
+    /** a bulk download / vault move in flight (parity #16/#17) */
+    private val _bulkProgress = MutableStateFlow<BulkProgress?>(null)
+    val bulkProgress: StateFlow<BulkProgress?> = _bulkProgress.asStateFlow()
+
+    /** the loud counted summary of the last bulk run, until dismissed */
+    private val _bulkSummary = MutableStateFlow<String?>(null)
+    val bulkSummary: StateFlow<String?> = _bulkSummary.asStateFlow()
 
     private val _sortOrder = MutableStateFlow(AppSettings.SORT_NEWEST)
     val sortOrder: StateFlow<String> = _sortOrder.asStateFlow()
@@ -292,10 +312,124 @@ class GalleryViewModel : ViewModel() {
         recompute()
     }
 
+    /** grid/list toggle (parity #19): apply at once, persist behind it */
+    fun setFeedLayout(layout: String) {
+        require(layout in AppSettings.FEED_LAYOUTS) { "unknown feed layout: $layout" }
+        _feedLayout.value = layout
+        viewModelScope.launch { settingsRepository.setFeedLayout(layout) }
+    }
+
+    fun dismissBulkSummary() {
+        _bulkSummary.value = null
+    }
+
+    /**
+     * Bulk download (parity #16): sequential, preferred host first
+     * per kind, TeraBox links minted fresh (a stored dlink is dead
+     * in 8h), link items saved as .url files. Progress + a counted
+     * summary naming the first failures — partial success is the
+     * normal outcome, never a silent stop.
+     */
+    fun bulkDownload(items: List<MediaItem>) {
+        if (items.isEmpty() || _bulkProgress.value != null) return
+        viewModelScope.launch {
+            _bulkSummary.value = null
+            val result = runBulk(
+                items = items,
+                labelOf = { it.title.ifBlank { it.fileName.ifBlank { it.id } } },
+                onProgress = { _bulkProgress.value = it },
+            ) { item ->
+                downloadOne(item) { read, total ->
+                    val current = _bulkProgress.value
+                    if (current != null) {
+                        _bulkProgress.value = current.copy(
+                            bytesRead = read,
+                            bytesTotal = total,
+                        )
+                    }
+                }
+                emptyList()
+            }
+            _bulkProgress.value = null
+            _bulkSummary.value = result.summary("saved to Downloads/ImgVault")
+        }
+    }
+
+    private suspend fun downloadOne(
+        item: MediaItem,
+        onBytes: (Long, Long) -> Unit,
+    ) {
+        if (item.isLink) {
+            val url = item.linkTargetUrl.ifBlank {
+                throw Exception("This link item has no URL stored.")
+            }
+            val fileName = item.title.ifBlank { "link" }
+                .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                .trim().ifBlank { "link" } + ".url"
+            ServiceLocator.itemDownloader.saveStream(
+                fileName, "text/plain", url.length.toLong(),
+            ) { out ->
+                val bytes = "[InternetShortcut]\r\nURL=$url\r\n"
+                    .toByteArray(Charsets.UTF_8)
+                out.write(bytes)
+                bytes.size.toLong()
+            }
+            return
+        }
+        val target = bulkDownloadTarget(item, _provider.value, _videoProvider.value)
+            ?: throw Exception("No downloadable host copy is stored for this item.")
+        var url = target.url
+        if (target.sourceKey == "terabox" &&
+            (item.teraboxFsId.isNotEmpty() || item.teraboxPath.isNotEmpty())
+        ) {
+            // a stored dlink expires in 8h — mint fresh or fail named,
+            // never download the dead link and call it a file
+            when (val outcome = ServiceLocator.teraBoxClient.resolveDlinkDetailed(
+                item.teraboxFsId,
+                item.title,
+                knownPath = item.teraboxPath,
+            )) {
+                is TeraBoxMintOutcome.Success -> url = outcome.url
+                is TeraBoxMintOutcome.Failed -> throw Exception(outcome.message)
+            }
+        }
+        ServiceLocator.itemDownloader.download(item, url, target.sourceKey, onBytes)
+    }
+
+    /**
+     * Bulk move to vault (parity #17): the picked blob hosts apply
+     * to every media item; link items vault as metadata only.
+     * Per-item partial success counted + named, leg warnings kept.
+     */
+    fun bulkMoveToVault(items: List<MediaItem>, hosts: List<String>) {
+        if (items.isEmpty() || _bulkProgress.value != null) return
+        viewModelScope.launch {
+            _bulkSummary.value = null
+            val result: BulkResult = runBulk(
+                items = items,
+                labelOf = { it.title.ifBlank { it.fileName.ifBlank { it.id } } },
+                onProgress = { _bulkProgress.value = it },
+            ) { item ->
+                if (item.isScene) {
+                    throw Exception(
+                        "3D scenes cannot move to the vault yet — " +
+                            "the scene bundle has no vault shape.",
+                    )
+                }
+                ServiceLocator.vaultMoveRunner.moveToVault(item.id, hosts)
+            }
+            _bulkProgress.value = null
+            _bulkSummary.value = result.summary("moved to vault")
+            refresh()
+        }
+    }
+
     private fun applySettings(settings: AppSettings) {
         _sortOrder.value = AppSettings.normalizeSortOrder(settings.sortOrder)
         _provider.value = settings.defaultGallerySource
+        _videoProvider.value = settings.defaultVideoSource
         _gridDensity.value = AppSettings.normalizeGridDensity(settings.gridDensity)
+        _feedLayout.value = AppSettings.normalizeFeedLayout(settings.feedLayout)
         recompute()
     }
 

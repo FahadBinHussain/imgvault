@@ -175,3 +175,47 @@ private fun sanitizeFileNameBase(value: String): String {
     val trimmed = collapsed.trim(' ', '.', '-')
     return trimmed.take(120).ifEmpty { "download" }
 }
+
+/** where one bulk-download item fetches from, host named (parity #16) */
+data class BulkDownloadTarget(val url: String, val sourceKey: String)
+
+/**
+ * Bulk download source pick: the user's preferred host for the
+ * kind first (the detail screen's serving order), then the other
+ * hosts that actually hold a downloadable file. The picked host
+ * is NAMED in the result — a file served by another host is never
+ * silently passed off as the preferred one. Null = nothing
+ * downloadable stored (link items save a .url instead; the caller
+ * handles those). A scene downloads its .spz; texture/config are
+ * separate bundle parts and are NOT silently bundled in.
+ */
+fun bulkDownloadTarget(
+    item: MediaItem,
+    imageProvider: String,
+    videoProvider: String,
+): BulkDownloadTarget? {
+    if (item.isLink) return null
+    if (item.isScene) {
+        return item.spzUrl.takeIf { it.isNotEmpty() }
+            ?.let { BulkDownloadTarget(it, "scene file") }
+    }
+    if (item.isVideo || item.isAudio) {
+        for (source in item.videoSources(videoProvider)) {
+            val url = resolveDownloadUrl(item, source.sourceKey, isVideo = true)
+            if (url.isNotEmpty()) return BulkDownloadTarget(url, source.sourceKey)
+        }
+        return null
+    }
+    val preferred = imageProvider.trim().lowercase()
+    val order = listOf(preferred) + item.imageHosts.keys.filter { it != preferred }
+    for (key in order) {
+        val url = resolveDownloadUrl(item, key, isVideo = false)
+        if (url.isNotEmpty()) return BulkDownloadTarget(url, key)
+    }
+    // a TeraBox-only image may hold its file only as a video-host direct link
+    val teraboxDirect = item.videoHosts["terabox"]?.directUrl.orEmpty()
+    if (teraboxDirect.isNotEmpty() && !isTelegramPostPageUrl(teraboxDirect)) {
+        return BulkDownloadTarget(teraboxDirect, "terabox")
+    }
+    return null
+}

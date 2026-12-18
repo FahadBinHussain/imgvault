@@ -391,6 +391,31 @@ class GalleryRepository(
             loadItem(id) ?: current.withEdits(edits)
         }
 
+    /**
+     * Trash detail creation-date edit (parity #30) — the extension's
+     * ONE supported trashed-row update (`updateTrashedImageNeon`
+     * supports creationDate only, loudly). The row must still be in
+     * trash; a restored/deleted row refuses instead of editing a
+     * live item through the trash door.
+     */
+    suspend fun updateTrashedCreationDate(id: String, creationDate: String): MediaItem =
+        withContext(Dispatchers.IO) {
+            val edits = DetailEdits(creationDate = creationDate)
+            validateDetailEdits(edits)?.let { throw ImgVaultException(it) }
+            val current = loadTrashedItem(id)
+                ?: throw ImgVaultException("That item is not in trash any more.")
+            val (sql, params) = buildDetailEditQuery(
+                id, edits, current.extra, trashedOnly = true,
+            )
+            val rows = client().query(sql, params)
+            if (rows.isEmpty()) {
+                throw ImgVaultException(
+                    "The creation date did not save — the item left trash while editing.",
+                )
+            }
+            loadTrashedItem(id) ?: current.withEdits(edits)
+        }
+
     /** collection counts move only through item operations, clamped at zero (web `images/route.js`) */
     private suspend fun adjustCollectionCount(collectionId: String, delta: Int) {
         client().query(

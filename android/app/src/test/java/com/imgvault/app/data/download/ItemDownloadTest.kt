@@ -146,4 +146,41 @@ class ItemDownloadTest {
         val name = downloadFileName(item)
         assertEquals("a".repeat(120) + ".jpg", name)
     }
+
+    // --- bulk target pick (parity #16) -------------------------------------------
+
+    @Test
+    fun `bulk download prefers the preferred host and names the source`() {
+        val item = itemWithExtra(
+            """{"imageHosts":{"imgbb":{"url":"https://i.ibb.co/a.jpg"},"pixvid":{"url":"https://pixvid.example/a.jpg"}}}""",
+        )
+        val target = bulkDownloadTarget(item, "pixvid", "filemoon")
+        assertEquals("pixvid", target?.sourceKey)
+        assertEquals("https://pixvid.example/a.jpg", target?.url)
+    }
+
+    @Test
+    fun `bulk download falls to a host that holds the file, named`() {
+        val item = itemWithExtra(
+            """{"videoHosts":{"terabox":{"directUrl":"https://d.terabox.example/f.mp4"}}}""",
+        ).copy(kind = "video", isVideo = true)
+        val target = bulkDownloadTarget(item, "imgbb", "filemoon")
+        assertEquals("terabox", target?.sourceKey)
+    }
+
+    @Test
+    fun `bulk download of a link or empty item has no file target`() {
+        val link = MediaItem(id = "x", kind = "link", isLink = true, linkUrl = "https://example.com")
+        assertEquals(null, bulkDownloadTarget(link, "imgbb", "filemoon"))
+        assertEquals(null, bulkDownloadTarget(MediaItem(id = "x"), "imgbb", "filemoon"))
+    }
+
+    @Test
+    fun `bulk download of a scene takes the spz`() {
+        val scene = MediaItem(id = "x", kind = "scene", spzUrl = "https://cdn.example/a.spz")
+        assertEquals(
+            "https://cdn.example/a.spz",
+            bulkDownloadTarget(scene, "imgbb", "filemoon")?.url,
+        )
+    }
 }

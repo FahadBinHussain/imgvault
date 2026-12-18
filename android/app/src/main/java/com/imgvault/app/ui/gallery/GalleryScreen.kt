@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocalOffer
@@ -92,7 +94,14 @@ import com.imgvault.app.core.terabox.TeraBoxMintOutcome
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.core.time.isoDayOf
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.ui.common.BulkProgressDialog
+import com.imgvault.app.ui.common.BulkSummaryDialog
+import com.imgvault.app.ui.common.ViewModeToggle
 import com.imgvault.app.ui.grid.JustifiedGrid
+import com.imgvault.app.ui.grid.ListFeed
+import com.imgvault.app.ui.grid.buildGrid
+import com.imgvault.app.ui.grid.buildListEntries
+import com.imgvault.app.ui.grid.entryIndexOfKey
 import com.imgvault.app.ui.grid.KindBadge
 import com.imgvault.app.ui.grid.TileFallback
 import com.imgvault.app.ui.grid.VideoBadge
@@ -138,6 +147,9 @@ fun GalleryScreen(
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val refreshError by viewModel.refreshError.collectAsStateWithLifecycle()
     val gridDensity by viewModel.gridDensity.collectAsStateWithLifecycle()
+    val feedLayout by viewModel.feedLayout.collectAsStateWithLifecycle()
+    val bulkProgress by viewModel.bulkProgress.collectAsStateWithLifecycle()
+    val bulkSummary by viewModel.bulkSummary.collectAsStateWithLifecycle()
     val provider by viewModel.provider.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     val mediaFilter by viewModel.mediaFilter.collectAsStateWithLifecycle()
@@ -202,6 +214,9 @@ fun GalleryScreen(
     var showTrashConfirm by remember { mutableStateOf(false) }
     var trashing by remember { mutableStateOf(false) }
     var trashError by remember { mutableStateOf<String?>(null) }
+    var showVaultPicker by remember { mutableStateOf(false) }
+    var bulkVaultHosts by remember { mutableStateOf<List<String>>(listOf("terabox")) }
+    var bulkTitle by remember { mutableStateOf("Bulk action") }
     val scope = rememberCoroutineScope()
 
     fun exitSelection() {
@@ -491,6 +506,11 @@ fun GalleryScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                ViewModeToggle(
+                    layout = feedLayout,
+                    onLayoutChange = viewModel::setFeedLayout,
+                )
+                Spacer(Modifier.width(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -577,6 +597,8 @@ fun GalleryScreen(
                         selectedIds = selectedIds,
                         density = gridDensity,
                         onDensityChange = viewModel::setGridDensity,
+                        layout = feedLayout,
+                        sortOrder = sortOrder,
                         // prev/next walks THIS list — the active
                         // search/filter/sort/collection order (parity #33)
                         onOpenItem = { item ->
@@ -612,32 +634,109 @@ fun GalleryScreen(
                     .fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, bottom = 96.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 ) {
                     Text(
                         text = "${selectedIds.size} selected",
                         style = MaterialTheme.typography.labelLarge,
                         color = BrandColors.OnBackground,
-                        modifier = Modifier.weight(1f),
                     )
-                    TextButton(
-                        enabled = selectedIds.isNotEmpty() && !trashing,
-                        onClick = { trashError = null; showTrashConfirm = true },
-                    ) {
-                        Icon(
-                            Icons.Filled.Delete,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Trash")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val bulkBusy = trashing || bulkProgress != null
+                        TextButton(
+                            enabled = selectedIds.isNotEmpty() && !bulkBusy,
+                            onClick = {
+                                bulkTitle = "Downloading"
+                                viewModel.bulkDownload(
+                                    items.filter { it.id in selectedIds },
+                                )
+                            },
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Download")
+                        }
+                        TextButton(
+                            enabled = selectedIds.isNotEmpty() && !bulkBusy,
+                            onClick = {
+                                val selected = items.filter { it.id in selectedIds }
+                                bulkVaultHosts = com.imgvault.app.ui.vault
+                                    .defaultVaultHosts(
+                                        selected.maxOfOrNull { it.fileSize ?: 0L } ?: 0L,
+                                    )
+                                showVaultPicker = true
+                            },
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Vault")
+                        }
+                        TextButton(
+                            enabled = selectedIds.isNotEmpty() && !bulkBusy,
+                            onClick = { trashError = null; showTrashConfirm = true },
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Trash")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { exitSelection() }) { Text("Done") }
                     }
-                    TextButton(onClick = { exitSelection() }) { Text("Done") }
                 }
             }
         }
+    }
+
+    if (showVaultPicker) {
+        val selected = items.filter { it.id in selectedIds }
+        val largest = selected.maxOfOrNull { it.fileSize ?: 0L } ?: 0L
+        AlertDialog(
+            onDismissRequest = { showVaultPicker = false },
+            title = { Text("Move ${selected.size} items to vault?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Media is encrypted and uploaded as vault blobs; " +
+                            "link items vault as metadata only. Host " +
+                            "eligibility is judged on the largest selected " +
+                            "item, so a picked host can take every item.",
+                    )
+                    com.imgvault.app.ui.vault.VaultHostPicker(
+                        selected = bulkVaultHosts,
+                        plainBytes = largest,
+                        onSelectedChange = { bulkVaultHosts = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selected.isNotEmpty(),
+                    onClick = {
+                        showVaultPicker = false
+                        bulkTitle = "Moving to vault"
+                        viewModel.bulkMoveToVault(selected, bulkVaultHosts)
+                    },
+                ) { Text("Move to vault") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVaultPicker = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    bulkProgress?.let { progress ->
+        BulkProgressDialog(title = bulkTitle, progress = progress)
+    }
+    bulkSummary?.let { summary ->
+        BulkSummaryDialog(
+            title = bulkTitle,
+            summary = summary,
+            onDone = {
+                viewModel.dismissBulkSummary()
+                exitSelection()
+            },
+        )
     }
 
     if (showTrashConfirm) {
@@ -808,18 +907,72 @@ private fun PhotoFeed(
     selectedIds: Set<String>,
     density: Float,
     onDensityChange: (Float) -> Unit,
+    layout: String = AppSettings.FEED_LAYOUT_GRID,
+    sortOrder: String = AppSettings.SORT_NEWEST,
     onOpenItem: (MediaItem) -> Unit,
     onToggleSelect: (MediaItem) -> Unit,
     onLongPress: (MediaItem) -> Unit,
     onOpenSettings: () -> Unit = {},
 ) {
+    // grid/list anchor (parity #19): toggling keeps the place —
+    // the first visible item of one layout opens the other
+    var anchorKey by remember { mutableStateOf<String?>(null) }
+    val dayKeyOf: (MediaItem) -> String? = {
+        isoDayOf(it.internalAddedTimestamp.ifEmpty { it.creationDate })
+    }
+    val showRail = sortOrder == AppSettings.SORT_NEWEST ||
+        sortOrder == AppSettings.SORT_OLDEST
+    if (layout == AppSettings.FEED_LAYOUT_LIST) {
+        val initial = remember {
+            entryIndexOfKey(buildListEntries(items, dayKeyOf), { it.id }, anchorKey)
+        }
+        ListFeed(
+            items = items,
+            dayKeyOf = dayKeyOf,
+            keyOf = { it.id },
+            bottomPaddingDp = 104f,
+            initialEntryIndex = initial,
+            onFirstVisibleKey = { anchorKey = it },
+            showRail = showRail,
+        ) { item ->
+            GalleryListRow(
+                item = item,
+                provider = provider,
+                selected = item.id in selectedIds,
+                selectionMode = selectionMode,
+                onOpen = {
+                    if (selectionMode) onToggleSelect(item) else onOpenItem(item)
+                },
+                onLongPress = { onLongPress(item) },
+                onOpenSettings = onOpenSettings,
+            )
+        }
+        return
+    }
+    val initial = remember {
+        entryIndexOfKey(
+            buildGrid(
+                items = items,
+                ratioOf = { it.aspectRatio },
+                dayKeyOf = dayKeyOf,
+                containerWidthDp = 390f,
+                targetRatio = AppSettings.gridColumnsFor(density).toFloat(),
+            ),
+            { it.id },
+            anchorKey,
+        )
+    }
     JustifiedGrid(
         items = items,
         ratioOf = { it.aspectRatio },
-        dayKeyOf = { isoDayOf(it.internalAddedTimestamp.ifEmpty { it.creationDate }) },
+        dayKeyOf = dayKeyOf,
         bottomPaddingDp = 104f,
         density = density,
         onDensityChange = onDensityChange,
+        keyOf = { it.id },
+        initialEntryIndex = initial,
+        onFirstVisibleKey = { anchorKey = it },
+        showRail = showRail,
     ) { item, widthDp, heightDp ->
         PhotoTile(
             item = item,
@@ -835,6 +988,91 @@ private fun PhotoFeed(
             onOpenSettings = onOpenSettings,
         )
     }
+}
+
+/** one list row (parity #19): the same tile as thumb + title/meta/tags */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun GalleryListRow(
+    item: MediaItem,
+    provider: String,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.045f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                if (selected) BrandColors.Accent else Color.White.copy(alpha = 0.08f),
+                RoundedCornerShape(16.dp),
+            )
+            .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(8.dp),
+        ) {
+            PhotoTile(
+                item = item,
+                provider = provider,
+                widthDp = 112f,
+                heightDp = 96f,
+                selected = selected,
+                selectionMode = selectionMode,
+                onOpen = onOpen,
+                onLongPress = onLongPress,
+                onOpenSettings = onOpenSettings,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = item.title.ifBlank { item.fileName.ifBlank { "Untitled" } },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = BrandColors.OnBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = galleryListMeta(item),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandColors.Muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (item.tags.isNotEmpty()) {
+                    Text(
+                        text = item.tags.take(3).joinToString("  ") { "#$it" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BrandColors.AccentSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun galleryListMeta(item: MediaItem): String {
+    val bits = mutableListOf<String>()
+    val day = isoDayOf(item.internalAddedTimestamp.ifEmpty { item.creationDate })
+    if (day != null) bits += day
+    bits += detailKindLabel(item)
+    item.fileSize?.let { bits += formatDetailBytes(it) }
+    if (item.durationLabel.isNotEmpty()) bits += item.durationLabel
+    if (item.width != null && item.height != null) {
+        bits += "${item.width}×${item.height}"
+    }
+    return bits.joinToString(" · ")
 }
 
 /** one photo tile at the item's original aspect, from the justified grid */

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,12 +17,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +62,14 @@ fun <T> JustifiedGrid(
     bottomPaddingDp: Float = 0f,
     density: Float = AppSettings.GRID_DENSITY_DEFAULT,
     onDensityChange: (Float) -> Unit = {},
+    /** stable item key for entry keys + the grid/list anchor */
+    keyOf: (T) -> String = { "" },
+    /** entry to open at (mode switch keeps the place) */
+    initialEntryIndex: Int = 0,
+    /** first visible item key, for the grid/list anchor */
+    onFirstVisibleKey: (String?) -> Unit = {},
+    /** date rail only under a date sort — other sorts repeat headers */
+    showRail: Boolean = true,
     tile: @Composable (item: T, widthDp: Float, heightDp: Float) -> Unit,
 ) {
     // pinch density around three photos per row: zooming out packs
@@ -87,24 +99,55 @@ fun <T> JustifiedGrid(
                 targetRatio = columns.toFloat(),
             )
         }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .transformable(state = transformableState),
-            contentPadding = PaddingValues(bottom = bottomPaddingDp.dp),
-            verticalArrangement = Arrangement.spacedBy(GRID_GAP_DP.dp),
-        ) {
-            entries.forEach { entry ->
-                when (entry) {
-                    is GridEntry.Header -> stickyHeader {
-                        GridDateHeader(entry.label, entry.detail)
-                    }
-                    is GridEntry.Photos -> item {
-                        GridRowView(entry.row, tile)
+        val listState = rememberLazyListState(
+            initialFirstVisibleItemIndex = initialEntryIndex
+                .coerceIn(0, (entries.size - 1).coerceAtLeast(0)),
+        )
+        val keyState = rememberUpdatedState(keyOf)
+        val anchorState = rememberUpdatedState(onFirstVisibleKey)
+        LaunchedEffect(entries) {
+            snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
+                anchorState.value(firstKeyOfEntry(entries, index) { keyState.value(it) })
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .transformable(state = transformableState),
+                contentPadding = PaddingValues(bottom = bottomPaddingDp.dp),
+                verticalArrangement = Arrangement.spacedBy(GRID_GAP_DP.dp),
+            ) {
+                entries.forEachIndexed { index, entry ->
+                    when (entry) {
+                        is GridEntry.Header -> stickyHeader(
+                            key = "header-$index-${entry.dayKey}",
+                        ) {
+                            GridDateHeader(entry.label, entry.detail)
+                        }
+                        is GridEntry.Photos -> item(
+                            key = "photos-" + (entry.row.tiles.firstOrNull()
+                                ?.let { keyOf(it.item) }?.ifEmpty { index.toString() }
+                                ?: index.toString()),
+                        ) {
+                            GridRowView(entry.row, tile)
+                        }
                     }
                 }
+                item { Spacer(Modifier.height(8.dp)) }
             }
-            item { Spacer(Modifier.height(8.dp)) }
+            // timeline scrollbar (parity #18): drag to jump by date.
+            // Overlay sibling — its drags never reach the pinch or
+            // the pull-to-refresh around the feed.
+            if (showRail) DateRail(
+                stops = dateStopsOf(entries),
+                entryCount = entries.size,
+                listState = listState,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(bottom = bottomPaddingDp.dp),
+            )
         }
     }
 }

@@ -205,4 +205,19 @@ class DetailEditTest {
         assertEquals("2026-12-18T00:00:00Z", edited.creationDate)
         assertEquals("Manual edit (Android)", edited.creationDateSource)
     }
+
+    @Test
+    fun `trashed creation date edit requires the row still trashed`() {
+        // parity #30: extension updateTrashedImage supports creationDate only
+        val (sql, params) = buildDetailEditQuery(
+            id = "item-9",
+            edits = DetailEdits(creationDate = "2026-12-01"),
+            currentExtra = JsonObject(emptyMap()),
+            zone = utc,
+            trashedOnly = true,
+        )
+        assertTrue(sql.contains("creation_date = \$2"))
+        assertTrue(sql.endsWith("where id = \$1 and deleted_at is not null returning id"))
+        assertEquals(JsonPrimitive("2026-12-01T00:00:00Z"), params[1])
+    }
 }
