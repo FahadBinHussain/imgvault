@@ -99,6 +99,7 @@ import com.imgvault.app.data.link.faviconUrlFor
 import com.imgvault.app.data.upload.LinkMediaExtractor
 import com.imgvault.app.data.upload.extractFirstUrl
 import com.imgvault.app.data.upload.extractLinkShare
+import com.imgvault.app.data.upload.extractedBatchRows
 import com.imgvault.app.data.upload.hostKey
 import com.imgvault.app.data.upload.uploadKindOf
 import com.imgvault.app.ui.common.BrandCard
@@ -689,15 +690,12 @@ fun QueueScreen(
                             selected = ready
                         } else {
                             // extra files the link yielded joined
-                            // this row's batch — start them all
-                            val readyBatch = if (ready.batchId.isEmpty()) {
-                                listOf(ready)
-                            } else {
-                                ServiceLocator.uploadQueue.list().filter {
-                                    it.batchId == ready.batchId &&
-                                        it.status == UploadStatus.QUEUED
-                                }.ifEmpty { listOf(ready) }
-                            }
+                            // this row's batch — the one Upload tap
+                            // starts them all with the sheet picks
+                            val readyBatch = extractedBatchRows(
+                                ServiceLocator.uploadQueue.list(),
+                                ready,
+                            )
                             beginUpload(
                                 readyBatch, destinations, title, uploadToVault,
                                 collectionId, collectionName, tags, vaultHostKeys,

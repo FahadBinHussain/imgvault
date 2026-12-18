@@ -57,6 +57,9 @@ class UploadLogJournalTest {
     ) = QueuedUpload(
         id = "q1",
         fileName = "clip.mp4",
+        mimeType = "video/mp4",
+        sizeBytes = 10,
+        sourceApp = "test",
         status = status,
         workRequestedAtMs = workRequestedAtMs,
         startedAtMs = heartbeatAtMs,

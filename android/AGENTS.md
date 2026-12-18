@@ -2547,9 +2547,20 @@ links share as text. Widgets/shortcuts not built — not trivial
 enough to ride this batch, flagged.
 
 **Tests:** `ShareLinkLogicTest` (11), `UploadLogJournalTest`
-(11), `BackupExportTest` (4). Suite 759 @Test. CI is the
+(11), `BackupExportTest` (4). Suite 762 @Test. CI is the
 verifier; live proof is a phone-minted item/album/view link
 opening logged-out, revoke returning the web 410 page, a
 web-created link appearing in-app, logs filling after an upload,
 a killed-upload recovery, a backup file with counts, a result
 notification tap, and Open-with + Share file round-trips.
+
+**FB image auto-upload fix (same release, user bug).** A Facebook
+photo post yielded several images but only the first auto-started
+after the sheet Upload tap: extras inherited the link row's empty
+`batchId`, so the sheet began one row and images 2-5 waited for
+manual taps. Multi-file extraction now mints a real batch id,
+stamps first + extras, extras inherit the sheet pick, and the one
+Upload tap starts the full extracted set (`extractedBatchRows`).
+Extracted image kind-default destination is TeraBox like video
+(was ImgBB); audio keeps uDrop. Pick-before-download unchanged —
+"auto" means after the one tap everything uploads.

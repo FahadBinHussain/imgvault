@@ -603,4 +603,38 @@ class LinkMediaExtractorTest {
         )
         assertEquals("sb=z; Domain=.facebook.com", webViewCookieString(cookie))
     }
+
+    @Test
+    fun `extracted image default destination is terabox like video`() {
+        assertEquals(UploadDestination.TERABOX, extractedDefaultDestination("photo.jpg"))
+        assertEquals(UploadDestination.TERABOX, extractedDefaultDestination("clip.mp4"))
+        assertEquals(UploadDestination.UDROP, extractedDefaultDestination("song.mp3"))
+    }
+
+    @Test
+    fun `three image photo post extraction starts all three rows to the picked host`() {
+        val batchId = extractionBatchId("", fileCount = 3) { "batch-photo-post" }
+        assertEquals("batch-photo-post", batchId)
+        fun imageRow(id: String) = QueuedUpload(
+            id = id,
+            fileName = "$id.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 10,
+            sourceApp = "Facebook",
+            destination = UploadDestination.TERABOX,
+            destinations = listOf(UploadDestination.TERABOX),
+            status = UploadStatus.QUEUED,
+            batchId = batchId,
+        )
+        val rows = listOf(imageRow("img-1"), imageRow("img-2"), imageRow("img-3"))
+        val startSet = extractedBatchRows(rows, rows.first())
+        assertEquals(listOf("img-1", "img-2", "img-3"), startSet.map { it.id })
+        assertTrue(startSet.all { it.effectiveDestinations == listOf(UploadDestination.TERABOX) })
+    }
+
+    @Test
+    fun `single file extraction keeps no batch and existing batch is preserved`() {
+        assertEquals("", extractionBatchId("", fileCount = 1) { "unused" })
+        assertEquals("kept", extractionBatchId("kept", fileCount = 3) { "unused" })
+    }
 }

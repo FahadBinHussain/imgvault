@@ -3,6 +3,7 @@ package com.imgvault.app.data.upload
 import android.content.Context
 import android.util.Log
 import com.imgvault.app.core.ServiceLocator
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -22,6 +23,39 @@ import kotlinx.coroutines.withContext
  * A photo post can yield several images: the first fills the link
  * row, the rest become their own rows.
  */
+/**
+ * Kind default after extraction. Images behave like videos now
+ * (user bug, 1.0.78): TeraBox, not ImgBB. Audio keeps the
+ * extension's song default.
+ */
+fun extractedDefaultDestination(fileName: String): UploadDestination =
+    if (isAudioFileName(fileName)) UploadDestination.UDROP else UploadDestination.TERABOX
+
+/**
+ * A multi-file extraction is one batch. A shared link row starts
+ * with no batch id, so mint one when several files land — without
+ * it the queue sheet only started the first image and the rest
+ * waited for manual taps (user bug, 1.0.78).
+ */
+fun extractionBatchId(
+    existingBatchId: String,
+    fileCount: Int,
+    mint: () -> String = { UUID.randomUUID().toString() },
+): String = when {
+    existingBatchId.isNotEmpty() -> existingBatchId
+    fileCount > 1 -> mint()
+    else -> ""
+}
+
+/** every queued row the one Upload tap must start after extraction */
+fun extractedBatchRows(rows: List<QueuedUpload>, ready: QueuedUpload): List<QueuedUpload> {
+    if (ready.batchId.isEmpty()) return listOf(ready)
+    val batch = rows.filter {
+        it.batchId == ready.batchId && it.status == UploadStatus.QUEUED
+    }
+    return if (batch.any { it.id == ready.id }) batch else listOf(ready) + batch
+}
+
 suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
     val queue = ServiceLocator.uploadQueue
     val now = System.currentTimeMillis()
@@ -43,38 +77,33 @@ suspend fun extractLinkShare(context: Context, item: QueuedUpload) {
         // there is nothing to upload and no row to resurrect.
         val ready = queue.get(item.id) ?: run { files.forEach { it.delete() }; return }
         val first = files.first()
-        val firstIsImage = isImageFileName(first.name)
-        val firstIsAudio = isAudioFileName(first.name)
-        queue.update(
-            completeLinkExtraction(
-                ready,
-                first,
-                // audio keeps its audio mime (1.0.69) — videoMimeForFile
-                // would call an mp3 video/mp4 and mis-kind the row
-                mimeType = mimeForExtractedFile(first.name),
-                defaultDestination = when {
-                    firstIsImage -> UploadDestination.IMGBB
-                    // the extension's song default host
-                    firstIsAudio -> UploadDestination.UDROP
-                    else -> UploadDestination.TERABOX
-                },
-            ),
+        val batchId = extractionBatchId(ready.batchId, files.size)
+        val firstReady = completeLinkExtraction(
+            ready.copy(batchId = batchId),
+            first,
+            // audio keeps its audio mime (1.0.69) — videoMimeForFile
+            // would call an mp3 video/mp4 and mis-kind the row
+            mimeType = mimeForExtractedFile(first.name),
+            defaultDestination = extractedDefaultDestination(first.name),
         )
+        queue.update(firstReady)
         for (extra in files.drop(1)) {
             queue.addDownloadedFile(
                 extra,
                 item.sourceApp,
                 item.sourceText,
                 mimeForExtractedFile(extra.name),
-                UploadDestination.IMGBB,
+                ready.effectiveDestinations.firstOrNull()
+                    ?: extractedDefaultDestination(extra.name),
                 // extra files inherit the sheet's collection/tag pick
                 // (parity #8) — it was stored on the row before the
                 // download started, so `ready` carries it
                 collectionId = ready.collectionId,
                 collectionName = ready.collectionName,
                 tags = ready.tags,
-                destinations = ready.effectiveDestinations,
-                batchId = ready.batchId,
+                destinations = ready.effectiveDestinations
+                    .ifEmpty { listOf(extractedDefaultDestination(extra.name)) },
+                batchId = batchId,
             )
         }
         ServiceLocator.uploadLogStore.appendQuietly(
