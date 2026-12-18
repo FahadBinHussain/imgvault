@@ -2,6 +2,8 @@ package com.imgvault.app.ui.trash
 
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.ui.trash.TrashFilter.matchesTrashQuery
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,6 +37,31 @@ class TrashFilterTest {
         val counts = TrashFilter.kindCounts(items, "s")
         assertEquals(counts["all"], TrashFilter.apply(items, "s", "all").size)
         assertEquals(1, TrashFilter.kindCounts(items, "")["link"])
+    }
+
+    @Test
+    fun `selection prune drops hidden rows`() {
+        assertEquals(
+            setOf("2"),
+            TrashFilter.pruneSelection(setOf("1", "2", "gone"), listOf(items[1])),
+        )
+    }
+
+    @Test
+    fun `terabox refresh predicate covers stored path only`() {
+        assertFalse(TrashFilter.needsTeraBoxRefresh(items))
+        assertTrue(
+            TrashFilter.needsTeraBoxRefresh(
+                listOf(
+                    MediaItem(
+                        id = "9",
+                        extra = buildJsonObject {
+                            put("teraboxPath", JsonPrimitive("/video.mp4"))
+                        },
+                    ),
+                ),
+            ),
+        )
     }
 
     @Test

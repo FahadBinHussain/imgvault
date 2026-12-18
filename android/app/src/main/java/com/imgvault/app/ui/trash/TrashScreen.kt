@@ -224,10 +224,22 @@ fun TrashScreen(
                     if (current.items.isNotEmpty()) {
                         TrashSearchAndChips(
                             query = query,
-                            onQueryChange = { query = it },
+                            onQueryChange = { next ->
+                                query = next
+                                selectedIds = TrashFilter.pruneSelection(
+                                    selectedIds,
+                                    TrashFilter.apply(items, next, kindFilter),
+                                )
+                            },
                             kindFilter = kindFilter,
                             kindCounts = kindCounts,
-                            onKindChange = { kindFilter = it },
+                            onKindChange = { next ->
+                                kindFilter = next
+                                selectedIds = TrashFilter.pruneSelection(
+                                    selectedIds,
+                                    TrashFilter.apply(items, query, next),
+                                )
+                            },
                             selectionMode = selectionMode,
                             selectedCount = selectedIds.size,
                             visibleCount = visible.size,
@@ -331,7 +343,7 @@ fun TrashScreen(
                                     onClick = {
                                         bulkTitle = "Restoring"
                                         viewModel.restoreSelected(
-                                            items.filter { it.id in selectedIds },
+                                            visible.filter { it.id in selectedIds },
                                         ) { exitSelection() }
                                     },
                                     enabled = selectedIds.isNotEmpty() && !busy,
@@ -435,7 +447,7 @@ fun TrashScreen(
     }
 
     if (confirmBulkDelete) {
-        val selected = items.filter { it.id in selectedIds }
+        val selected = visible.filter { it.id in selectedIds }
         AlertDialog(
             onDismissRequest = { if (!busy) confirmBulkDelete = false },
             title = { Text("Delete ${selected.size} items forever?") },
@@ -452,11 +464,7 @@ fun TrashScreen(
                     enabled = !busy,
                     onClick = {
                         scope.launch {
-                            val needsTeraBox = selected.any { item ->
-                                val plan = TrashLogic.hostPlan(item)
-                                plan.teraboxPath != null || plan.teraboxFsId != null ||
-                                    plan.vaultBlobHost == "terabox"
-                            }
+                            val needsTeraBox = TrashFilter.needsTeraBoxRefresh(selected)
                             if (needsTeraBox) {
                                 val refresher = ServiceLocator.teraBoxSessionRefresher
                                 if (refresher.needsPageContext(11L * 60 * 60 * 1000)) {
@@ -510,10 +518,7 @@ fun TrashScreen(
                             // (jsToken + bdstoken + dp-logid); refresh it here
                             // in the foreground — a worker cannot open a
                             // WebView — the same pattern as the upload sheet.
-                            val plan = TrashLogic.hostPlan(item)
-                            if (plan.teraboxPath != null || plan.teraboxFsId != null ||
-                                plan.vaultBlobHost == "terabox"
-                            ) {
+                            if (TrashFilter.needsTeraBoxRefresh(listOf(item))) {
                                 val refresher = ServiceLocator.teraBoxSessionRefresher
                                 if (refresher.needsPageContext(11L * 60 * 60 * 1000)) {
                                     runCatching { refresher.refresh(context) }

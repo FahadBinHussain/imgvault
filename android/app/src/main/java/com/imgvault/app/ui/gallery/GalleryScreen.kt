@@ -691,6 +691,13 @@ fun GalleryScreen(
     if (showVaultPicker) {
         val selected = items.filter { it.id in selectedIds }
         val largest = selected.maxOfOrNull { it.fileSize ?: 0L } ?: 0L
+        val vaultSelectionError = com.imgvault.app.data.vault.vaultLegSelectionError(
+            com.imgvault.app.data.vault.vaultLegPlans(
+                bulkVaultHosts,
+                largest,
+                com.imgvault.app.ui.vault.configuredVaultHosts(),
+            ),
+        )
         AlertDialog(
             onDismissRequest = { showVaultPicker = false },
             title = { Text("Move ${selected.size} items to vault?") },
@@ -711,7 +718,7 @@ fun GalleryScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = selected.isNotEmpty(),
+                    enabled = selected.isNotEmpty() && vaultSelectionError == null,
                     onClick = {
                         showVaultPicker = false
                         bulkTitle = "Moving to vault"

@@ -2368,3 +2368,16 @@ date SQL). Suite 692 @Test. CI is the verifier; live proof is a
 bulk download landing in Downloads/ImgVault, a bulk vault move,
 trash bulk restore/delete, a trash detail date edit, list mode
 both feeds, and a rail scrub.
+
+## 1.0.76 — batch 7 hardening (2026-12-18)
+
+Audit follow-up on 1.0.75, same day: vault move-in now refuses an
+HTML watch/download page or an empty body before encrypting (a
+watch-only source can no longer vault an HTML page and blank the
+plaintext row); the bulk vault picker confirm is gated on the
+leg-selection error; trash selection is pruned when search/kind
+changes and bulk actions act on visible rows only; the TeraBox
+page-context refresh predicate covers dlink-only and
+vault-copy-only TeraBox shapes; trash queries select
+`exif_metadata` so trash-detail technical rows are truthful.
+Suite 694 @Test.

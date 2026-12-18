@@ -7,6 +7,8 @@ import com.imgvault.app.core.settings.SettingsRepository
 import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.core.terabox.TeraBoxUploader
 import com.imgvault.app.data.GalleryRepository
+import com.imgvault.app.data.download.requireDownloadableContentType
+import com.imgvault.app.data.download.requireDownloadedBytes
 import com.imgvault.app.data.ImgVaultException
 import com.imgvault.app.data.VaultItem
 import com.imgvault.app.data.VaultRepository
@@ -19,6 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
 import javax.crypto.SecretKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -177,12 +180,14 @@ class VaultMoveRunner(
             galleryRepository.applyVaultMoveInMedia(item.id, uploaded.opaqueFileName, extraJson)
             // Preview snapshot — best effort, never fails the move: a
             // missing snapshot means on-demand derivation later.
-            runCatching {
+            try {
                 vaultUploadRunner.captureVaultSnapshot(plainFile, isVideo, key)?.let { previewB64 ->
                     galleryRepository.saveVaultPreview(item.id, previewB64)
                 }
-            }.onFailure { e ->
-                Log.w(tag, "vault move-in: preview snapshot skipped for ${item.id}: ${e.message}")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(tag, "vault move-in: preview snapshot skipped for ${item.id}: ${error.message}")
             }
             // The extension blanks the links but never deletes the original
             // host copies — the plaintext files stay on their hosts,
@@ -300,7 +305,15 @@ class VaultMoveRunner(
                 throw ImgVaultException("GET $url failed (HTTP ${response.code}) — the source file could not be downloaded.")
             }
             val body = response.body ?: throw ImgVaultException("GET $url returned no body.")
-            FileOutputStream(dest).use { out -> body.byteStream().copyTo(out) }
+            // A watch/download page must never be encrypted as if it
+            // were the media file: that would blank the plaintext row
+            // and vault an HTML page. Refuse before writing bytes.
+            requireDownloadableContentType(
+                response.header("Content-Type").orEmpty(),
+                "vault source",
+            )
+            val copied = FileOutputStream(dest).use { out -> body.byteStream().copyTo(out) }
+            requireDownloadedBytes(copied, "vault source")
         }
     }
 }

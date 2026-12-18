@@ -1,6 +1,7 @@
 package com.imgvault.app.ui.trash
 
 import com.imgvault.app.data.model.MediaItem
+import com.imgvault.app.data.trash.TrashLogic
 import com.imgvault.app.ui.gallery.GalleryFilter
 import com.imgvault.app.ui.gallery.GalleryFilter.matchesQuery
 import com.imgvault.app.ui.gallery.GalleryFilter.mediaKind
@@ -36,4 +37,16 @@ object TrashFilter {
     /** toggle one id in a trash selection set */
     fun toggleSelection(selected: Set<String>, id: String): Set<String> =
         if (id in selected) selected - id else selected + id
+
+    /** selection never silently carries rows the filter now hides */
+    fun pruneSelection(selected: Set<String>, visible: List<MediaItem>): Set<String> =
+        selected.intersect(visible.mapTo(mutableSetOf()) { it.id })
+
+    /** every TeraBox shape a permanent delete may need page context for */
+    fun needsTeraBoxRefresh(items: List<MediaItem>): Boolean = items.any { item ->
+        val plan = TrashLogic.hostPlan(item)
+        plan.teraboxPath != null || plan.teraboxFsId != null ||
+            plan.teraboxDlink != null || plan.vaultBlobHost == "terabox" ||
+            plan.vaultBlobCopies.any { it.host.equals("terabox", ignoreCase = true) }
+    }
 }
