@@ -12,7 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.TransformableState
+import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -656,12 +656,10 @@ private fun ZoomableBytes(
 ) {
     var scale by remember(itemId) { mutableFloatStateOf(1f) }
     var offset by remember(itemId) { mutableStateOf(Offset.Zero) }
-    val transformState = remember(itemId) {
-        TransformableState { zoomChange, panChange, _ ->
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
             val next = (scale * zoomChange).coerceIn(1f, 8f)
-            scale = next
-            offset = if (next > 1f) offset + panChange else Offset.Zero
-        }
+        scale = next
+        offset = if (next > 1f) offset + panChange else Offset.Zero
     }
     Box(modifier = Modifier.fillMaxSize()) {
         SubcomposeAsyncImage(

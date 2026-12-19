@@ -19,7 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.TransformableState
+import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -1035,12 +1035,10 @@ private fun ZoomableImage(
 ) {
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
-    val transformState = remember(item.id) {
-        TransformableState { zoomChange, panChange, _ ->
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
             val next = (scale * zoomChange).coerceIn(1f, MAX_SCALE)
-            scale = next
-            offset = if (next > 1f) offset + panChange else Offset.Zero
-        }
+        scale = next
+        offset = if (next > 1f) offset + panChange else Offset.Zero
     }
 
     // the host that actually holds the file — the preferred host first,
