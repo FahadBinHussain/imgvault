@@ -137,7 +137,8 @@ fun UpdateScreen(
                     BoloWavyProgressRing(
                         progress = current.progress,
                         totalSizeBytes = current.manifest.sizeBytes,
-                        caption = "Downloading version ${current.manifest.versionName}…",
+                        caption = "Downloading version ${current.manifest.versionName}… " +
+                            "The system install prompt opens by itself when it lands.",
                     )
                 }
 
@@ -145,7 +146,8 @@ fun UpdateScreen(
                     UpdateCard(
                         title = "The update is downloaded and verified",
                         body = "Version ${current.manifest.versionName} is ready. The system installer asks " +
-                            "you to confirm — Android always shows that prompt for an app update.",
+                            "you to confirm — Android always shows that prompt for an app update." +
+                            (current.notice?.let { "\n\n$it" } ?: ""),
                     )
                     UpdateMethodBadge(text = "Android PackageInstaller (you confirm)")
                     Button(onClick = { viewModel.install() }) { Text("Install the update") }
@@ -168,6 +170,11 @@ fun UpdateScreen(
 
                 is UpdateState.Failed -> {
                     UpdateCard(title = "The update did not go through", body = current.message)
+                    if (current.apk != null) {
+                        // the verified APK is still on disk — retrying the
+                        // install must not mean downloading it again
+                        Button(onClick = { viewModel.install() }) { Text("Install the update") }
+                    }
                     OutlinedButton(onClick = { viewModel.check() }) { Text("Try again") }
                 }
             }

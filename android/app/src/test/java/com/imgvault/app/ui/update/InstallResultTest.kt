@@ -1,7 +1,9 @@
 package com.imgvault.app.ui.update
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -55,5 +57,55 @@ class InstallResultTest {
         val text = installFailureMessage(1, "  ")
         assertTrue(text.contains("STATUS_FAILURE"))
         assertTrue(text.endsWith("."))
+    }
+
+    // The auto-install flow (2026-12-19): the session commits by itself
+    // when the download lands, so the verdict rules matter more — a
+    // dismissed prompt must land back on the Install button, never in a
+    // relaunch loop and never on a dead-end failure.
+
+    private val manifest = UpdateManifest(versionCode = 84, versionName = "1.0.83")
+    private val apk = File("update-84.apk")
+    private val installing = UpdateState.Installing(manifest, apk)
+
+    @Test
+    fun `pending user action stays on installing`() {
+        assertNull(stateAfterInstallResult(installing, InstallResult(-1, null), "1.0.82"))
+    }
+
+    @Test
+    fun `success lands on installed`() {
+        val next = stateAfterInstallResult(installing, InstallResult(0, null), "1.0.82")
+        assertEquals(UpdateState.Installed("1.0.82"), next)
+    }
+
+    @Test
+    fun `dismissing the prompt returns to the install button`() {
+        val next = stateAfterInstallResult(installing, InstallResult(3, null), "1.0.82")
+        val ready = next as UpdateState.ReadyToInstall
+        assertEquals(manifest, ready.manifest)
+        assertEquals(apk, ready.apk)
+        assertTrue(ready.notice.orEmpty().contains("dismissed"))
+    }
+
+    @Test
+    fun `real failure names itself and keeps the apk for retry`() {
+        val next = stateAfterInstallResult(
+            installing,
+            InstallResult(7, "INSTALL_FAILED_UPDATE_INCOMPATIBLE"),
+            "1.0.82",
+        )
+        val failed = next as UpdateState.Failed
+        assertTrue(failed.message.contains("STATUS_FAILURE_INCOMPATIBLE"))
+        assertEquals(manifest, failed.manifest)
+        assertEquals(apk, failed.apk)
+    }
+
+    @Test
+    fun `aborted outside installing is still a named failure`() {
+        val next = stateAfterInstallResult(UpdateState.Idle, InstallResult(3, null), "1.0.82")
+        val failed = next as UpdateState.Failed
+        assertTrue(failed.message.contains("STATUS_FAILURE_ABORTED"))
+        assertNull(failed.apk)
     }
 }

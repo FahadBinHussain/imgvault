@@ -2727,3 +2727,24 @@ re-share / missing-host retry is the manual route to a full copy.
 **Tests:** `LinkMediaExtractorTest` +4 (size token, variant
 rewrite, meta-vs-content, html variant), `JustifiedLayoutTest`
 detail aspect assertions.
+
+## 1.0.83 — OTA install prompt opens by itself (2026-12-19)
+
+**His order:** after the update download finished, a button tap stood
+between him and the system install dialog — remove it. `download()` now
+commits the PackageInstaller session automatically the moment the APK is
+hash-verified (`beginInstall(automatic = true)`), so the confirmation
+prompt appears on its own. The system user action is still REQUIRED —
+only the in-app tap before it is gone. Resting states: install
+permission missing on the automatic path rests on `ReadyToInstall` with
+the reason as a notice (auto-opening system Settings unasked would be
+worse; his own Install tap opens that page, as before); dismissing the
+prompt (`STATUS_FAILURE_ABORTED`) returns to `ReadyToInstall` with the
+Install button and a notice — never an auto-relaunch loop, never a
+dead-end failure for a deliberate dismissal. Real failures keep the
+verified APK in `Failed(manifest, apk)` so Install retries without
+re-downloading. Verdict rules are pure (`stateAfterInstallResult`) and
+pinned in `InstallResultTest` +5. One UpdateScreen serves both entry
+points (launch check + Settings), so both get the behavior. Note the
+usual OTA truth: the OLD build runs the update, so 1.0.82 → 1.0.83
+still needs the tap; auto-prompt starts with the update after that.
