@@ -27,7 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -227,9 +230,13 @@ fun CardDivider(startIndentDp: Int = 16) {
 }
 
 /**
- * A host's letter tile — the mockup's per-host colour square.
- * Greyed when the host cannot take the item, so the whole row reads
- * disabled at a glance, not only its text.
+ * A host's brand tile — the host's real icon (fetched from its own
+ * site, bundled in drawable-nodpi) filling the rounded square.
+ * Greyed (desaturated + dimmed) when the host cannot take the item,
+ * so the whole row reads disabled at a glance, not only its text.
+ * A host with no bundled icon (pixvid ships only the stock Chevereto
+ * placeholder on its site, so there is no PixVid mark to bundle)
+ * keeps the letter tile.
  */
 @Composable
 fun HostTile(
@@ -237,13 +244,35 @@ fun HostTile(
     modifier: Modifier = Modifier,
     greyed: Boolean = false,
 ) {
-    val (letter, color) = when (hostKey.trim().lowercase()) {
-        "terabox" -> "T" to Color(0xFF1D4ED8)
-        "telegram" -> "✈" to Color(0xFF0E7490)
-        "filemoon" -> "F" to Color(0xFF7C3AED)
-        "udrop" -> "u" to Color(0xFF059669)
+    val key = hostKey.trim().lowercase()
+    val iconRes = when (key) {
+        "terabox" -> R.drawable.host_terabox
+        "telegram" -> R.drawable.host_telegram
+        "filemoon" -> R.drawable.host_filemoon
+        "udrop" -> R.drawable.host_udrop
+        "imgbb" -> R.drawable.host_imgbb
+        else -> null
+    }
+    if (iconRes != null) {
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            colorFilter = if (greyed) {
+                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+            } else {
+                null
+            },
+            alpha = if (greyed) 0.45f else 1f,
+            modifier = modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(Color.White.copy(alpha = 0.08f)),
+        )
+        return
+    }
+    val (letter, color) = when (key) {
         "pixvid" -> "P" to Color(0xFFBE185D)
-        "imgbb" -> "I" to Color(0xFFB45309)
         else -> hostKey.trim().take(1).uppercase() to BrandColors.SurfaceVariant
     }
     Surface(

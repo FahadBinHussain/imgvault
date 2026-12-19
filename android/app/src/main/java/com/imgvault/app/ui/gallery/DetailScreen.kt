@@ -10,14 +10,21 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.TransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -45,7 +52,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -82,7 +92,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -378,20 +391,42 @@ fun DetailScreen(
     // 3D viewer overlay (parity #2) — per item, so prev/next to
     // another item never inherits an open viewer
     var showSceneViewer by remember(currentId) { mutableStateOf(false) }
+    // Google Photos detail chrome: tap the media to hide/show the
+    // overlay bars; a fresh item always starts with them visible
+    var chromeVisible by remember(currentId) { mutableStateOf(true) }
+    val detailScroll = remember(currentId) { ScrollState(0) }
 
     BrandPageBackground(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-        ) {
-            PushedPageHeader(
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Google Photos chrome (decompiled photo_pager_fragment):
+            // transparent toolbar over a 96dp top gradient scrim,
+            // shown/hidden by tapping the media
+            AnimatedVisibility(
+                visible = chromeVisible || readyItem == null,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier.align(Alignment.TopCenter).zIndex(2f),
+            ) {
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(96.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                ),
+                            ),
+                    )
+                    PushedPageHeader(
                 title = readyItem?.let { detailKindLabel(it) } ?: "Item",
                 subtitle = readyItem?.let {
                     formatAddedLine(it.internalAddedTimestamp.ifEmpty { it.createdAt })
                 }.orEmpty(),
                 onBack = onBack,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
                 actions = {
                     if (readyItem != null) {
                         Box {
@@ -504,8 +539,10 @@ fun DetailScreen(
                             }
                         }
                     }
-                },
-            )
+                        },
+                    )
+                }
+            }
             when (val current = state) {
                 DetailLoadState.Loading -> Box(
                     modifier = Modifier.fillMaxSize(),
@@ -515,11 +552,13 @@ fun DetailScreen(
                 }
 
                 DetailLoadState.Missing -> DetailMessage(
+                    modifier = Modifier.padding(top = 96.dp),
                     title = "This item is not in the gallery any more",
                     body = "The row was deleted, or the id does not exist in public.media_items.",
                 )
 
                 is DetailLoadState.Failed -> DetailMessage(
+                    modifier = Modifier.padding(top = 96.dp),
                     title = "The item could not be loaded",
                     body = current.message,
                     actionLabel = "Retry",
@@ -531,111 +570,200 @@ fun DetailScreen(
                     val onDownload: (String, String) -> Unit = { url, key ->
                         startDownload(item, url, key)
                     }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(remember(currentId) { ScrollState(0) })
-                            .padding(horizontal = 20.dp),
-                    ) {
-                        Spacer(Modifier.height(8.dp))
-                        DetailMediaCard(
-                            item = item,
-                            hosts = hosts,
-                            onDownload = onDownload,
-                            onViewScene = { showSceneViewer = true },
-                        )
-                        DownloadStatusRow(state = downloadState)
-                        if (shareNote != null) {
-                            Text(
-                                shareNote.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (shareFailed) StatusBad else BrandColors.Muted,
-                                modifier = Modifier.padding(vertical = 8.dp),
+                    // Google Photos one-up layout (decompiled
+                    // photo_pager_fragment + details_fragment): the
+                    // media fills the whole viewport first; the info
+                    // panel — a sheet with 16dp rounded top corners —
+                    // sits below it in the SAME scroll, so scrolling
+                    // pushes the media up and off. Chrome (toolbar,
+                    // bottom action bar) floats over the media and
+                    // hides on tap.
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val viewportHeight = maxHeight
+                        val density = LocalDensity.current
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(detailScroll),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(viewportHeight)
+                                    .background(BrandColors.BackgroundDeep),
+                            ) {
+                                DetailMediaCard(
+                                    item = item,
+                                    hosts = hosts,
+                                    onDownload = onDownload,
+                                    onViewScene = { showSceneViewer = true },
+                                    fullViewport = true,
+                                    chromeVisible = chromeVisible,
+                                    onTapChrome = { chromeVisible = !chromeVisible },
+                                )
+                            }
+                            // the info sheet
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        BrandColors.Background,
+                                        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                                    )
+                                    .padding(horizontal = 20.dp)
+                                    .padding(bottom = 110.dp),
+                            ) {
+                                Spacer(Modifier.height(14.dp))
+                                DownloadStatusRow(state = downloadState)
+                                if (shareNote != null) {
+                                    Text(
+                                        shareNote.orEmpty(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (shareFailed) StatusBad else BrandColors.Muted,
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                    )
+                                }
+                                editError?.let { message ->
+                                    Text(
+                                        text = message,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                    )
+                                }
+                                DetailSections(
+                                    item = item,
+                                    collection = collections.find { it.id == item.collectionId },
+                                    onAssign = { showAssign = true },
+                                    onDownload = onDownload,
+                                    onEdit = { showEdit = true },
+                                    onOpenTag = onOpenTag,
+                                    retryHostKey = retryHostKey,
+                                    retryNote = retryNote,
+                                    retryFailed = retryFailed,
+                                    onRetryHost = { hostKey -> startHostRetry(item, hostKey) },
+                                )
+                                Spacer(Modifier.height(18.dp))
+                            }
+                        }
+
+                        // prev/next side buttons — Google Photos keeps
+                        // these as centre-edge stubs (16dp margins)
+                        val prevId = detailPrevId(DetailNavList.ids, currentId)
+                        val nextId = detailNextId(DetailNavList.ids, currentId)
+                        val position = detailPositionLabel(DetailNavList.ids, currentId)
+                        AnimatedVisibility(
+                            visible = chromeVisible && position.isNotEmpty(),
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier.align(Alignment.CenterStart).zIndex(2f),
+                        ) {
+                            CircleIconButton(
+                                icon = Icons.Filled.ChevronLeft,
+                                description = "Previous item",
+                                enabled = prevId != null,
+                                onClick = { prevId?.let(::navigateTo) },
+                                modifier = Modifier.padding(start = 16.dp),
                             )
                         }
-                        DetailSections(
-                            item = item,
-                            collection = collections.find { it.id == item.collectionId },
-                            onAssign = { showAssign = true },
-                            onDownload = onDownload,
-                            onEdit = { showEdit = true },
-                            onOpenTag = onOpenTag,
-                            retryHostKey = retryHostKey,
-                            retryNote = retryNote,
-                            retryFailed = retryFailed,
-                            onRetryHost = { hostKey -> startHostRetry(item, hostKey) },
-                        )
-                        Spacer(Modifier.height(18.dp))
-                    }
-                    editError?.let { message ->
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                        )
-                    }
-                    DetailNavRow(
-                        ids = DetailNavList.ids,
-                        currentId = currentId,
-                        onNavigate = ::navigateTo,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp),
-                    )
-                    // pinned actions — the mockup's bottom pair
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                    ) {
-                        Button(
-                            onClick = { showMoveToVault = true },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = Color.White.copy(alpha = 0.08f),
-                                contentColor = BrandColors.OnBackground,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .border(
-                                    1.dp,
-                                    Color.White.copy(alpha = 0.12f),
-                                    RoundedCornerShape(18.dp),
-                                ),
+                        AnimatedVisibility(
+                            visible = chromeVisible && position.isNotEmpty(),
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier.align(Alignment.CenterEnd).zIndex(2f),
                         ) {
-                            Icon(Icons.Filled.Lock, contentDescription = null)
-                            Text(
-                                "Move to vault",
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.padding(start = 8.dp),
+                            CircleIconButton(
+                                icon = Icons.Filled.ChevronRight,
+                                description = "Next item",
+                                enabled = nextId != null,
+                                onClick = { nextId?.let(::navigateTo) },
+                                modifier = Modifier.padding(end = 16.dp),
                             )
                         }
-                        Button(
-                            onClick = { showDelete = true },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF4C1D2E),
-                                contentColor = Color(0xFFFDA4AF),
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .border(
-                                    1.dp,
-                                    Color(0xFFF43F5E).copy(alpha = 0.35f),
-                                    RoundedCornerShape(18.dp),
-                                ),
+
+                        // bottom action bar — the photo bar: icon +
+                        // label actions over a bottom gradient, the
+                        // position pill rides just above it
+                        AnimatedVisibility(
+                            visible = chromeVisible,
+                            enter = fadeIn() + slideInVertically { it / 2 },
+                            exit = fadeOut() + slideOutVertically { it / 2 },
+                            modifier = Modifier.align(Alignment.BottomCenter).zIndex(2f),
                         ) {
-                            Icon(Icons.Filled.Delete, contentDescription = null)
-                            Text(
-                                "Trash",
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (position.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = Color(0xFF0C0518).copy(alpha = 0.62f),
+                                        contentColor = Color.White,
+                                    ) {
+                                        Text(
+                                            text = position,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(
+                                                horizontal = 10.dp, vertical = 5.dp,
+                                            ),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.Transparent,
+                                                        Color.Black.copy(alpha = 0.55f),
+                                                    ),
+                                                ),
+                                            ),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .navigationBarsPadding()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        DetailBarAction(
+                                            icon = Icons.Filled.Share,
+                                            label = "Share",
+                                            enabled = !shareBusy,
+                                            onClick = { shareFile(item) },
+                                        )
+                                        DetailBarAction(
+                                            icon = Icons.Filled.Edit,
+                                            label = "Edit",
+                                            onClick = { showEdit = true },
+                                        )
+                                        DetailBarAction(
+                                            icon = Icons.Filled.Lock,
+                                            label = "Vault",
+                                            onClick = { showMoveToVault = true },
+                                        )
+                                        DetailBarAction(
+                                            icon = Icons.Filled.Info,
+                                            label = "Info",
+                                            onClick = {
+                                                scope.launch {
+                                                    detailScroll.animateScrollTo(
+                                                        with(density) {
+                                                            viewportHeight.roundToPx()
+                                                        },
+                                                    )
+                                                }
+                                            },
+                                        )
+                                        DetailBarAction(
+                                            icon = Icons.Filled.Delete,
+                                            label = "Trash",
+                                            onClick = { showDelete = true },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -903,9 +1031,17 @@ private fun ZoomableImage(
     provider: String,
     onDownload: (url: String, sourceKey: String) -> Unit,
     modifier: Modifier = Modifier,
+    onTapChrome: () -> Unit = {},
 ) {
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    val transformState = remember(item.id) {
+        TransformableState { zoomChange, panChange, _ ->
+            val next = (scale * zoomChange).coerceIn(1f, MAX_SCALE)
+            scale = next
+            offset = if (next > 1f) offset + panChange else Offset.Zero
+        }
+    }
 
     // the host that actually holds the file — the preferred host first,
     // then any other host with a link (MediaItem.displayImage). When the
@@ -962,15 +1098,16 @@ private fun ZoomableImage(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(item.id) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    val next = (scale * zoom).coerceIn(1f, MAX_SCALE)
-                                    scale = next
-                                    offset = if (next > 1f) offset + pan else Offset.Zero
-                                }
-                            }
+                            // Pinch always belongs to the image; pan
+                            // only while zoomed. A one-finger drag at
+                            // scale 1 is the page scroll that pushes
+                            // the media up to the details — consuming
+                            // it here would trap the user on the photo
+                            // (Google Photos orthogonal scroll).
+                            .transformable(transformState, canPan = { scale > 1f })
                             .pointerInput(item.id) {
                                 detectTapGestures(
+                                    onTap = { onTapChrome() },
                                     onDoubleTap = {
                                         if (scale > 1.05f) {
                                             scale = 1f
@@ -1601,6 +1738,9 @@ private fun DetailMediaCard(
     hosts: HostDefaults,
     onDownload: (url: String, sourceKey: String) -> Unit,
     onViewScene: () -> Unit = {},
+    fullViewport: Boolean = false,
+    chromeVisible: Boolean = true,
+    onTapChrome: () -> Unit = {},
 ) {
     val servingHost = when {
         item.isLink -> null
@@ -1609,24 +1749,35 @@ private fun DetailMediaCard(
     }
     if (item.isLink) {
         // a link pane is text + preview + button — natural height in
-        // a card, never clipped into a media aspect box
-        BrandCard {
-            LinkPane(item = item, provider = hosts.image)
+        // a card, never clipped into a media aspect box. In the
+        // full-viewport layout the card centres in the viewport.
+        Box(
+            modifier = if (fullViewport) {
+                Modifier.fillMaxSize().padding(horizontal = 20.dp)
+            } else {
+                Modifier.fillMaxWidth()
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            BrandCard {
+                LinkPane(item = item, provider = hosts.image)
+            }
         }
         return
     }
-    Column {
+    Column(modifier = if (fullViewport) Modifier.fillMaxSize() else Modifier) {
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            // 1.0.82: original aspect (clamped only at extremes the
-            // card cannot hold; the pane Fits, never Crops). The old
-            // 0.65..1.8 clamp plus the fallback note INSIDE this box
-            // squeezed a square image into a landscape strip with
-            // purple side bars — it read as a cut image.
-            .aspectRatio(detailMediaAspectRatio(item.width, item.height))
-            .clip(RoundedCornerShape(20.dp))
-            .background(BrandColors.SurfaceVariant),
+        modifier = if (fullViewport) {
+            // Google Photos one-up: media fills the viewport, Fit on
+            // the deep background, never cropped (1.0.82 lesson)
+            Modifier.fillMaxSize().background(BrandColors.BackgroundDeep)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(detailMediaAspectRatio(item.width, item.height))
+                .clip(RoundedCornerShape(20.dp))
+                .background(BrandColors.SurfaceVariant)
+        },
     ) {
         when {
             item.isVideo || item.isAudio -> VideoPane(
@@ -1641,16 +1792,20 @@ private fun DetailMediaCard(
                 item = item,
                 provider = hosts.image,
                 onDownload = onDownload,
+                onTapChrome = onTapChrome,
             )
         }
-        if (servingHost != null) {
+        if (servingHost != null && chromeVisible) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Color(0xFF0C0518).copy(alpha = 0.62f),
                 contentColor = Color.White,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(12.dp),
+                    .padding(
+                        start = 12.dp,
+                        top = if (fullViewport) 108.dp else 12.dp,
+                    ),
             ) {
                 Text(
                     text = "Served by ${hostLabel(servingHost)}",
@@ -1659,14 +1814,17 @@ private fun DetailMediaCard(
                 )
             }
         }
-        if ((item.isVideo || item.isAudio) && item.durationLabel.isNotEmpty()) {
+        if ((item.isVideo || item.isAudio) && item.durationLabel.isNotEmpty() && chromeVisible) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Color(0xFF0C0518).copy(alpha = 0.62f),
                 contentColor = Color.White,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(12.dp),
+                    .padding(
+                        end = 12.dp,
+                        top = if (fullViewport) 108.dp else 12.dp,
+                    ),
             ) {
                 Text(
                     text = item.durationLabel,
@@ -1686,7 +1844,7 @@ private fun DetailMediaCard(
             text = "Showing from ${hostLabel(servingHost)} — ${hostLabel(preferredKey)} has no link for this image",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
     }
     }
@@ -2062,6 +2220,78 @@ private fun HostCopyRowView(
                 onClick = onDownload,
             )
         }
+        if (!copy.stored) {
+            // The missing-host Resolve button. The retry plumbing
+            // (eligibility, source, runner, note) shipped in 1.0.77
+            // but this button was never rendered, so a Missing row
+            // said "Retry uploads from X" with nothing to tap
+            // (found 2026-12-19). Ineligible rows keep the button
+            // disabled with the reason already named in the detail
+            // line — never silently absent.
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = onRetry,
+                enabled = copy.retryEligible && !retryBusy,
+                shape = RoundedCornerShape(13.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = BrandColors.Violet,
+                    contentColor = Color.White,
+                    disabledContainerColor = Color.White.copy(alpha = 0.08f),
+                    disabledContentColor = BrandColors.Faint,
+                ),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 14.dp, vertical = 8.dp,
+                ),
+            ) {
+                if (retrying) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Resolving…", style = MaterialTheme.typography.labelLarge)
+                } else {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Resolve", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+/** one Google-Photos-style bottom-bar action: icon over label */
+@Composable
+private fun DetailBarAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (enabled) Color.White else BrandColors.Faint,
+            modifier = Modifier.size(24.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) Color.White else BrandColors.Faint,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }
 

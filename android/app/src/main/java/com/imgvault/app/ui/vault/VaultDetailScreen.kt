@@ -2,11 +2,26 @@
 
 package com.imgvault.app.ui.vault
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.TransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,7 +29,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.LockOpen
@@ -35,13 +53,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +83,14 @@ import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.data.VaultBlobDataSource
 import com.imgvault.app.data.VaultItem
 import com.imgvault.app.data.VaultPreview
+import com.imgvault.app.ui.common.BrandPageBackground
+import com.imgvault.app.ui.common.CircleIconButton
+import com.imgvault.app.ui.gallery.detailNextId
+import com.imgvault.app.ui.gallery.detailPositionLabel
+import com.imgvault.app.ui.gallery.detailPrevId
 import com.imgvault.app.ui.grid.TileFallback
+import com.imgvault.app.ui.theme.BrandColors
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -96,87 +127,225 @@ fun VaultDetailScreen(
     // prev/next (parity #33) walks the visible vault list the grid
     // handed over; the route id is only where the walk starts
     var currentId by remember(itemId) { mutableStateOf(itemId) }
+    var chromeVisible by remember(currentId) { mutableStateOf(true) }
+    val detailScroll = remember(currentId) { ScrollState(0) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(currentId) { viewModel.load(currentId) }
     LaunchedEffect(deleted) { if (deleted) onBack() }
     LaunchedEffect(restored) { if (restored) onBack() }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = {
-                    val title = (state as? VaultDetailState.Ready)?.item?.title ?: "Vault item"
-                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+    // Google Photos one-up layout, same as gallery detail: media
+    // fills the viewport, the info sheet below pushes it up on
+    // scroll, chrome floats over the media and hides on tap
+    BrandPageBackground(modifier = modifier) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val viewportHeight = maxHeight
+                val density = LocalDensity.current
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(detailScroll),
+                ) {
+                    when (val current = state) {
+                        is VaultDetailState.Ready -> VaultDetailContent(
+                            current.item, current.preview, video,
+                            fullImage = fullImage,
+                            fullImageError = fullImageError,
+                            download = download,
+                            onDownload = viewModel::downloadToDevice,
+                            viewportHeight = viewportHeight,
+                            onTapChrome = { chromeVisible = !chromeVisible },
+                        )
+
+                        else -> Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(viewportHeight)
+                                .background(BrandColors.BackgroundDeep),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when (current) {
+                            is VaultDetailState.Loading -> CircularProgressIndicator(
+                                color = BrandColors.Accent,
+                            )
+
+                            is VaultDetailState.Missing -> Text(
+                                text = "This vault item is gone.",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                            )
+
+                            is VaultDetailState.Failed -> Text(
+                                text = current.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(24.dp),
+                            )
+
+                                else -> Unit
+                            }
+                        }
                     }
-                },
-                actions = {
-                    if (state is VaultDetailState.Ready) {
-                        IconButton(onClick = { viewModel.downloadToDevice() }) {
-                            Icon(Icons.Filled.Download, contentDescription = "Download to device")
-                        }
-                        IconButton(onClick = { showRestore = true }) {
-                            Icon(Icons.Filled.LockOpen, contentDescription = "Restore from vault")
-                        }
-                        // Un-vault + move to trash — the item stays recoverable
-                        // until it is deleted forever from Trash.
-                        IconButton(onClick = { showDelete = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Move to trash")
+
+                // overlay header over the top gradient
+                AnimatedVisibility(
+                    visible = chromeVisible,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier.align(Alignment.TopCenter).zIndex(2f),
+                ) {
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(96.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                    ),
+                                ),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
+                        ) {
+                            CircleIconButton(
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                description = "Back",
+                                onClick = onBack,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = (state as? VaultDetailState.Ready)?.item?.title
+                                        ?: "Vault item",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = BrandColors.OnBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Secret Vault",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = BrandColors.Muted,
+                                )
+                            }
                         }
                     }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(Color(0xFF101010)),
-        ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            when (val current = state) {
-                is VaultDetailState.Loading -> CircularProgressIndicator()
+                }
 
-                is VaultDetailState.Missing -> Text(
-                    text = "This vault item is gone.",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
+                val prevId = detailPrevId(
+                    com.imgvault.app.ui.gallery.DetailNavList.ids, currentId,
                 )
+                val nextId = detailNextId(
+                    com.imgvault.app.ui.gallery.DetailNavList.ids, currentId,
+                )
+                val position = detailPositionLabel(
+                    com.imgvault.app.ui.gallery.DetailNavList.ids, currentId,
+                )
+                AnimatedVisibility(
+                    visible = chromeVisible && position.isNotEmpty(),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.CenterStart).zIndex(2f),
+                ) {
+                    CircleIconButton(
+                        icon = Icons.Filled.ChevronLeft,
+                        description = "Previous item",
+                        enabled = prevId != null,
+                        onClick = { prevId?.let { currentId = it } },
+                        modifier = Modifier.padding(start = 16.dp),
+                    )
+                }
+                AnimatedVisibility(
+                    visible = chromeVisible && position.isNotEmpty(),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.CenterEnd).zIndex(2f),
+                ) {
+                    CircleIconButton(
+                        icon = Icons.Filled.ChevronRight,
+                        description = "Next item",
+                        enabled = nextId != null,
+                        onClick = { nextId?.let { currentId = it } },
+                        modifier = Modifier.padding(end = 16.dp),
+                    )
+                }
 
-                is VaultDetailState.Failed -> Text(
-                    text = current.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(24.dp),
-                )
-
-                is VaultDetailState.Ready -> VaultDetailContent(
-                    current.item, current.preview, video,
-                    fullImage = fullImage,
-                    fullImageError = fullImageError,
-                    download = download,
-                    onDownload = viewModel::downloadToDevice,
-                )
+                AnimatedVisibility(
+                    visible = chromeVisible && state is VaultDetailState.Ready,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 },
+                    modifier = Modifier.align(Alignment.BottomCenter).zIndex(2f),
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (position.isNotEmpty()) {
+                            Surface(
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                                color = Color(0xFF0C0518).copy(alpha = 0.62f),
+                                contentColor = Color.White,
+                            ) {
+                                Text(
+                                    text = position,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+                                        ),
+                                    ),
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                VaultBarAction(
+                                    icon = Icons.Filled.Download,
+                                    label = "Download",
+                                    onClick = { viewModel.downloadToDevice() },
+                                )
+                                VaultBarAction(
+                                    icon = Icons.Filled.LockOpen,
+                                    label = "Restore",
+                                    onClick = { showRestore = true },
+                                )
+                                VaultBarAction(
+                                    icon = Icons.Filled.Info,
+                                    label = "Info",
+                                    onClick = {
+                                        scope.launch {
+                                            detailScroll.animateScrollTo(
+                                                with(density) { viewportHeight.roundToPx() },
+                                            )
+                                        }
+                                    },
+                                )
+                                VaultBarAction(
+                                    icon = Icons.Filled.Delete,
+                                    label = "Trash",
+                                    onClick = { showDelete = true },
+                                )
+                            }
+                        }
+                    }
+                }
             }
-        }
-        com.imgvault.app.ui.gallery.DetailNavRow(
-            ids = com.imgvault.app.ui.gallery.DetailNavList.ids,
-            currentId = currentId,
-            onNavigate = { currentId = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-        )
         }
     }
 
@@ -198,10 +367,10 @@ fun VaultDetailScreen(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        showRestore = false
-                        viewModel.restoreFromVault()
-                    },
+                    // stays open until restored (onBack) so a failure
+                    // error is actually seen — closing first made
+                    // restore failures silent
+                    onClick = { viewModel.restoreFromVault() },
                 ) { Text("Restore") }
             },
             dismissButton = {
@@ -228,10 +397,7 @@ fun VaultDetailScreen(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        showDelete = false
-                        viewModel.deleteItem()
-                    },
+                    onClick = { viewModel.deleteItem() },
                 ) { Text("Move to trash") }
             },
             dismissButton = {
@@ -251,12 +417,15 @@ private fun VaultDetailContent(
     download: VaultDetailViewModel.DownloadState =
         VaultDetailViewModel.DownloadState.Idle,
     onDownload: () -> Unit = {},
+    viewportHeight: Dp = 600.dp,
+    onTapChrome: () -> Unit = {},
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .height(viewportHeight)
+                .background(BrandColors.BackgroundDeep),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -280,17 +449,26 @@ private fun VaultDetailContent(
                     bytes = fullImage,
                     contentDescription = item.title,
                     itemId = item.id,
+                    onTapChrome = onTapChrome,
                 )
                 else -> VaultPreviewImage(
                     item = item, preview = preview, modifier = Modifier.fillMaxSize(),
                 )
             }
         }
-        Surface(color = MaterialTheme.colorScheme.surface) {
+        // the info sheet: 16dp rounded top corners over the media,
+        // pushed up by the same scroll (Google Photos mediadetails)
+        Surface(
+            color = BrandColors.Background,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                topStart = 16.dp, topEnd = 16.dp,
+            ),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 20.dp, bottom = 110.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
@@ -470,9 +648,21 @@ private fun formatSize(bytes: Long): String {
 
 /** decrypted full image with pinch zoom + double-tap (parity #27) */
 @Composable
-private fun ZoomableBytes(bytes: ByteArray, contentDescription: String, itemId: String) {
+private fun ZoomableBytes(
+    bytes: ByteArray,
+    contentDescription: String,
+    itemId: String,
+    onTapChrome: () -> Unit = {},
+) {
     var scale by remember(itemId) { mutableFloatStateOf(1f) }
     var offset by remember(itemId) { mutableStateOf(Offset.Zero) }
+    val transformState = remember(itemId) {
+        TransformableState { zoomChange, panChange, _ ->
+            val next = (scale * zoomChange).coerceIn(1f, 8f)
+            scale = next
+            offset = if (next > 1f) offset + panChange else Offset.Zero
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         SubcomposeAsyncImage(
             model = bytes,
@@ -480,15 +670,12 @@ private fun ZoomableBytes(bytes: ByteArray, contentDescription: String, itemId: 
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(itemId) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val next = (scale * zoom).coerceIn(1f, 8f)
-                        scale = next
-                        offset = if (next > 1f) offset + pan else Offset.Zero
-                    }
-                }
+                // pinch always; pan only while zoomed, so a drag at
+                // scale 1 scrolls to the details
+                .transformable(transformState, canPan = { scale > 1f })
                 .pointerInput(itemId) {
                     detectTapGestures(
+                        onTap = { onTapChrome() },
                         onDoubleTap = {
                             if (scale > 1.05f) {
                                 scale = 1f
@@ -589,5 +776,35 @@ private fun VaultLinkPane(item: VaultItem, preview: VaultPreview?) {
         openError?.let {
             Text(it, color = MaterialTheme.colorScheme.error)
         }
+    }
+}
+
+
+/** one Google-Photos-style bottom-bar action: icon over label */
+@Composable
+private fun VaultBarAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = Color.White,
+            modifier = Modifier.size(24.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }

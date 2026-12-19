@@ -27,18 +27,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Facebook
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
@@ -92,6 +87,7 @@ import com.imgvault.app.data.cache.AppCache
 import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.parseSyncKey
+import com.imgvault.app.ui.common.HostTile
 import com.imgvault.app.ui.theme.BrandColors
 import kotlinx.coroutines.launch
 
@@ -695,42 +691,42 @@ private fun SettingsHome(
     SectionLabel("Hosts & keys")
     SettingsCard {
         SummaryRow(
-            icon = Icons.Filled.Cloud,
+            hostKey = "terabox",
             title = "TeraBox",
             status = teraboxStatus(secrets.hasTeraboxCookie, secrets.hasTeraboxJsToken),
             onClick = { onOpen(SettingsPage.TERABOX) },
         )
         RowDivider()
         SummaryRow(
-            icon = Icons.Filled.Send,
+            hostKey = "telegram",
             title = "Telegram",
             status = telegramStatus(secrets.hasTelegramBotToken, secrets.hasTelegramChannel),
             onClick = { onOpen(SettingsPage.TELEGRAM) },
         )
         RowDivider()
         SummaryRow(
-            icon = Icons.Filled.Movie,
+            hostKey = "filemoon",
             title = "Filemoon",
             status = apiKeyStatus("Video host", secrets.hasFilemoonApiKey),
             onClick = { onOpen(SettingsPage.FILEMOON) },
         )
         RowDivider()
         SummaryRow(
-            icon = Icons.Filled.CloudUpload,
+            hostKey = "udrop",
             title = "uDrop",
             status = udropStatus(secrets.hasUdropKey1, secrets.hasUdropKey2),
             onClick = { onOpen(SettingsPage.UDROP) },
         )
         RowDivider()
         SummaryRow(
-            icon = Icons.Filled.Cloud,
+            hostKey = "pixvid",
             title = "Pixvid",
             status = apiKeyStatus("Image host", secrets.hasPixvidApiKey),
             onClick = { onOpen(SettingsPage.PIXVID) },
         )
         RowDivider()
         SummaryRow(
-            icon = Icons.Filled.Image,
+            hostKey = "imgbb",
             title = "ImgBB",
             status = apiKeyStatus("Image host", secrets.hasImgbbApiKey),
             onClick = { onOpen(SettingsPage.IMGBB) },
@@ -1025,10 +1021,11 @@ private fun RowDivider() {
 
 @Composable
 private fun SummaryRow(
-    icon: ImageVector,
     title: String,
     status: RowStatus,
     onClick: () -> Unit,
+    icon: ImageVector? = null,
+    hostKey: String? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1038,18 +1035,24 @@ private fun SummaryRow(
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(11.dp),
-            color = BrandColors.Accent.copy(alpha = 0.18f),
-            modifier = Modifier.size(34.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = BrandColors.AccentSoft,
-                    modifier = Modifier.size(18.dp),
-                )
+        if (hostKey != null) {
+            // host rows draw the host's real brand icon, same tile as
+            // the queue/detail/resolve host rows
+            HostTile(hostKey = hostKey, modifier = Modifier.size(34.dp))
+        } else if (icon != null) {
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = BrandColors.Accent.copy(alpha = 0.18f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = BrandColors.AccentSoft,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
         Column(modifier = Modifier.weight(1f)) {

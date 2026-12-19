@@ -2748,3 +2748,47 @@ pinned in `InstallResultTest` +5. One UpdateScreen serves both entry
 points (launch check + Settings), so both get the behavior. Note the
 usual OTA truth: the OLD build runs the update, so 1.0.82 → 1.0.83
 still needs the tap; auto-prompt starts with the update after that.
+
+## 1.0.84 — Google Photos detail + real host icons + Resolve button (2026-12-19)
+
+**Decompile first (his order):** Google Photos 8.4.0 APK fetched via
+apkeep/APKPure, resources decompiled with jadx (JDK 21 + jadx 1.5.2 in
+`~/workspace/decompile`). Evidence: `photo_pager_fragment.xml` =
+CoordinatorLayout, full-screen pager, 96dp top gradient
+(`top_gradient_height`) under a transparent TouchPassThroughToolbar
+with centred date/location header, bottom `photo_bar_container`
+(Compose photo bar), centre-edge prev/next stubs at 16dp margins,
+`details_container` + 132dp shadow scrim; `details_fragment.xml` =
+VerticalParentRecyclerView (orthogonal scroll arbitration vs the
+horizontal pager) on `photos_mediadetails_background` (surface colour,
+16dp rounded top corners); mediadetails rows are 16dp-padded,
+48dp section headers. Photo bar + date header are ComposeViews.
+
+**Replicated in Compose, brand purple kept:** gallery + vault detail
+media fills the viewport first (Fit on BackgroundDeep, never Crop);
+the info sheet (16dp rounded top) sits below in the SAME scroll, so
+scrolling pushes the media up — his clarification, not a sheet-over.
+Chrome floats: header over a 96dp gradient, bottom icon+label action
+bar (Share/Edit/Vault/Info/Trash; vault Download/Restore/Info/Trash)
+over a bottom gradient, position pill above it, prev/next as
+centre-edge circles. Tap image toggles chrome; pinch always zooms,
+pan only while zoomed (`transformable(canPan = scale > 1)`) so a
+drag at scale 1 scrolls to the details. Info scrolls one viewport.
+Nothing from the old detail was dropped; overflow menu unchanged.
+Vault restore/delete dialogs now stay open until success so their
+error text can actually be seen (was closed before the VM ran —
+silent failures).
+
+**Real host icons:** letter tiles replaced with the hosts' real
+marks fetched from their own sites, bundled `drawable-nodpi/host_*.png`
+(TeraBox 256, Telegram 180, Filemoon/byse 256, uDrop 180, ImgBB 300),
+wired through the single `HostTile` (detail, destination sheet,
+resolve) + Settings host rows; greyed = desaturated + dimmed.
+Pixvid has NO brand icon to bundle — its site ships only the stock
+Chevereto placeholder — so it keeps the letter tile, named in code.
+
+**Resolve button:** missing-host retry plumbing shipped in 1.0.77
+but `HostCopyRowView` never rendered the button — a Missing row said
+"Retry uploads from X" with nothing to tap. Now every missing row
+shows Resolve (disabled with the reason named when ineligible,
+spinner while resolving).
