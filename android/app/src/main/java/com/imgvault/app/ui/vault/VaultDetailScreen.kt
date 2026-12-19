@@ -188,6 +188,7 @@ fun VaultDetailScreen(
                             }
                         }
                     }
+                }
 
                 // overlay header over the top gradient
                 AnimatedVisibility(

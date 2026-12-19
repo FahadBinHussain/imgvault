@@ -173,7 +173,21 @@ object SceneFileStore {
         item: MediaItem,
         onProgress: (String, Long, Long) -> Unit,
     ) {
-        val request = Request.Builder().url(url).get().build()
+        if (!isFetchableHttpUrl(url)) {
+            throw ImgVaultException(
+                "The scene file link from $hostLabel is not a fetchable URL — " +
+                    "it was stored as a relative path with no host handle to " +
+                    "resolve it from. Open it from the extension.",
+            )
+        }
+        val request = try {
+            Request.Builder().url(url).get().build()
+        } catch (error: IllegalArgumentException) {
+            throw ImgVaultException(
+                "The scene file link from $hostLabel could not be used — " +
+                    "it is not a valid web address. Open it from the extension.",
+            )
+        }
         val part = File(target.parentFile, target.name + ".part")
         try {
             ServiceLocator.http.newCall(request).execute().use { response ->

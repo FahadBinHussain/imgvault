@@ -2792,3 +2792,16 @@ but `HostCopyRowView` never rendered the button — a Missing row said
 "Retry uploads from X" with nothing to tap. Now every missing row
 shows Resolve (disabled with the reason named when ineligible,
 spinner while resolving).
+
+**3D scene telegram-local path (same release):** extension/web rows
+store `spz_url` as the platform-local `/telegram-media/<fileId>?mt=`
+path (served same-origin by the web route / extension SW). The app
+GETted it raw when `sceneFiles.host` named another first copy
+(uDrop/TeraBox branch took spzUrl as a DirectUrl) — OkHttp scheme
+error on the phone. Now: telegram-local spz_url always resolves its
+file id (from the path itself, port of `telegramFileIdFromLocalUrl`)
+through Bot API getFile (20 MB cap named); only absolute http(s)
+links are ever DirectUrl; a host with nothing fetchable falls
+through to another landed sceneFiles copy; Missing reasons and the
+download guard name the host/shape in plain words, never the raw
+OkHttp exception. uDrop/TeraBox relative shapes audited — same guard.

@@ -91,6 +91,69 @@ class SceneViewerLogicTest {
     }
 
     @Test
+    fun `telegram local spz path resolves by file id, never GETted raw`() {
+        // extension/web rows store spz_url as /telegram-media/<fileId>
+        val item = MediaItem(
+            id = "s8",
+            kind = "scene",
+            spzUrl = "/telegram-media/BQACAgQAAxkBAAI?mt=model%2Fspz",
+        )
+        assertEquals(
+            SceneFetchPlan.TelegramFile("BQACAgQAAxkBAAI"),
+            sceneFetchPlan(item),
+        )
+    }
+
+    @Test
+    fun `telegram local spz path wins over another first host`() {
+        // sceneFiles.host is the first landed copy; the stored spz_url
+        // is the telegram copy — the relative path must not go to uDrop
+        val item = MediaItem(
+            id = "s9",
+            kind = "scene",
+            spzUrl = "/telegram-media/BQACAgQAAxkBAAJ",
+            extra = extra(
+                """{"sceneFiles":{"host":"udrop","udrop":{"spz":{"fileId":"u1"}},"telegram":{"spz":{"fileId":"BQACAgQAAxkBAAJ"}}}}""",
+            ),
+        )
+        assertEquals(
+            SceneFetchPlan.TelegramFile("BQACAgQAAxkBAAJ"),
+            sceneFetchPlan(item),
+        )
+    }
+
+    @Test
+    fun `relative udrop path is never a direct url`() {
+        val item = MediaItem(
+            id = "s10",
+            kind = "scene",
+            spzUrl = "/file/abc123",
+            extra = extra(
+                """{"sceneFiles":{"host":"udrop","udrop":{"spz":{"fileId":"u1"}}}}""",
+            ),
+        )
+        val plan = sceneFetchPlan(item)
+        assertTrue(plan is SceneFetchPlan.Missing)
+        assertTrue((plan as SceneFetchPlan.Missing).reason.contains("relative path"))
+    }
+
+    @Test
+    fun `relative stored link falls through to a terabox copy`() {
+        val item = MediaItem(
+            id = "s11",
+            kind = "scene",
+            spzUrl = "/file/abc123",
+            extra = extra(
+                """{"teraboxPath":"/imgvault/scene.spz","sceneFiles":{"host":"udrop","udrop":{"spz":{"fileId":"u1"}},"terabox":{"spz":{"fileId":"999"}}}}""",
+            ),
+        )
+        assertEquals(
+            SceneFetchPlan.TeraBoxFresh(fsId = "999", path = "/imgvault/scene.spz"),
+            sceneFetchPlan(item),
+        )
+    }
+
+    @Test
     fun `scene with nothing stored is loud missing`() {
         val item = MediaItem(id = "s6", kind = "scene")
         assertTrue(sceneFetchPlan(item) is SceneFetchPlan.Missing)

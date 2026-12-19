@@ -50,6 +50,28 @@ fun sceneHostKey(item: MediaItem): String {
     }
 }
 
+/**
+ * fileId out of a platform-local `/telegram-media/<fileId>?mt=` url —
+ * the shape extension/web scene rows store in spz_url (the web route
+ * and the extension SW serve it same-origin; the app must resolve it
+ * through the Bot API instead). Port of telegramApi.js
+ * `telegramFileIdFromLocalUrl`.
+ */
+fun telegramFileIdFromLocalUrl(url: String): String {
+    val match = Regex("^/telegram-media/([^/?#]+)").find(url.trim()) ?: return ""
+    return runCatching {
+        java.net.URLDecoder.decode(match.groupValues[1], "UTF-8")
+    }.getOrDefault(match.groupValues[1])
+}
+
+/** true for the platform-local telegram path shape above */
+fun isTelegramLocalUrl(url: String): Boolean =
+    url.trim().startsWith("/telegram-media/")
+
+/** only absolute http(s) links may ever be GETted as-is */
+fun isFetchableHttpUrl(url: String): Boolean =
+    url.startsWith("https://") || url.startsWith("http://")
+
 /** the spz file id the host knows the scene by (sceneFiles → sceneSpzFileId → videoHosts) */
 fun sceneSpzFileId(item: MediaItem, hostKey: String): String {
     val sceneFiles = item.extra["sceneFiles"].asJsonObjectOrEmpty()
@@ -58,12 +80,22 @@ fun sceneSpzFileId(item: MediaItem, hostKey: String): String {
     if (fromSceneFiles.isNotEmpty()) return fromSceneFiles
     val topLevel = item.extra["sceneSpzFileId"].asTextOrEmpty()
     if (topLevel.isNotEmpty()) return topLevel
+    if (hostKey == "telegram") {
+        val fromLocalUrl = telegramFileIdFromLocalUrl(item.spzUrl)
+        if (fromLocalUrl.isNotEmpty()) return fromLocalUrl
+    }
     return item.videoHosts[hostKey]?.fileId.orEmpty()
 }
 
-/** decide how this scene's .spz bytes are fetched — see the file doc */
-fun sceneFetchPlan(item: MediaItem): SceneFetchPlan {
-    val host = sceneHostKey(item)
+/**
+ * One host's fetch plan, or null when that host holds nothing
+ * fetchable. A stored link is only ever fetched as-is when it is an
+ * absolute http(s) URL — relative platform-local paths
+ * (`/telegram-media/<fileId>`, a bare `/file/<code>`) are handles to
+ * resolve per host, never URLs to GET (the raw OkHttp scheme error
+ * the user saw 2026-12-19).
+ */
+private fun scenePlanForHost(item: MediaItem, host: String): SceneFetchPlan? {
     val fileId = sceneSpzFileId(item, host)
     return when (host) {
         "terabox" -> {
@@ -71,46 +103,65 @@ fun sceneFetchPlan(item: MediaItem): SceneFetchPlan {
             when {
                 fileId.isNotEmpty() || path.isNotEmpty() ->
                     SceneFetchPlan.TeraBoxFresh(fsId = fileId, path = path)
-                item.spzUrl.isNotEmpty() ->
+                isFetchableHttpUrl(item.spzUrl) ->
                     SceneFetchPlan.DirectUrl(item.spzUrl, "TeraBox")
-                else -> SceneFetchPlan.Missing(
-                    "This scene has no TeraBox file id, path or link stored — " +
-                        "there is nothing to fetch the scene file from.",
-                )
+                else -> null
             }
         }
-        "telegram" -> when {
-            fileId.isNotEmpty() -> SceneFetchPlan.TelegramFile(fileId)
-            else -> SceneFetchPlan.Missing(
-                "This scene lives on Telegram but no file id was stored for it — " +
-                    "the post page alone cannot hand over the scene file. " +
-                    "Open it from the extension.",
-            )
-        }
+        "telegram" ->
+            if (fileId.isNotEmpty()) SceneFetchPlan.TelegramFile(fileId) else null
         "udrop" -> {
             val link = item.videoHosts["udrop"]
-            val url = item.spzUrl.ifEmpty { link?.directUrl.orEmpty() }
-                .ifEmpty { link?.url.orEmpty() }
-            if (url.isNotEmpty()) {
-                SceneFetchPlan.DirectUrl(url, "uDrop")
-            } else {
-                SceneFetchPlan.Missing(
-                    "This scene has no uDrop link stored — there is nothing " +
-                        "to fetch the scene file from.",
-                )
-            }
+            val url = listOf(item.spzUrl, link?.directUrl.orEmpty(), link?.url.orEmpty())
+                .firstOrNull { isFetchableHttpUrl(it) }
+            url?.let { SceneFetchPlan.DirectUrl(it, "uDrop") }
         }
-        else -> {
-            if (item.spzUrl.startsWith("http")) {
-                SceneFetchPlan.DirectUrl(item.spzUrl, "the stored link")
-            } else {
-                SceneFetchPlan.Missing(
-                    "This scene has no scene-file link stored — there is " +
-                        "nothing to fetch. Open it from the extension.",
-                )
-            }
-        }
+        else -> null
     }
+}
+
+/** decide how this scene's .spz bytes are fetched — see the file doc */
+fun sceneFetchPlan(item: MediaItem): SceneFetchPlan {
+    // A telegram-local spz_url IS the telegram copy, whatever
+    // sceneFiles.host (the first landed copy) says — resolve its
+    // file id through the Bot API, never GET the relative path.
+    if (isTelegramLocalUrl(item.spzUrl)) {
+        scenePlanForHost(item, "telegram")?.let { return it }
+    }
+    val host = sceneHostKey(item)
+    scenePlanForHost(item, host)?.let { return it }
+    // The named host holds nothing fetchable (relative stored link,
+    // missing handle) — another landed copy in sceneFiles may.
+    val sceneFiles = item.extra["sceneFiles"].asJsonObjectOrEmpty()
+    for (other in listOf("telegram", "terabox", "udrop")) {
+        if (other == host) continue
+        if (sceneFiles[other].asJsonObjectOrEmpty().isEmpty()) continue
+        scenePlanForHost(item, other)?.let { return it }
+    }
+    if (isFetchableHttpUrl(item.spzUrl) && host.isEmpty()) {
+        return SceneFetchPlan.DirectUrl(item.spzUrl, "the stored link")
+    }
+    return SceneFetchPlan.Missing(
+        when {
+            host == "telegram" || isTelegramLocalUrl(item.spzUrl) ->
+                "This scene lives on Telegram but no file id was stored for it — " +
+                    "the post page alone cannot hand over the scene file. " +
+                    "Open it from the extension."
+            item.spzUrl.isNotEmpty() && !isFetchableHttpUrl(item.spzUrl) ->
+                "This scene's stored link is a relative path, not a fetchable " +
+                    "URL, and no host file id was stored to resolve it from. " +
+                    "Open it from the extension."
+            host == "terabox" ->
+                "This scene has no TeraBox file id, path or link stored — " +
+                    "there is nothing to fetch the scene file from."
+            host == "udrop" ->
+                "This scene has no uDrop link stored — there is nothing " +
+                    "to fetch the scene file from."
+            else ->
+                "This scene has no scene-file link stored — there is " +
+                    "nothing to fetch. Open it from the extension."
+        },
+    )
 }
 
 /**
