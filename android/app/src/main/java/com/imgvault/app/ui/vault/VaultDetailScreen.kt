@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -648,6 +649,7 @@ private fun formatSize(bytes: Long): String {
 }
 
 /** decrypted full image with pinch zoom + double-tap (parity #27) */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomableBytes(
     bytes: ByteArray,
