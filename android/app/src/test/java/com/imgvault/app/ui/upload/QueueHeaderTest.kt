@@ -62,6 +62,27 @@ class QueueHeaderTest {
     }
 
     @Test
+    fun `queued row names what it waits for`() {
+        val unpicked = row(UploadStatus.QUEUED)
+        assertTrue(queueStatusLine(unpicked, nowMs = 10_000).contains("Waiting for destination"))
+        assertEquals("Choose destination", queuedRowActionLabel(unpicked))
+
+        val picked = unpicked.copy(workRequestedAtMs = 5_000)
+        assertTrue(queueStatusLine(picked, nowMs = 6_000).contains("starting"))
+        assertTrue(
+            queueStatusLine(picked, nowMs = 5_000 + 3 * 60_000)
+                .contains("has not started yet"),
+        )
+        assertEquals("Start now", queuedRowActionLabel(picked))
+    }
+
+    @Test
+    fun `failed row names its reason`() {
+        val failed = row(UploadStatus.FAILED).copy(error = "TeraBox session expired")
+        assertTrue(queueStatusLine(failed, nowMs = 0).contains("TeraBox session expired"))
+    }
+
+    @Test
     fun `middle truncate keeps host and tail`() {
         val url = "https://www.instagram.com/reel/DaBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789/"
         val shown = middleTruncate(url)

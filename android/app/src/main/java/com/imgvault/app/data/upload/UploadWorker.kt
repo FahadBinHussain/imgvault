@@ -60,12 +60,23 @@ class UploadWorker(
             startedAtMs = now,
             heartbeatAtMs = now,
         )
-        setForeground(getForegroundInfo(item))
         try {
             queue.updateIfRun(
                 item.copy(status = UploadStatus.UPLOADING, progress = 0, error = ""),
                 item.runId,
             )
+            // Foreground promotion is protection against the OS
+            // killing the upload, not a precondition for it. It used
+            // to run BEFORE the UPLOADING write and outside the try:
+            // a refused promotion (MIUI FGS limits) threw out of
+            // doWork, WorkManager retried with backoff, and the row
+            // sat QUEUED "Waiting" with live-looking work forever
+            // (user bug, 1.0.86). Now the row shows Uploading first
+            // and a refused promotion is logged loudly, upload goes on.
+            runCatching { setForeground(getForegroundInfo(item)) }
+                .onFailure {
+                    Log.w(tag, "upload worker: foreground promotion refused for ${item.fileName}: ${it.message} — uploading without it")
+                }
             val file = queue.localFile(item)
             if (item.isLinkOnly) {
                 throw ImgVaultException(

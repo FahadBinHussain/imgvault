@@ -54,6 +54,7 @@ class UploadLogJournalTest {
         status: UploadStatus,
         workRequestedAtMs: Long = 1_000,
         heartbeatAtMs: Long = 1_000,
+        startedAtMs: Long = heartbeatAtMs,
     ) = QueuedUpload(
         id = "q1",
         fileName = "clip.mp4",
@@ -62,7 +63,7 @@ class UploadLogJournalTest {
         sourceApp = "test",
         status = status,
         workRequestedAtMs = workRequestedAtMs,
-        startedAtMs = heartbeatAtMs,
+        startedAtMs = startedAtMs,
         heartbeatAtMs = heartbeatAtMs,
         createdAtMs = 1_000,
     )
@@ -149,6 +150,31 @@ class UploadLogJournalTest {
             nowMs = 1_000 + UPLOAD_JOURNAL_STALE_MS + 1,
         )
         assertEquals(JournalAction.REQUEUE_UPLOAD, decision.action)
+    }
+
+    @Test
+    fun `queued row whose work never started requeues even when work looks active`() {
+        // ENQUEUED-forever (foreground promotion refused / MIUI
+        // deferral): workState ACTIVE but the worker never began —
+        // past the stale window this is stuck, not active (1.0.86)
+        val decision = journalDecision(
+            row(UploadStatus.QUEUED, startedAtMs = 0),
+            JournalWorkState.ACTIVE,
+            localFileExists = true,
+            nowMs = 1_000 + UPLOAD_JOURNAL_STALE_MS + 1,
+        )
+        assertEquals(JournalAction.REQUEUE_UPLOAD, decision.action)
+    }
+
+    @Test
+    fun `fresh queued row with active work is left to start`() {
+        val decision = journalDecision(
+            row(UploadStatus.QUEUED, startedAtMs = 0),
+            JournalWorkState.ACTIVE,
+            localFileExists = true,
+            nowMs = 2_000,
+        )
+        assertEquals(JournalAction.LEAVE, decision.action)
     }
 
     @Test

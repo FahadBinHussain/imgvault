@@ -89,7 +89,13 @@ fun journalDecision(
             }
         }
         UploadStatus.QUEUED -> {
-            if (item.workRequestedAtMs <= 0L || workState == JournalWorkState.ACTIVE) {
+            if (item.workRequestedAtMs <= 0L) {
+                JournalDecision(JournalAction.LEAVE)
+            } else if (workState == JournalWorkState.ACTIVE &&
+                (item.startedAtMs >= item.workRequestedAtMs || age <= UPLOAD_JOURNAL_STALE_MS)
+            ) {
+                // live work that actually started, or fresh work
+                // still within its start window — leave it
                 JournalDecision(JournalAction.LEAVE)
             } else if (!processStart && age <= UPLOAD_JOURNAL_STALE_MS) {
                 JournalDecision(JournalAction.LEAVE)

@@ -2844,3 +2844,30 @@ fail-closed per item, notice counts + names failures and says
 blocked items stay in trash; progress line wired. Tests:
 `fillEmptySnapshot` x2 in SettingsSyncTest; batch partial already
 pinned by BulkLogicTest.
+
+## 1.0.87 — queue stuck row: worker start hardening (2026-12-21)
+
+**Report:** queue top row "Video by morganpietro.art … Waiting ·
+12.9 MB", header "1 waiting · 1 failed". He HAD picked the
+destination in the modal — the pick was not missing. Trace: modal
+confirm → `startBatchUpload` → `UploadQueue.startUpload` writes the
+row QUEUED + `workRequestedAtMs` and enqueues unique WorkManager
+work; only the worker flips it to UPLOADING. Two strand paths:
+(1) `UploadWorker.doWork` called `setForeground` BEFORE the
+UPLOADING write and outside the try — a refused foreground
+promotion (MIUI FGS limits) threw out of doWork, WorkManager
+retried with backoff, row sat QUEUED "Waiting" while its work
+looked ACTIVE; (2) the journal sweep left QUEUED+ACTIVE rows alone
+forever, so ENQUEUED-forever was never recovered. The status line
+also said bare "Waiting" for both unpicked and picked rows.
+
+**Fix:** worker writes UPLOADING first; foreground promotion is
+`runCatching` + loud log, upload continues without it. Journal:
+QUEUED started row whose worker never began
+(`startedAtMs < workRequestedAtMs`) past the 15-min stale window
+requeues even when work looks ACTIVE. Row UX: status names the
+wait ("Waiting for destination — tap to choose" vs "Upload queued
+to X — starting…" vs "has not started yet — tap Start now") and a
+visible proceed button (Choose destination / Start now re-enqueues
+with the stored pick). Failed rows already named their reason on
+the row — pinned by test. Tests: journal x2, queue status x2.

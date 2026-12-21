@@ -516,6 +516,15 @@ fun QueueScreen(
                             onClick = { selected = item },
                             onDelete = { viewModel.remove(item) },
                             onUploadAnyway = { viewModel.uploadAnyway(item) },
+                            onStartNow = {
+                                viewModel.startUpload(
+                                    item,
+                                    item.destination,
+                                    item.title,
+                                    item.uploadToVault,
+                                    destinations = item.effectiveDestinations,
+                                )
+                            },
                         )
                     }
                 }
@@ -795,6 +804,7 @@ private fun QueueRow(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     onUploadAnyway: () -> Unit = {},
+    onStartNow: () -> Unit = {},
 ) {
     BrandCard {
         Column(
@@ -918,6 +928,17 @@ private fun QueueRow(
                     trackColor = Color.White.copy(alpha = 0.12f),
                 )
             }
+            if (item.status == UploadStatus.QUEUED && !item.isLinkOnly) {
+                // a waiting row is never a dead end (1.0.86): the
+                // button names the next step — pick a destination,
+                // or re-start an upload whose worker never began
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = if (item.workRequestedAtMs <= 0L) onClick else onStartNow,
+                ) {
+                    Text(queuedRowActionLabel(item))
+                }
+            }
             if (item.status == UploadStatus.FAILED && item.duplicateBlocked) {
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onUploadAnyway) {
@@ -959,8 +980,17 @@ internal fun middleTruncate(text: String, maxLength: Int = 52): String {
     return text.take(keep) + "…" + text.takeLast(maxLength - 1 - keep)
 }
 
+/**
+ * What a QUEUED row is waiting for (user bug, 1.0.86: he HAD picked
+ * the destination in the modal and the row still just said
+ * "Waiting"). workRequestedAtMs == 0 means no pick ever started an
+ * upload; > 0 means the pick landed and the worker owes a start.
+ */
+internal fun queuedRowActionLabel(item: QueuedUpload): String =
+    if (item.workRequestedAtMs <= 0L) "Choose destination" else "Start now"
+
 /** the row's second line — the real state, with the reason when it failed */
-private fun queueStatusLine(item: QueuedUpload): String = when (item.status) {
+internal fun queueStatusLine(item: QueuedUpload, nowMs: Long = System.currentTimeMillis()): String = when (item.status) {
     UploadStatus.EXTRACTING -> "Extracting from the link…"
     UploadStatus.UPLOADING ->
         "Uploading to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }} · ${item.progress}% · " +
@@ -972,12 +1002,18 @@ private fun queueStatusLine(item: QueuedUpload): String = when (item.status) {
         item.warning.isNotBlank() -> item.warning
         else -> "Uploaded to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }}"
     }
-    UploadStatus.QUEUED ->
-        if (item.isLinkOnly) {
+    UploadStatus.QUEUED -> when {
+        item.isLinkOnly ->
             "Shared link · from ${item.sourceApp} — tap to pick where it goes"
-        } else {
-            "Waiting · from ${item.sourceApp} · ${formatSize(item.sizeBytes)}"
-        }
+        item.workRequestedAtMs <= 0L ->
+            "Waiting for destination — tap to choose · from ${item.sourceApp} · ${formatSize(item.sizeBytes)}"
+        nowMs - item.workRequestedAtMs > 2 * 60_000L ->
+            "Upload to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }} " +
+                "has not started yet — tap Start now · ${formatSize(item.sizeBytes)}"
+        else ->
+            "Upload queued to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }} " +
+                "— starting… · ${formatSize(item.sizeBytes)}"
+    }
 }
 
 private fun destinationLabel(destination: UploadDestination): String =
