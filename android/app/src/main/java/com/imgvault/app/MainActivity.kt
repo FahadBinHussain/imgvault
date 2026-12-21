@@ -232,7 +232,7 @@ class MainActivity : ComponentActivity() {
         // file with ImgVault — queue it exactly like a share, pick
         // before anything uploads. Web links are never claimed.
         if (incomingIntentKind(intent?.action, openRoute != null) == IncomingIntentKind.VIEW_FILE) {
-            val uri = intent.data
+            val uri = intent?.data
             if (uri == null) {
                 Toast.makeText(this, "That file could not be opened — no file was attached.", Toast.LENGTH_LONG).show()
                 return
