@@ -2818,3 +2818,29 @@ pixvid.org — same stock mark, verified visually), wired as the one
 sheet/queue, resolve and Settings host rows all show it. The pink
 "P" letter-tile special case is gone; letter tile remains only for
 a host with no bundled icon.
+
+## 1.0.86 — trash delete unblocked: settings pull + partial empty (2026-12-21)
+
+**Root cause:** his Trash (13 items) could not empty — "Telegram post
+delete needs the bot token and channel in Settings (missing
+telegramBotToken)". The token IS in sync scope both sides
+(extension `saveUserSettingsNeon` writes `telegram_bot_token` to
+`public.settings`; Android `SettingsSync` reads it), but settings
+sync is explicit-only ("Sync now" tap) and the phone had never
+pulled it. Worse, `GalleryRepository.emptyTrash` aborted the whole
+batch on the first blocked item, so one Telegram row trapped all 13.
+
+**Fix:** (1) Labelled 2nd method `[settings-pull]` —
+`SettingsSync.pullMissing()` fills ONLY locally-blank fields from
+the cloud row (pure `fillEmptySnapshot`, never overwrites a set
+field, never pushes, explicit-sync baseline untouched);
+`HostDeleter.deleteTelegramPost` calls it (at most once a minute)
+when token/channel are missing, then re-reads. Still missing after
+the pull = loud error naming the exact fix (Settings → Cloud sync
+→ Sync now, or paste in Settings → Telegram; the fields already
+exist there). (2) Empty trash is partial progress via `runBulk`
+(like bulk delete-selected already was): every item tried,
+fail-closed per item, notice counts + names failures and says
+blocked items stay in trash; progress line wired. Tests:
+`fillEmptySnapshot` x2 in SettingsSyncTest; batch partial already
+pinned by BulkLogicTest.

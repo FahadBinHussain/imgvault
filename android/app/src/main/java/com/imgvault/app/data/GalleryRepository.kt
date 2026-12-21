@@ -6,6 +6,9 @@ import com.imgvault.app.core.neon.asBooleanOrFalse
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asTextOrEmpty
 import com.imgvault.app.core.settings.SettingsRepository
+import com.imgvault.app.data.bulk.BulkProgress
+import com.imgvault.app.data.bulk.BulkResult
+import com.imgvault.app.data.bulk.runBulk
 import com.imgvault.app.data.cache.GalleryCache
 import com.imgvault.app.data.cache.GallerySyncOutcome
 import com.imgvault.app.data.model.MediaItem
@@ -345,15 +348,24 @@ class GalleryRepository(
             warnings
         }
 
-    /** permanently delete every trashed row, in order — a throw aborts the rest, like the extension */
-    suspend fun emptyTrash(hostDeleter: HostDeleter): Int = withContext(Dispatchers.IO) {
-        val trashed = loadTrash()
-        var count = 0
-        for (item in trashed) {
+    /**
+     * Permanently delete every trashed row — partial progress
+     * (1.0.86): every item is tried, one blocked item (e.g. a
+     * Telegram post with no bot token) no longer stops the batch.
+     * Fail-closed per item stays: a failed host cleanup keeps THAT
+     * row in trash; the result counts + names every failure.
+     */
+    suspend fun emptyTrash(
+        hostDeleter: HostDeleter,
+        onProgress: (BulkProgress) -> Unit = {},
+    ): BulkResult = withContext(Dispatchers.IO) {
+        runBulk(
+            items = loadTrash(),
+            labelOf = { it.title.ifBlank { it.fileName.ifBlank { it.id } } },
+            onProgress = onProgress,
+        ) { item ->
             permanentlyDelete(item.id, hostDeleter)
-            count++
         }
-        count
     }
 
     /** merge one JSON object into `extra_metadata` (a JSONB `||` merge) */

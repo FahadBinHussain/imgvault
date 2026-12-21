@@ -287,21 +287,27 @@ class TrashViewModel : ViewModel() {
         viewModelScope.launch {
             _busy.value = true
             try {
-                val count = repository.emptyTrash(hostDeleter)
+                val result = repository.emptyTrash(hostDeleter) { _bulkProgress.value = it }
                 _state.value = TrashUiState.Ready(
                     repository.loadTrash(),
-                    notice = if (count == 0) "Trash is already empty." else "$count item${if (count == 1) "" else "s"} deleted forever.",
+                    notice = when {
+                        result.total == 0 -> "Trash is already empty."
+                        result.allSucceeded -> result.summary("deleted forever")
+                        else -> result.summary("deleted forever") +
+                            " Blocked items stay in trash — fix the named reason, then Empty trash again."
+                    },
                 )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 val items = runCatching { repository.loadTrash() }.getOrNull()
                 if (items != null) {
-                    _state.value = TrashUiState.Ready(items, notice = "Empty trash stopped: ${error.message}")
+                    _state.value = TrashUiState.Ready(items, notice = "Empty trash failed: ${error.message}")
                 } else {
                     _state.value = TrashUiState.Failed(error.message ?: "Empty trash failed.")
                 }
             } finally {
+                _bulkProgress.value = null
                 _busy.value = false
             }
         }

@@ -253,6 +253,43 @@ fun planSettingsSync(
     }
 }
 
+/**
+ * Fill-empty merge for [SettingsSync.pullMissing]: a field blank on
+ * the phone takes the cloud value; a field the phone has set is
+ * NEVER overwritten. Returns the merged snapshot + the field keys
+ * that were filled. Pure — tests pin it.
+ */
+fun fillEmptySnapshot(local: CloudSettings, cloud: CloudSettings): Pair<CloudSettings, List<String>> {
+    val merged = mutableMapOf<String, String>()
+    val filled = mutableListOf<String>()
+    for ((key, _, _) in CloudSettings.FIELDS) {
+        val localValue = local.fieldValues()[key].orEmpty()
+        val cloudValue = cloud.fieldValues()[key].orEmpty()
+        if (localValue.isBlank() && cloudValue.isNotBlank()) {
+            merged[key] = cloudValue
+            filled += key
+        } else {
+            merged[key] = localValue
+        }
+    }
+    return CloudSettings(
+        pixvidApiKey = merged["pixvidApiKey"].orEmpty(),
+        imgbbApiKey = merged["imgbbApiKey"].orEmpty(),
+        filemoonApiKey = merged["filemoonApiKey"].orEmpty(),
+        udropKey1 = merged["udropKey1"].orEmpty(),
+        udropKey2 = merged["udropKey2"].orEmpty(),
+        telegramBotToken = merged["telegramBotToken"].orEmpty(),
+        telegramChannel = merged["telegramChannel"].orEmpty(),
+        defaultGallerySource = merged["defaultGallerySource"].orEmpty()
+            .ifEmpty { AppSettings.DEFAULT_GALLERY_SOURCE },
+        defaultVideoSource = merged["defaultVideoSource"].orEmpty()
+            .ifEmpty { AppSettings.DEFAULT_VIDEO_SOURCE },
+        default3DSource = merged["default3DSource"].orEmpty()
+            .ifEmpty { AppSettings.DEFAULT_3D_SOURCE },
+        updatedAt = cloud.updatedAt,
+    ) to filled
+}
+
 /** the outcome of an explicit sync run, for the status line. */
 sealed interface SettingsSyncResult {
     data object UpToDate : SettingsSyncResult
@@ -364,6 +401,26 @@ class SettingsSync(
                 SettingsSyncResult.Pulled
             }
         }
+
+    /**
+     * Labelled 2nd method for a missing secret (1.0.86): pull the
+     * cloud row and fill ONLY fields blank on the phone — the
+     * extension already wrote the keys there, so a phone that never
+     * tapped "Sync now" should not dead-end a trash delete on a
+     * missing telegramBotToken. Never overwrites a set field, never
+     * pushes, and does not touch the explicit-sync baseline (that
+     * stays owned by [sync]). Returns the field keys filled; empty
+     * when Neon is unconfigured, no cloud row exists, or nothing
+     * was blank. A Neon failure throws — the caller logs it loudly.
+     */
+    suspend fun pullMissing(): List<String> = withContext(Dispatchers.IO) {
+        val connectionString = settings.neonUrl?.trim().orEmpty()
+        if (connectionString.isEmpty()) return@withContext emptyList()
+        val cloud = fetchCloudSettings(connectionString) ?: return@withContext emptyList()
+        val (merged, filled) = fillEmptySnapshot(settings.cloudSnapshot(), cloud)
+        if (filled.isNotEmpty()) settings.applyCloudSettings(merged)
+        filled
+    }
 
     /** the cloud row, or null when the row does not exist yet. */
     suspend fun fetchCloudSettings(connectionString: String): CloudSettings? =

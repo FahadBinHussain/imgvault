@@ -47,7 +47,17 @@ class HostDeleter(
     private val settings: SettingsRepository,
     private val http: OkHttpClient,
     private val terabox: TeraBoxClient,
+    /**
+     * Labelled 2nd method when a needed secret is missing locally:
+     * fill blank settings fields from the cloud row the extension
+     * writes (`SettingsSync.pullMissing`). Returns filled field
+     * keys. Default: no pull (tests / unwired callers).
+     */
+    private val pullMissingSettings: suspend () -> List<String> = { emptyList() },
 ) {
+    /** last [pullMissingSettings] attempt — a batch retries at most once a minute */
+    @Volatile
+    private var lastPullAttemptMs: Long = 0L
     private val tag = "ImgVault"
     private val json = Json { ignoreUnknownKeys = true }
     private val telegram = TelegramUploader(http)
@@ -234,13 +244,38 @@ class HostDeleter(
     }
 
     private suspend fun deleteTelegramPost(messageId: String) {
-        val token = settings.telegramBotToken?.trim().orEmpty()
-        val channel = settings.telegramChannel?.trim().orEmpty()
+        var token = settings.telegramBotToken?.trim().orEmpty()
+        var channel = settings.telegramChannel?.trim().orEmpty()
+        if (token.isEmpty() || channel.isEmpty()) {
+            // The token lives in the cloud settings row the extension
+            // writes; a phone that never tapped Sync now must not
+            // dead-end here. Fill blank fields from the cloud
+            // (labelled 2nd method, never overwrites a set field).
+            val now = System.currentTimeMillis()
+            if (now - lastPullAttemptMs > 60_000L) {
+                lastPullAttemptMs = now
+                runCatching { pullMissingSettings() }
+                    .onSuccess { filled ->
+                        Log.w(
+                            tag,
+                            "[settings-pull] telegram credentials missing locally — " +
+                                "filled from cloud settings: ${filled.ifEmpty { listOf("nothing") }}",
+                        )
+                    }
+                    .onFailure {
+                        Log.w(tag, "[settings-pull] cloud settings pull failed: ${it.message}")
+                    }
+                token = settings.telegramBotToken?.trim().orEmpty()
+                channel = settings.telegramChannel?.trim().orEmpty()
+            }
+        }
         if (token.isEmpty() || channel.isEmpty()) {
             throw HostDeleteException(
-                "Telegram post delete needs the bot token and channel in Settings " +
-                    "(missing ${if (token.isEmpty()) "telegramBotToken" else "telegramChannel"}). " +
-                    "Item kept in trash so the message ids are not lost.",
+                "Telegram post delete needs the bot token and channel " +
+                    "(missing ${if (token.isEmpty()) "telegramBotToken" else "telegramChannel"}; " +
+                    "the cloud settings row did not have it either). " +
+                    "Fix: Settings → Cloud sync → Sync now, or paste it in " +
+                    "Settings → Telegram. Item kept in trash so the message ids are not lost.",
             )
         }
         val id = messageId.toLongOrNull()

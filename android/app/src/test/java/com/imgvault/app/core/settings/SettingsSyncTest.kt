@@ -221,6 +221,29 @@ class SettingsSyncTest {
     }
 
     @Test
+    fun `fill-empty pulls the telegram token into a blank phone`() {
+        val (merged, filled) = fillEmptySnapshot(
+            local(),
+            cloud(tgToken = "tg-token", tgChannel = "@chan", imgbb = "imgbb-key"),
+        )
+        assertEquals("tg-token", merged.telegramBotToken)
+        assertEquals("@chan", merged.telegramChannel)
+        assertEquals("imgbb-key", merged.imgbbApiKey)
+        assertEquals(listOf("imgbbApiKey", "telegramBotToken", "telegramChannel"), filled)
+    }
+
+    @Test
+    fun `fill-empty never overwrites a set field and fills nothing from a blank cloud`() {
+        val (merged, filled) = fillEmptySnapshot(
+            local(tgToken = "mine", imgbb = "mine-too"),
+            cloud(tgToken = "cloud", imgbb = ""),
+        )
+        assertEquals("mine", merged.telegramBotToken)
+        assertEquals("mine-too", merged.imgbbApiKey)
+        assertTrue(filled.isEmpty())
+    }
+
+    @Test
     fun `the 3d default is udrop, the catalog default`() {
         assertEquals("udrop", AppSettings.DEFAULT_3D_SOURCE)
         assertEquals("udrop", AppSettings().default3DSource)

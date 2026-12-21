@@ -94,7 +94,9 @@ object ServiceLocator {
     }
 
     /** removes an item's host copies before its Neon row is dropped (trash) */
-    val hostDeleter: HostDeleter by lazy { HostDeleter(settings, http, teraBoxClient) }
+    val hostDeleter: HostDeleter by lazy {
+        HostDeleter(settings, http, teraBoxClient, pullMissingSettings = { settingsSync.pullMissing() })
+    }
 
     /** host-integrity Resolve checks + orphan actions (parity #15) */
     val resolveRepository: ResolveRepository by lazy {
