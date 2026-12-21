@@ -234,9 +234,9 @@ fun CardDivider(startIndentDp: Int = 16) {
  * site, bundled in drawable-nodpi) filling the rounded square.
  * Greyed (desaturated + dimmed) when the host cannot take the item,
  * so the whole row reads disabled at a glance, not only its text.
- * A host with no bundled icon (pixvid ships only the stock Chevereto
- * placeholder on its site, so there is no PixVid mark to bundle)
- * keeps the letter tile.
+ * Pixvid's mark is the stock Chevereto "ch" tile its site ships as
+ * favicon/logo — his call (2026-12-21): keep what they themselves
+ * use. A host with no bundled icon keeps the letter tile.
  */
 @Composable
 fun HostTile(
@@ -251,6 +251,7 @@ fun HostTile(
         "filemoon" -> R.drawable.host_filemoon
         "udrop" -> R.drawable.host_udrop
         "imgbb" -> R.drawable.host_imgbb
+        "pixvid" -> R.drawable.host_pixvid
         else -> null
     }
     if (iconRes != null) {
@@ -271,10 +272,8 @@ fun HostTile(
         )
         return
     }
-    val (letter, color) = when (key) {
-        "pixvid" -> "P" to Color(0xFFBE185D)
-        else -> hostKey.trim().take(1).uppercase() to BrandColors.SurfaceVariant
-    }
+    val letter = hostKey.trim().take(1).uppercase()
+    val color = BrandColors.SurfaceVariant
     Surface(
         shape = RoundedCornerShape(13.dp),
         color = if (greyed) Color.White.copy(alpha = 0.08f) else color,

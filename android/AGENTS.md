@@ -2805,3 +2805,16 @@ links are ever DirectUrl; a host with nothing fetchable falls
 through to another landed sceneFiles copy; Missing reasons and the
 download guard name the host/shape in plain words, never the raw
 OkHttp exception. uDrop/TeraBox relative shapes audited — same guard.
+
+## 1.0.85 — pixvid host icon (2026-12-21)
+
+**His call:** pixvid has no brand mark of its own — its site ships
+the stock Chevereto "ch" tile as favicon/logo — and he said keep
+what they themselves use. Bundled `drawable-nodpi/host_pixvid.png`
+(256x256 RGBA, the blue "ch" tile; pixvid.org bot-walls direct
+fetches with 429, so the bytes came from Google's favicon cache of
+pixvid.org — same stock mark, verified visually), wired as the one
+`"pixvid"` line in `HostTile`'s icon `when`, so detail, destination
+sheet/queue, resolve and Settings host rows all show it. The pink
+"P" letter-tile special case is gone; letter tile remains only for
+a host with no bundled icon.
