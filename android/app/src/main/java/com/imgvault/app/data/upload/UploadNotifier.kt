@@ -101,7 +101,11 @@ class UploadNotifier(private val context: Context) {
         }
         ensureChannel()
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            // NEW_TASK is required from a notification; with the
+            // singleTask MainActivity it lands in the existing task
+            // (CLEAR_TOP|SINGLE_TOP), never a second recents entry
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_ROUTE, openRoute)
             putExtra(EXTRA_QUEUE_ID, queueId)
             if (!itemId.isNullOrBlank()) putExtra(EXTRA_ITEM_ID, itemId)

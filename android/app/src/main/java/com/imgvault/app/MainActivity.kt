@@ -129,8 +129,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // singleTop: a share while the app is already open arrives here,
-        // not in a new activity — take it into the queue the same way
+        // singleTask: every entry point (launcher, share, view,
+        // notification tap) routes into this one instance — a share
+        // while the app is already open arrives here, not in a new
+        // task — take it into the queue the same way, modal included
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -216,7 +218,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         // notification tap (parity #42): open queue or the saved item
         val openRoute = intent?.getStringExtra(UploadNotifier.EXTRA_OPEN_ROUTE)
-        if (openRoute != null) {
+        if (incomingIntentKind(intent?.action, openRoute != null) == IncomingIntentKind.NOTIFICATION) {
             pendingRoute = when (openRoute) {
                 UploadNotifier.ROUTE_DETAIL -> {
                     val itemId = intent.getStringExtra(UploadNotifier.EXTRA_ITEM_ID).orEmpty()
@@ -229,7 +231,7 @@ class MainActivity : ComponentActivity() {
         // ACTION_VIEW (parity #44): another app opened a media/scene
         // file with ImgVault — queue it exactly like a share, pick
         // before anything uploads. Web links are never claimed.
-        if (intent?.action == Intent.ACTION_VIEW) {
+        if (incomingIntentKind(intent?.action, openRoute != null) == IncomingIntentKind.VIEW_FILE) {
             val uri = intent.data
             if (uri == null) {
                 Toast.makeText(this, "That file could not be opened — no file was attached.", Toast.LENGTH_LONG).show()
@@ -280,6 +282,36 @@ class MainActivity : ComponentActivity() {
             pendingShare = true
         }
     }
+}
+
+/** what an incoming intent asks the one MainActivity instance to do */
+enum class IncomingIntentKind {
+    /** notification tap carrying an open-route extra */
+    NOTIFICATION,
+
+    /** ACTION_VIEW on a media/scene file — queued like a share */
+    VIEW_FILE,
+
+    /** ACTION_SEND / SEND_MULTIPLE share into the queue */
+    SHARE,
+
+    /** launcher / installer return / anything else — just come forward */
+    PLAIN,
+}
+
+/**
+ * Pure routing decision for every entry point into the singleTask
+ * MainActivity. The notification extra wins over the action (the
+ * PendingIntent is explicit, actionless); a share or view while the
+ * app is already open arrives via onNewIntent and must still be
+ * processed, never dropped as a plain relaunch.
+ */
+fun incomingIntentKind(action: String?, hasOpenRoute: Boolean): IncomingIntentKind = when {
+    hasOpenRoute -> IncomingIntentKind.NOTIFICATION
+    action == Intent.ACTION_VIEW -> IncomingIntentKind.VIEW_FILE
+    action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE ->
+        IncomingIntentKind.SHARE
+    else -> IncomingIntentKind.PLAIN
 }
 
 /** the app's routes */

@@ -2871,3 +2871,30 @@ to X — starting…" vs "has not started yet — tap Start now") and a
 visible proceed button (Choose destination / Start now re-enqueues
 with the stored pick). Failed rows already named their reason on
 the row — pinned by test. Tests: journal x2, queue status x2.
+
+## 1.0.88 — single instance: recents showed four ImgVaults (2026-12-21)
+
+**Report:** recents held 4 separate ImgVault tasks (gallery at
+different counts/scrolls, queue). **Root cause per entry point:**
+MainActivity was `singleTop`, which only dedups when the activity
+is already on top of its task — shares from other apps arrive with
+NEW_TASK / document flags and each spawned a fresh task+instance.
+Notification PendingIntents already carried CLEAR_TOP|SINGLE_TOP
+but no NEW_TASK; the OTA installer return and launcher are plain
+MAIN intents; no widget/shortcuts/aliases exist, no taskAffinity
+splits anywhere.
+
+**Fix:** `launchMode="singleTask"` +
+`documentLaunchMode="intoExisting"` on MainActivity — every entry
+point (launcher, SEND/SEND_MULTIPLE share, ACTION_VIEW file,
+notification tap, installer return) routes into the one instance
+via `onNewIntent`, which already processed shares (queue + modal)
+and notification routes; NavHost state survives since it is the
+same activity. Notification intent flags now explicit
+NEW_TASK|CLEAR_TOP|SINGLE_TOP. Pure `incomingIntentKind(action,
+hasOpenRoute)` extracted from `handleIncomingIntent` so the
+share-while-open routing is pinned by `IncomingIntentKindTest` x4
+(notification extra wins, share/view processed, launcher plain).
+Existing duplicate tasks on the phone clear themselves once the
+updated build is the one launched; swiping the stale cards away
+once is cosmetic, not required.

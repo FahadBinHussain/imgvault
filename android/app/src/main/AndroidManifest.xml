@@ -23,10 +23,20 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.ImgVault">
 
+        <!-- singleTask + intoExisting: ONE instance, ONE recents entry.
+             singleTop only deduped when the activity was already on top
+             of its task, so shares from other apps (which arrive with
+             NEW_TASK / document flags) each spawned a fresh task —
+             recents showed four ImgVaults. singleTask routes every
+             entry point (launcher, share, view, notification, installer
+             return) into the existing instance via onNewIntent;
+             intoExisting makes document-flagged shares reuse that task
+             instead of opening a new document. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
+            android:documentLaunchMode="intoExisting"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:label="@string/app_name"
             android:theme="@style/Theme.ImgVault">
