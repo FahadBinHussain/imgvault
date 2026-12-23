@@ -65,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -90,6 +89,7 @@ import com.imgvault.app.core.settings.AppSettings
 import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.parseSyncKey
 import com.imgvault.app.ui.common.HostTile
+import com.imgvault.app.ui.common.brandHeaderGlow
 import com.imgvault.app.ui.theme.BrandColors
 import com.imgvault.app.ui.theme.BrandPalette
 import com.imgvault.app.ui.theme.DaisyThemes
@@ -239,20 +239,9 @@ fun SettingsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(BrandColors.Background),
+            .background(BrandColors.Background)
+            .brandHeaderGlow(),
     ) {
-        // the mockup's violet glow behind the header, same as the gallery
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(BrandColors.Accent.copy(alpha = 0.34f), Color.Transparent),
-                        radius = 620f,
-                    ),
-                ),
-        )
         Column(
             modifier = Modifier
                 .fillMaxSize()

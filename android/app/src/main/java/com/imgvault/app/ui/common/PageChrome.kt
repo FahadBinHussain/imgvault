@@ -24,6 +24,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -62,23 +64,34 @@ fun BrandPageBackground(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(BrandColors.HeaderGlow, BrandColors.Background, BrandColors.BackgroundDeep),
+                    0f to BrandColors.HeaderGlow,
+                    0.45f to BrandColors.Background,
+                    1f to BrandColors.BackgroundDeep,
                 ),
-            ),
+            )
+            .brandHeaderGlow(),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(BrandColors.Accent.copy(alpha = 0.34f), Color.Transparent),
-                        radius = 620f,
-                    ),
-                ),
-        )
         content()
     }
+}
+
+/**
+ * The mockup's violet glow behind the header, drawn over the FULL
+ * page so it fades out on its own. The old shape was a 300dp box
+ * with a 620px radial gradient: at the box's bottom edge the glow
+ * still had alpha left, so it clipped to nothing in one step — the
+ * visible horizontal seam mid-screen (his screenshot Dec 23).
+ * Centered on the top edge, radius under half the height, alpha
+ * reaches zero well before the bottom: no edge, no seam.
+ */
+fun Modifier.brandHeaderGlow(): Modifier = drawBehind {
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(BrandColors.Accent.copy(alpha = 0.34f), Color.Transparent),
+            center = Offset(size.width / 2f, 0f),
+            radius = size.width * 0.95f,
+        ),
+    )
 }
 
 /** the 42dp circle button in a page header (back, overflow, lock…) */
@@ -273,7 +286,7 @@ fun HostTile(
         return
     }
     val letter = hostKey.trim().take(1).uppercase()
-    val color: Color get() = BrandColors.SurfaceVariant
+    val color = BrandColors.SurfaceVariant
     Surface(
         shape = RoundedCornerShape(13.dp),
         color = if (greyed) BrandColors.OnBackground.copy(alpha = 0.08f) else color,

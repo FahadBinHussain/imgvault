@@ -103,6 +103,7 @@ import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.share.CreatedShareLink
 import com.imgvault.app.ui.share.ShareLinkDialog
 import com.imgvault.app.ui.common.BulkProgressDialog
+import com.imgvault.app.ui.common.brandHeaderGlow
 import com.imgvault.app.ui.common.BulkSummaryDialog
 import com.imgvault.app.ui.common.ViewModeToggle
 import com.imgvault.app.ui.grid.JustifiedGrid
@@ -279,22 +280,13 @@ fun GalleryScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(BrandColors.HeaderGlow, BrandColors.Background, BrandColors.BackgroundDeep),
+                    0f to BrandColors.HeaderGlow,
+                    0.45f to BrandColors.Background,
+                    1f to BrandColors.BackgroundDeep,
                 ),
-            ),
+            )
+            .brandHeaderGlow(),
     ) {
-        // the mockup's violet glow behind the header
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(BrandColors.Accent.copy(alpha = 0.34f), Color.Transparent),
-                        radius = 620f,
-                    ),
-                ),
-        )
         Column(
             modifier = Modifier
                 .fillMaxSize()

@@ -2952,3 +2952,21 @@ NOT themed: scrims/badges/text drawn ON media (white-on-dark stays,
 Google Photos style) and host brand tiles. Tests:
 `DaisyThemesTest` x4 (35 count + order + dark split, oklch spot
 checks, brand default identity, role mapping).
+
+## 1.0.91 — background seam gone (2026-12-23)
+
+**Report:** same lock-screen screenshot — top bright purple,
+bottom dark, visible horizontal seam mid-screen. **Cause:** the
+header glow was a 300dp box holding a 620px radial gradient;
+at the box's bottom edge the glow still had alpha (~0.09), so it
+clipped to zero in one step. Three copies existed:
+`BrandPageBackground` (vault/queue/detail/trash/collections/
+resolve/logs/shared-links) plus gallery's and settings' own.
+**Fix:** one `Modifier.brandHeaderGlow()` in PageChrome —
+`drawBehind` over the full page, radial centered on the top
+edge, radius 0.95x width, alpha reaches zero well before the
+bottom; gallery/settings copies deleted in favor of it; base
+vertical gradient gets explicit stops (0 / 0.45 / 1).
+**Publish race note:** 1.0.89's CI built + released fine but its
+manifest push was rejected (daisyui-themes commit landed
+mid-run); the vault-count fix rode 1.0.90's manifest instead.
