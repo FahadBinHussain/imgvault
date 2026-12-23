@@ -2913,3 +2913,42 @@ stays in the unlocked header (`"${items.size} items · encrypted"`).
 **Sweep:** no vault tab badge exists, Settings has no vault count
 row, resolve counts gallery hosts only, notifications are
 upload-only — lock screen was the only leak.
+
+## 1.0.90 — daisyUI themes: all 35, brand stays default (2026-12-23)
+
+**Order:** "Daisy UI support add করো, যতগুলা theme আছে সবগুলা add
+করবা।" **Source:** daisyUI 5.8.3 npm package `theme/<name>.css`
+(daisyui.com/docs/themes lists 35 built-in themes), fetched
+2026-12-23; every `--color-*` oklch value converted to sRGB offline
+(OKLab matrices) into `ui/theme/DaisyThemes.kt` — colours only,
+radius/depth/noise not ported. 14 dark / 21 light per each file's
+own `color-scheme`.
+
+**How it recolors everything:** screens read `BrandColors` tokens;
+the tokens are now getters over `ThemeState.palette` (Compose
+snapshot state), so swapping the palette recomposes every surface
+that read a token, and the Material `ColorScheme` derives from the
+same palette (`colorSchemeFor`). The brand palette is byte-identical
+to the pre-theme app and stays the default ("ImgVault" in the
+picker, stored id `imgvault`). daisyUI roles map: base-100/200/300
+→ background/surface/surfaceVariant, base-content → onBackground
+(muted/faint are blends toward base-100 — daisyUI has no muted
+role), primary → accent + selected chip, accent → dot, error/
+success/warning/info carry over with their -content partners.
+
+**Picker + persistence:** Settings → Appearance (App section) —
+brand first, then the 35 in daisyUI order, each card previews its
+own palette, tap applies instantly app-wide (this page included)
+and persists in DataStore `themeId` (`AppSettings.themeId`, applied
+by the MainActivity settings collector on launch). Unknown stored
+ids normalize to brand. Status/nav bar icon appearance follows
+`palette.isDark`.
+
+**Hardcoded-colour sweep:** semantic literals (error/success/
+warning ambers and reds, violet buttons, lavender text tints,
+low-alpha white glass on chrome surfaces) now read tokens;
+`StatusOk/Bad/Warn` are getters, not load-time vals. Deliberately
+NOT themed: scrims/badges/text drawn ON media (white-on-dark stays,
+Google Photos style) and host brand tiles. Tests:
+`DaisyThemesTest` x4 (35 count + order + dark split, oklch spot
+checks, brand default identity, role mapping).

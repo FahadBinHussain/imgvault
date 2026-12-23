@@ -93,13 +93,13 @@ private fun VaultHostRow(plan: VaultLegPlan, onToggle: () -> Unit) {
     val alpha = if (plan.eligible) 1f else 0.45f
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.05f),
+        color = BrandColors.OnBackground.copy(alpha = 0.05f),
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 1.dp,
                 if (plan.selected) BrandColors.Accent
-                else Color.White.copy(alpha = 0.09f),
+                else BrandColors.OnBackground.copy(alpha = 0.09f),
                 RoundedCornerShape(16.dp),
             )
             .clickable(enabled = plan.eligible || plan.selected, onClick = onToggle),

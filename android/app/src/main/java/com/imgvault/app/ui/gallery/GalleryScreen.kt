@@ -290,7 +290,7 @@ fun GalleryScreen(
                 .height(300.dp)
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0xFF6D28D9).copy(alpha = 0.34f), Color.Transparent),
+                        colors = listOf(BrandColors.Accent.copy(alpha = 0.34f), Color.Transparent),
                         radius = 620f,
                     ),
                 ),
@@ -591,7 +591,7 @@ fun GalleryScreen(
                 Text(
                     text = AppSettings.sortLabel(sortOrder),
                     style = MaterialTheme.typography.labelLarge,
-                    color = Color(0xFFE9DEFC),
+                    color = BrandColors.OnBackground,
                 )
                 Text(
                     text = " · ${activeCollectionName ?: "all hosts"}",
@@ -640,13 +640,13 @@ fun GalleryScreen(
                         .fillMaxWidth()
                         .padding(start = 20.dp, end = 12.dp, top = 10.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF4C1D2E).copy(alpha = 0.85f))
+                        .background(BrandColors.ErrorContainer.copy(alpha = 0.85f))
                         .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                 ) {
                     Text(
                         text = message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFDA4AF),
+                        color = BrandColors.Error,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = viewModel::refreshManually) { Text("Retry") }
@@ -657,7 +657,7 @@ fun GalleryScreen(
                         Icon(
                             imageVector = Icons.Filled.Clear,
                             contentDescription = "Dismiss refresh error",
-                            tint = Color(0xFFFDA4AF),
+                            tint = BrandColors.Error,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -865,7 +865,7 @@ fun GalleryScreen(
                     )
                     pasteError?.let { error ->
                         Spacer(Modifier.height(10.dp))
-                        Text(error, color = Color(0xFFFF8A80))
+                        Text(error, color = BrandColors.Error)
                     }
                 }
             },
@@ -973,7 +973,7 @@ private fun HeaderIconButton(
             Icon(
                 imageVector = icon,
                 contentDescription = description,
-                tint = Color(0xFFE9DEFC),
+                tint = BrandColors.OnBackground,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -1062,12 +1062,12 @@ private fun KindChip(
             Text(
                 text = label,
                 style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                color = if (selected) BrandColors.ChipSelectedText else Color(0xFFD9CDF2),
+                color = if (selected) BrandColors.ChipSelectedText else BrandColors.Muted,
             )
             Text(
                 text = count.toString(),
                 style = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                color = if (selected) BrandColors.ChipSelectedCount else Color(0xFF9D86C9),
+                color = if (selected) BrandColors.ChipSelectedCount else BrandColors.Faint,
             )
         }
     }

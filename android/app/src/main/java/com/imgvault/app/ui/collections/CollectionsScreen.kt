@@ -284,10 +284,10 @@ private fun CollectionCard(
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = Color.White.copy(alpha = 0.05f),
+        color = BrandColors.OnBackground.copy(alpha = 0.05f),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
+            .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
             .clickable(onClick = onOpen),
     ) {
         Column {
@@ -448,7 +448,7 @@ private fun NewCollectionCard(enabled: Boolean, onClick: () -> Unit) {
             .fillMaxWidth()
             .aspectRatio(0.82f)
             .clip(RoundedCornerShape(20.dp))
-            .background(Color.White.copy(alpha = 0.03f))
+            .background(BrandColors.OnBackground.copy(alpha = 0.03f))
             .drawBehind {
                 drawRoundRect(
                     color = dashColor,

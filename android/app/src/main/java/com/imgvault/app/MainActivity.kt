@@ -72,6 +72,7 @@ import com.imgvault.app.ui.settings.SettingsScreen
 import com.imgvault.app.ui.terabox.TeraBoxLoginScreen
 import com.imgvault.app.ui.theme.BrandColors
 import com.imgvault.app.ui.theme.ImgVaultTheme
+import com.imgvault.app.ui.theme.ThemeState
 import com.imgvault.app.ui.trash.TrashScreen
 import com.imgvault.app.ui.update.UpdateScreen
 import com.imgvault.app.ui.upload.QueueScreen
@@ -102,6 +103,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            // live theme (1.0.90): the stored picker choice applies on
+            // launch and re-applies the moment Settings writes a new
+            // one — ThemeState is snapshot state, so the whole tree
+            // recolors without a restart
+            val storedThemeId by ServiceLocator.settings.settings
+                .map { it.themeId }
+                .collectAsState(initial = ThemeState.themeId)
+            LaunchedEffect(storedThemeId) { ThemeState.apply(storedThemeId) }
             ImgVaultTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -629,8 +638,8 @@ private fun BottomNavBar(
     )
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = Color(0xFF1E1034).copy(alpha = 0.97f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+        color = BrandColors.Surface.copy(alpha = 0.97f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, BrandColors.OnBackground.copy(alpha = 0.10f)),
         shadowElevation = 16.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -682,7 +691,7 @@ private fun BottomNavBar(
                         text = tab.label,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (selected) Color.White else BrandColors.Faint,
+                        color = if (selected) BrandColors.OnBackground else BrandColors.Faint,
                         modifier = Modifier.padding(top = 3.dp),
                     )
                 }

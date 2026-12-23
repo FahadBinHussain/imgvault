@@ -214,7 +214,7 @@ private fun LockedPane(
                 Icon(
                     Icons.Filled.Lock,
                     contentDescription = null,
-                    tint = Color(0xFFE9DEFC),
+                    tint = BrandColors.OnBackground,
                     modifier = Modifier.size(40.dp),
                 )
             }
@@ -281,9 +281,9 @@ private fun LockedPane(
             shape = RoundedCornerShape(18.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = BrandColors.Accent,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
-                focusedContainerColor = Color.White.copy(alpha = 0.05f),
-                unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                unfocusedBorderColor = BrandColors.OnBackground.copy(alpha = 0.14f),
+                focusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
+                unfocusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
                 focusedTextColor = BrandColors.OnBackground,
                 unfocusedTextColor = BrandColors.OnBackground,
                 cursorColor = BrandColors.AccentSoft,
@@ -296,10 +296,10 @@ private fun LockedPane(
             enabled = !unlocking && passcode.isNotBlank(),
             shape = RoundedCornerShape(18.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF7C3AED),
-                contentColor = Color.White,
-                disabledContainerColor = Color(0xFF7C3AED).copy(alpha = 0.4f),
-                disabledContentColor = Color.White.copy(alpha = 0.6f),
+                containerColor = BrandColors.Accent,
+                contentColor = BrandColors.OnAccent,
+                disabledContainerColor = BrandColors.Accent.copy(alpha = 0.4f),
+                disabledContentColor = BrandColors.OnAccent.copy(alpha = 0.6f),
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -309,7 +309,7 @@ private fun LockedPane(
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = Color.White,
+                    color = BrandColors.OnAccent,
                 )
                 Text("Unlocking…", modifier = Modifier.padding(start = 8.dp))
             } else {
@@ -421,11 +421,11 @@ private fun UnlockedPane(
         // search pill
         Surface(
             shape = RoundedCornerShape(25.dp),
-            color = Color.White.copy(alpha = 0.06f),
+            color = BrandColors.OnBackground.copy(alpha = 0.06f),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 10.dp)
-                .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(25.dp)),
+                .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(25.dp)),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -822,12 +822,12 @@ private fun VaultListRow(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.045f),
+        color = BrandColors.OnBackground.copy(alpha = 0.045f),
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 1.dp,
-                if (selected) BrandColors.Accent else Color.White.copy(alpha = 0.08f),
+                if (selected) BrandColors.Accent else BrandColors.OnBackground.copy(alpha = 0.08f),
                 RoundedCornerShape(16.dp),
             )
             .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
@@ -911,11 +911,11 @@ private fun vaultListMeta(item: VaultItem): String {
 private fun VaultChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = if (selected) BrandColors.ChipSelected else Color.White.copy(alpha = 0.055f),
+        color = if (selected) BrandColors.ChipSelected else BrandColors.OnBackground.copy(alpha = 0.055f),
         modifier = Modifier
             .border(
                 1.dp,
-                if (selected) BrandColors.ChipSelected else Color.White.copy(alpha = 0.09f),
+                if (selected) BrandColors.ChipSelected else BrandColors.OnBackground.copy(alpha = 0.09f),
                 RoundedCornerShape(20.dp),
             )
             .clickable(onClick = onClick),
@@ -928,12 +928,12 @@ private fun VaultChip(label: String, count: Int, selected: Boolean, onClick: () 
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (selected) BrandColors.ChipSelectedText else Color(0xFFD9CDF2),
+                color = if (selected) BrandColors.ChipSelectedText else BrandColors.Muted,
             )
             Text(
                 text = count.toString(),
                 style = MaterialTheme.typography.labelMedium,
-                color = if (selected) BrandColors.ChipSelectedCount else Color(0xFF9D86C9),
+                color = if (selected) BrandColors.ChipSelectedCount else BrandColors.Faint,
             )
         }
     }
@@ -1066,7 +1066,7 @@ private fun CreateVaultPane(
                 Icon(
                     Icons.Filled.Lock,
                     contentDescription = null,
-                    tint = Color(0xFFE9DEFC),
+                    tint = BrandColors.OnBackground,
                     modifier = Modifier.size(40.dp),
                 )
             }
@@ -1114,10 +1114,10 @@ private fun CreateVaultPane(
             enabled = !working && passcode.isNotEmpty() && confirm.isNotEmpty(),
             shape = RoundedCornerShape(18.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF7C3AED),
-                contentColor = Color.White,
-                disabledContainerColor = Color(0xFF7C3AED).copy(alpha = 0.4f),
-                disabledContentColor = Color.White.copy(alpha = 0.6f),
+                containerColor = BrandColors.Accent,
+                contentColor = BrandColors.OnAccent,
+                disabledContainerColor = BrandColors.Accent.copy(alpha = 0.4f),
+                disabledContentColor = BrandColors.OnAccent.copy(alpha = 0.6f),
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1218,9 +1218,9 @@ private fun VaultPasswordField(
             shape = RoundedCornerShape(18.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = BrandColors.Accent,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
-                focusedContainerColor = Color.White.copy(alpha = 0.05f),
-                unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                unfocusedBorderColor = BrandColors.OnBackground.copy(alpha = 0.14f),
+                focusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
+                unfocusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
                 focusedTextColor = BrandColors.OnBackground,
                 unfocusedTextColor = BrandColors.OnBackground,
                 cursorColor = BrandColors.AccentSoft,

@@ -357,8 +357,8 @@ fun TrashScreen(
                                     enabled = selectedIds.isNotEmpty() && !busy,
                                     shape = RoundedCornerShape(18.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF4C1D2E),
-                                        contentColor = Color(0xFFFDA4AF),
+                                        containerColor = BrandColors.ErrorContainer,
+                                        contentColor = BrandColors.Error,
                                     ),
                                     modifier = Modifier.weight(1f).height(54.dp),
                                 ) {
@@ -379,9 +379,9 @@ fun TrashScreen(
                                     enabled = !busy,
                                     shape = RoundedCornerShape(18.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color.White.copy(alpha = 0.08f),
+                                        containerColor = BrandColors.OnBackground.copy(alpha = 0.08f),
                                         contentColor = BrandColors.OnBackground,
-                                        disabledContainerColor = Color.White.copy(alpha = 0.04f),
+                                        disabledContainerColor = BrandColors.OnBackground.copy(alpha = 0.04f),
                                         disabledContentColor = BrandColors.Faint,
                                     ),
                                     modifier = Modifier
@@ -389,7 +389,7 @@ fun TrashScreen(
                                         .height(54.dp)
                                         .border(
                                             1.dp,
-                                            Color.White.copy(alpha = 0.12f),
+                                            BrandColors.OnBackground.copy(alpha = 0.12f),
                                             RoundedCornerShape(18.dp),
                                         ),
                                 ) {
@@ -400,17 +400,17 @@ fun TrashScreen(
                                     enabled = !busy,
                                     shape = RoundedCornerShape(18.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF4C1D2E),
-                                        contentColor = Color(0xFFFDA4AF),
-                                        disabledContainerColor = Color(0xFF4C1D2E).copy(alpha = 0.4f),
-                                        disabledContentColor = Color(0xFFFDA4AF).copy(alpha = 0.5f),
+                                        containerColor = BrandColors.ErrorContainer,
+                                        contentColor = BrandColors.Error,
+                                        disabledContainerColor = BrandColors.ErrorContainer.copy(alpha = 0.4f),
+                                        disabledContentColor = BrandColors.Error.copy(alpha = 0.5f),
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(54.dp)
                                         .border(
                                             1.dp,
-                                            Color(0xFFF43F5E).copy(alpha = 0.35f),
+                                            BrandColors.Error.copy(alpha = 0.35f),
                                             RoundedCornerShape(18.dp),
                                         ),
                                 ) {
@@ -705,10 +705,10 @@ private fun TrashActionButton(
 ) {
     Surface(
         shape = RoundedCornerShape(13.dp),
-        color = Color.White.copy(alpha = 0.06f),
+        color = BrandColors.OnBackground.copy(alpha = 0.06f),
         modifier = Modifier
             .size(42.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(13.dp))
+            .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(13.dp))
             .clickable(enabled = enabled, onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -717,8 +717,8 @@ private fun TrashActionButton(
                 contentDescription = description,
                 tint = when {
                     !enabled -> BrandColors.Faint
-                    danger -> Color(0xFFFDA4AF)
-                    else -> Color(0xFFE9DEFC)
+                    danger -> BrandColors.Error
+                    else -> BrandColors.OnBackground
                 },
                 modifier = Modifier.size(19.dp),
             )
@@ -770,11 +770,11 @@ private fun TrashSearchAndChips(
 ) {
     Surface(
         shape = RoundedCornerShape(25.dp),
-        color = Color.White.copy(alpha = 0.06f),
+        color = BrandColors.OnBackground.copy(alpha = 0.06f),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 8.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(25.dp)),
+            .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(25.dp)),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -837,7 +837,7 @@ private fun TrashSearchAndChips(
                 color = if (selected) {
                     BrandColors.ChipSelected
                 } else {
-                    Color.White.copy(alpha = 0.055f)
+                    BrandColors.OnBackground.copy(alpha = 0.055f)
                 },
                 modifier = Modifier
                     .border(
@@ -845,7 +845,7 @@ private fun TrashSearchAndChips(
                         if (selected) {
                             BrandColors.ChipSelected
                         } else {
-                            Color.White.copy(alpha = 0.09f)
+                            BrandColors.OnBackground.copy(alpha = 0.09f)
                         },
                         RoundedCornerShape(20.dp),
                     )
@@ -861,7 +861,7 @@ private fun TrashSearchAndChips(
                         color = if (selected) {
                             BrandColors.ChipSelectedText
                         } else {
-                            Color(0xFFD9CDF2)
+                            BrandColors.Muted
                         },
                     )
                     Text(
@@ -870,7 +870,7 @@ private fun TrashSearchAndChips(
                         color = if (selected) {
                             BrandColors.ChipSelectedCount
                         } else {
-                            Color(0xFF9D86C9)
+                            BrandColors.Faint
                         },
                     )
                 }
@@ -1099,8 +1099,8 @@ private fun TrashDetail(
                     enabled = !busy,
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF4C1D2E),
-                        contentColor = Color(0xFFFDA4AF),
+                        containerColor = BrandColors.ErrorContainer,
+                        contentColor = BrandColors.Error,
                     ),
                     modifier = Modifier.weight(1f).height(54.dp),
                 ) {

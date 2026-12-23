@@ -185,6 +185,12 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch { repository.setSortOrder(value) }
     }
 
+    /** theme pick applies instantly app-wide and persists (1.0.90) */
+    fun setThemeId(value: String) {
+        com.imgvault.app.ui.theme.ThemeState.apply(value)
+        viewModelScope.launch { repository.setThemeId(value) }
+    }
+
     fun setUpdateCheckEnabled(value: Boolean) {
         viewModelScope.launch { repository.setUpdateCheckEnabled(value) }
     }

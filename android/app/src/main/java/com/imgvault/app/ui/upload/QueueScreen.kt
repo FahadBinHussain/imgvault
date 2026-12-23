@@ -483,8 +483,8 @@ fun QueueScreen(
                         enabled = !intakeBusy,
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF7C3AED),
-                            contentColor = Color.White,
+                            containerColor = BrandColors.Accent,
+                            contentColor = BrandColors.OnAccent,
                         ),
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null)
@@ -914,7 +914,7 @@ private fun QueueRow(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(4.dp)),
                     color = BrandColors.Accent,
-                    trackColor = Color.White.copy(alpha = 0.12f),
+                    trackColor = BrandColors.OnBackground.copy(alpha = 0.12f),
                 )
             }
             if (item.status == UploadStatus.UPLOADING) {
@@ -925,7 +925,7 @@ private fun QueueRow(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(4.dp)),
                     color = BrandColors.Accent,
-                    trackColor = Color.White.copy(alpha = 0.12f),
+                    trackColor = BrandColors.OnBackground.copy(alpha = 0.12f),
                 )
             }
             if (item.status == UploadStatus.QUEUED && !item.isLinkOnly) {
@@ -1133,7 +1133,7 @@ private fun UploadSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF1B0E33),
+        containerColor = BrandColors.Surface,
         contentColor = BrandColors.OnBackground,
     ) {
         Column(
@@ -1228,9 +1228,9 @@ private fun UploadSheet(
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = BrandColors.Accent,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
-                        focusedContainerColor = Color.White.copy(alpha = 0.05f),
-                        unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                        unfocusedBorderColor = BrandColors.OnBackground.copy(alpha = 0.14f),
+                        focusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
+                        unfocusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
                         focusedTextColor = BrandColors.OnBackground,
                         unfocusedTextColor = BrandColors.OnBackground,
                         cursorColor = BrandColors.AccentSoft,
@@ -1342,10 +1342,10 @@ private fun UploadSheet(
                         },
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF7C3AED),
-                            contentColor = Color.White,
-                            disabledContainerColor = Color(0xFF7C3AED).copy(alpha = 0.4f),
-                            disabledContentColor = Color.White.copy(alpha = 0.6f),
+                            containerColor = BrandColors.Accent,
+                            contentColor = BrandColors.OnAccent,
+                            disabledContainerColor = BrandColors.Accent.copy(alpha = 0.4f),
+                            disabledContentColor = BrandColors.OnAccent.copy(alpha = 0.6f),
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1403,12 +1403,12 @@ private fun ModeChip(
         color = if (selected) {
             BrandColors.DeepPurple.copy(alpha = 0.45f)
         } else {
-            Color.White.copy(alpha = 0.04f)
+            BrandColors.OnBackground.copy(alpha = 0.04f)
         },
         modifier = modifier
             .border(
                 1.dp,
-                if (selected) BrandColors.Accent else Color.White.copy(alpha = 0.09f),
+                if (selected) BrandColors.Accent else BrandColors.OnBackground.copy(alpha = 0.09f),
                 RoundedCornerShape(16.dp),
             )
             .clickable(onClick = onClick),
@@ -1454,14 +1454,14 @@ private fun DestinationRow(
         color = if (isSelected) {
             BrandColors.DeepPurple.copy(alpha = 0.45f)
         } else {
-            Color.White.copy(alpha = 0.04f)
+            BrandColors.OnBackground.copy(alpha = 0.04f)
         },
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 68.dp)
             .border(
                 1.dp,
-                if (isSelected) BrandColors.Accent else Color.White.copy(alpha = 0.09f),
+                if (isSelected) BrandColors.Accent else BrandColors.OnBackground.copy(alpha = 0.09f),
                 RoundedCornerShape(18.dp),
             )
             .clickable(enabled = selectable, onClick = onSelect),
@@ -1559,12 +1559,12 @@ private fun CollectionTagPick(
         Box {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color.White.copy(alpha = 0.04f),
+                color = BrandColors.OnBackground.copy(alpha = 0.04f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        Color.White.copy(alpha = 0.09f),
+                        BrandColors.OnBackground.copy(alpha = 0.09f),
                         RoundedCornerShape(16.dp),
                     )
                     .clickable { menuOpen = true },
@@ -1641,9 +1641,9 @@ private fun CollectionTagPick(
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = BrandColors.Accent,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
-                        focusedContainerColor = Color.White.copy(alpha = 0.05f),
-                        unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                        unfocusedBorderColor = BrandColors.OnBackground.copy(alpha = 0.14f),
+                        focusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
+                        unfocusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
                         focusedTextColor = BrandColors.OnBackground,
                         unfocusedTextColor = BrandColors.OnBackground,
                         cursorColor = BrandColors.AccentSoft,
@@ -1676,8 +1676,8 @@ private fun CollectionTagPick(
                     },
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF7C3AED),
-                        contentColor = Color.White,
+                        containerColor = BrandColors.Accent,
+                        contentColor = BrandColors.OnAccent,
                     ),
                 ) {
                     Text("Create")
@@ -1742,9 +1742,9 @@ private fun CollectionTagPick(
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = BrandColors.Accent,
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
-                    focusedContainerColor = Color.White.copy(alpha = 0.05f),
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.05f),
+                    unfocusedBorderColor = BrandColors.OnBackground.copy(alpha = 0.14f),
+                    focusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
+                    unfocusedContainerColor = BrandColors.OnBackground.copy(alpha = 0.05f),
                     focusedTextColor = BrandColors.OnBackground,
                     unfocusedTextColor = BrandColors.OnBackground,
                     cursorColor = BrandColors.AccentSoft,
@@ -1774,11 +1774,11 @@ private fun CollectionTagPick(
                 suggestions.forEach { suggestion ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color.White.copy(alpha = 0.04f),
+                        color = BrandColors.OnBackground.copy(alpha = 0.04f),
                         modifier = Modifier
                             .border(
                                 1.dp,
-                                Color.White.copy(alpha = 0.09f),
+                                BrandColors.OnBackground.copy(alpha = 0.09f),
                                 RoundedCornerShape(16.dp),
                             )
                             .clickable { addTags(suggestion.tag) },

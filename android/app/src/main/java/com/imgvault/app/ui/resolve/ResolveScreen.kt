@@ -103,12 +103,12 @@ private fun ResolveFilter.matches(entry: ResolveEntry): Boolean = when (this) {
 }
 
 private fun bucketColor(bucket: ResolveBucket): Color = when (bucket) {
-    ResolveBucket.FOUND -> Color(0xFF6EE7B7)
-    ResolveBucket.BROKEN -> Color(0xFFFCA5A5)
-    ResolveBucket.MISSING -> Color(0xFFFCD34D)
-    ResolveBucket.ORPHAN -> Color(0xFFF9A8D4)
+    ResolveBucket.FOUND -> BrandColors.Success
+    ResolveBucket.BROKEN -> BrandColors.Error
+    ResolveBucket.MISSING -> BrandColors.Warning
+    ResolveBucket.ORPHAN -> BrandColors.Dot
     ResolveBucket.UNVERIFIED -> BrandColors.Muted
-    ResolveBucket.UNSUPPORTED -> Color(0xFFFDBA74)
+    ResolveBucket.UNSUPPORTED -> BrandColors.Warning
     ResolveBucket.DISMISSED -> BrandColors.Faint
 }
 
@@ -301,10 +301,10 @@ fun ResolveScreen(
                 }
             }
             if (state.message.isNotEmpty()) {
-                Banner(state.message, Color(0xFF6EE7B7), Icons.Filled.CheckCircle)
+                Banner(state.message, BrandColors.Success, Icons.Filled.CheckCircle)
             }
             if (state.error.isNotEmpty()) {
-                Banner(state.error, Color(0xFFFCA5A5), Icons.Filled.ErrorOutline)
+                Banner(state.error, BrandColors.Error, Icons.Filled.ErrorOutline)
             }
 
             if (result != null) {
@@ -614,10 +614,10 @@ private fun SummaryCard(
                     Text(
                         "Orphans unknown",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFF9A8D4),
+                        color = BrandColors.Dot,
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xFFF9A8D4).copy(alpha = 0.14f))
+                            .background(BrandColors.Dot.copy(alpha = 0.14f))
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
@@ -644,14 +644,14 @@ private fun SummaryCard(
                     Icon(
                         Icons.Filled.WarningAmber,
                         contentDescription = null,
-                        tint = Color(0xFFFCD34D),
+                        tint = BrandColors.Warning,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         result.orphanNote,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFCD34D),
+                        color = BrandColors.Warning,
                     )
                 }
             }
@@ -764,7 +764,7 @@ private fun EntryCard(
                 Text(
                     retryReason,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFFCD34D),
+                    color = BrandColors.Warning,
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -944,7 +944,7 @@ private fun LinkOrphanDialog(
                         "No compatible item matches. The orphan stays unlinked — " +
                             "delete it, or clear the search.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFCD34D),
+                        color = BrandColors.Warning,
                     )
                 } else {
                     LazyColumn(
@@ -994,7 +994,7 @@ private fun CandidateRow(candidate: ResolveCandidate, onPick: () -> Unit) {
             meta,
             style = MaterialTheme.typography.bodySmall,
             color = if (candidate.alreadyStored) {
-                Color(0xFFFCD34D)
+                BrandColors.Warning
             } else {
                 BrandColors.Muted
             },

@@ -38,10 +38,10 @@ fun ViewModeToggle(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color.White.copy(alpha = 0.06f),
+        color = BrandColors.OnBackground.copy(alpha = 0.06f),
         modifier = modifier.border(
             1.dp,
-            Color.White.copy(alpha = 0.10f),
+            BrandColors.OnBackground.copy(alpha = 0.10f),
             RoundedCornerShape(12.dp),
         ),
     ) {
@@ -74,7 +74,7 @@ private fun ViewModeButton(
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = if (selected) BrandColors.Accent.copy(alpha = 0.55f) else Color.Transparent,
-        contentColor = if (selected) Color.White else BrandColors.Muted,
+        contentColor = if (selected) BrandColors.OnAccent else BrandColors.Muted,
         modifier = Modifier
             .padding(2.dp)
             .clickable(onClick = onClick),

@@ -48,9 +48,9 @@ import com.imgvault.app.ui.theme.BrandColors
  * same rule the grid already follows.
  */
 
-val StatusOk = Color(0xFF6EE7A8)
-val StatusBad = Color(0xFFFCA5A5)
-val StatusWarn = Color(0xFFFBBF24)
+val StatusOk: Color get() = BrandColors.Success
+val StatusBad: Color get() = BrandColors.Error
+val StatusWarn: Color get() = BrandColors.Warning
 
 @Composable
 fun BrandPageBackground(
@@ -72,7 +72,7 @@ fun BrandPageBackground(
                 .height(300.dp)
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0xFF6D28D9).copy(alpha = 0.34f), Color.Transparent),
+                        colors = listOf(BrandColors.Accent.copy(alpha = 0.34f), Color.Transparent),
                         radius = 620f,
                     ),
                 ),
@@ -92,17 +92,17 @@ fun CircleIconButton(
 ) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.06f),
+        color = BrandColors.OnBackground.copy(alpha = 0.06f),
         modifier = modifier
             .size(42.dp)
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(50))
+            .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(50))
             .clickable(enabled = enabled, onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 icon,
                 contentDescription = description,
-                tint = if (enabled) Color(0xFFE9DEFC) else BrandColors.Faint,
+                tint = if (enabled) BrandColors.OnBackground else BrandColors.Faint,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -212,10 +212,10 @@ fun BrandCard(
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = Color.White.copy(alpha = 0.05f),
+        color = BrandColors.OnBackground.copy(alpha = 0.05f),
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp)),
+            .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(20.dp)),
     ) {
         Column { content() }
     }
@@ -224,7 +224,7 @@ fun BrandCard(
 @Composable
 fun CardDivider(startIndentDp: Int = 16) {
     HorizontalDivider(
-        color = Color.White.copy(alpha = 0.06f),
+        color = BrandColors.OnBackground.copy(alpha = 0.06f),
         modifier = Modifier.padding(start = startIndentDp.dp),
     )
 }
@@ -268,15 +268,15 @@ fun HostTile(
             modifier = modifier
                 .size(42.dp)
                 .clip(RoundedCornerShape(13.dp))
-                .background(Color.White.copy(alpha = 0.08f)),
+                .background(BrandColors.OnBackground.copy(alpha = 0.08f)),
         )
         return
     }
     val letter = hostKey.trim().take(1).uppercase()
-    val color = BrandColors.SurfaceVariant
+    val color: Color get() = BrandColors.SurfaceVariant
     Surface(
         shape = RoundedCornerShape(13.dp),
-        color = if (greyed) Color.White.copy(alpha = 0.08f) else color,
+        color = if (greyed) BrandColors.OnBackground.copy(alpha = 0.08f) else color,
         modifier = modifier.size(42.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {

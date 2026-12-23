@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.imgvault.app.ui.theme.BrandColors
 
 /**
  * The look of a tile — shared by every feed.
@@ -153,7 +154,7 @@ fun VideoPlaceholder(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF232323)),
+            .background(BrandColors.SurfaceVariant),
     ) {
         Column(
             modifier = Modifier

@@ -1988,7 +1988,7 @@ private fun DetailSections(
                 Text(
                     text = chip,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFFD9CDF2),
+                    color = BrandColors.Muted,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
@@ -2313,7 +2313,7 @@ private fun DetailActionButton(
             Icon(
                 icon,
                 contentDescription = description,
-                tint = Color(0xFFE9DEFC),
+                tint = BrandColors.OnBackground,
                 modifier = Modifier.size(19.dp),
             )
         }

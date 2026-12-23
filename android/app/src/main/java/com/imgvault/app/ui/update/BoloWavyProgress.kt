@@ -70,6 +70,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.atan2
+import com.imgvault.app.ui.theme.BrandColors
 
 /**
  * Material 3 Expressive wavy progress ring, matching Morphe Manager's
@@ -599,7 +600,7 @@ fun BoloUpdateCompletedView(
         }
     }
 
-    val successGreen = Color(0xFF22C55E)
+    val successGreen = BrandColors.Success
 
     Column(
         modifier = modifier

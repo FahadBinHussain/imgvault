@@ -33,7 +33,9 @@ import androidx.compose.material.icons.filled.Facebook
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
@@ -89,6 +91,12 @@ import com.imgvault.app.data.upload.ProviderCatalog
 import com.imgvault.app.data.upload.parseSyncKey
 import com.imgvault.app.ui.common.HostTile
 import com.imgvault.app.ui.theme.BrandColors
+import com.imgvault.app.ui.theme.BrandPalette
+import com.imgvault.app.ui.theme.DaisyThemes
+import com.imgvault.app.ui.theme.THEME_ID_IMGVAULT
+import com.imgvault.app.ui.theme.normalizeThemeId
+import com.imgvault.app.ui.theme.themeLabel
+import com.imgvault.app.ui.theme.toAppPalette
 import kotlinx.coroutines.launch
 
 /**
@@ -108,7 +116,7 @@ import kotlinx.coroutines.launch
  */
 private enum class SettingsPage {
     HOME, NEON, TERABOX, TELEGRAM, FILEMOON, UDROP, PIXVID, IMGBB,
-    FACEBOOK, COOKIE_SYNC, CLOUD_SYNC, DEFAULTS, UPDATE, STORAGE, ABOUT,
+    FACEBOOK, COOKIE_SYNC, CLOUD_SYNC, DEFAULTS, UPDATE, STORAGE, ABOUT, APPEARANCE,
 }
 
 @Composable
@@ -240,7 +248,7 @@ fun SettingsScreen(
                 .height(300.dp)
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0xFF6D28D9).copy(alpha = 0.34f), Color.Transparent),
+                        colors = listOf(BrandColors.Accent.copy(alpha = 0.34f), Color.Transparent),
                         radius = 620f,
                     ),
                 ),
@@ -563,10 +571,14 @@ fun SettingsScreen(
                                 }
                                 NoteText("Gallery, vault and host backup.")
                             }
+                            SettingsPage.APPEARANCE -> ThemePicker(
+                                selectedThemeId = settings.themeId,
+                                onPick = viewModel::setThemeId,
+                            )
                             SettingsPage.HOME -> Unit
                         }
                     },
-                    saveBar = if (page == SettingsPage.ABOUT || page == SettingsPage.STORAGE) {
+                    saveBar = if (page == SettingsPage.ABOUT || page == SettingsPage.STORAGE || page == SettingsPage.APPEARANCE) {
                         {
                             message?.let { saved ->
                                 Text(
@@ -771,6 +783,17 @@ private fun SettingsHome(
     SectionLabel("App")
     SettingsCard {
         SummaryRow(
+            icon = Icons.Filled.Palette,
+            title = "Appearance",
+            status = RowStatus(
+                subtitle = "Theme: ${themeLabel(settings.themeId)} · ${DaisyThemes.size} daisyUI themes",
+                value = "Pick",
+                tone = StatusTone.NEUTRAL,
+            ),
+            onClick = { onOpen(SettingsPage.APPEARANCE) },
+        )
+        RowDivider()
+        SummaryRow(
             icon = Icons.Filled.Download,
             title = "App update",
             status = RowStatus(
@@ -904,6 +927,7 @@ private fun SettingsEditor(
         SettingsPage.UPDATE -> "App update" to "Automatic checks and manual check"
         SettingsPage.STORAGE -> "Storage" to "Image and thumbnail cache"
         SettingsPage.ABOUT -> "About ImgVault" to "Gallery, vault and host backup"
+        SettingsPage.APPEARANCE -> "Appearance" to "ImgVault + every daisyUI theme — tap applies instantly"
         SettingsPage.HOME -> "Settings" to "Hosts, sync and updates"
     }
     Row(
@@ -913,17 +937,17 @@ private fun SettingsEditor(
     ) {
         Surface(
             shape = RoundedCornerShape(50),
-            color = Color.White.copy(alpha = 0.06f),
+            color = BrandColors.OnBackground.copy(alpha = 0.06f),
             modifier = Modifier
                 .size(42.dp)
-                .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(50))
+                .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(50))
                 .clickable(onClick = onBackHome),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Settings",
-                    tint = Color(0xFFE9DEFC),
+                    tint = BrandColors.OnBackground,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -1002,10 +1026,10 @@ private fun SectionLabel(text: String) {
 private fun SettingsCard(content: @Composable () -> Unit) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = Color.White.copy(alpha = 0.05f),
+        color = BrandColors.OnBackground.copy(alpha = 0.05f),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp)),
+            .border(1.dp, BrandColors.OnBackground.copy(alpha = 0.09f), RoundedCornerShape(20.dp)),
     ) {
         Column { content() }
     }
@@ -1014,7 +1038,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 @Composable
 private fun RowDivider() {
     HorizontalDivider(
-        color = Color.White.copy(alpha = 0.06f),
+        color = BrandColors.OnBackground.copy(alpha = 0.06f),
         modifier = Modifier.padding(start = 62.dp),
     )
 }
@@ -1067,7 +1091,7 @@ private fun SummaryRow(
             Text(
                 text = status.subtitle,
                 fontSize = 12.sp,
-                color = Color(0xFFA892CC),
+                color = BrandColors.Muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1080,7 +1104,7 @@ private fun SummaryRow(
                     StatusTone.OK -> StatusOk
                     StatusTone.WARN -> StatusWarn
                     StatusTone.BAD -> StatusBad
-                    StatusTone.NEUTRAL -> Color(0xFFA892CC)
+                    StatusTone.NEUTRAL -> BrandColors.Muted
                 },
                 maxLines = 1,
             )
@@ -1088,7 +1112,7 @@ private fun SummaryRow(
         Icon(
             Icons.Filled.ChevronRight,
             contentDescription = null,
-            tint = Color(0xFF6F5A99),
+            tint = BrandColors.Faint,
             modifier = Modifier.size(17.dp),
         )
     }
@@ -1241,11 +1265,104 @@ private fun SettingDropdown(
 }
 
 // the mockup's status colours (.ok / .warn / .bad in pages.html)
-private val StatusOk = Color(0xFF6EE7A8)
-private val StatusWarn = Color(0xFFFBBF24)
-private val StatusBad = Color(0xFFFB8FA8)
+private val StatusOk: Color get() = BrandColors.Success
+private val StatusWarn: Color get() = BrandColors.Warning
+private val StatusBad: Color get() = BrandColors.Error
 
 /** the host dropdown values — from the catalog ([ProviderCatalog]), never a literal list. */
 private val IMAGE_HOSTS = ProviderCatalog.IMAGE_SOURCE_OPTIONS.map { it.first }
 private val VIDEO_HOSTS = ProviderCatalog.VIDEO_UPLOAD_SERVICES.map { it.key }
 private val THREE_D_HOSTS = ProviderCatalog.THREE_D_SOURCE_OPTIONS.map { it.first }
+
+/**
+ * Theme picker (1.0.90): the brand theme first, then all 35 daisyUI
+ * themes in daisyUI's order. Each card previews its own palette
+ * (page, primary, secondary, accent) and a tap applies instantly —
+ * the whole app, this page included, recolors behind the tap.
+ */
+@Composable
+private fun ThemePicker(
+    selectedThemeId: String,
+    onPick: (String) -> Unit,
+) {
+    val selected = normalizeThemeId(selectedThemeId)
+    NoteText(
+        "ImgVault is the brand theme. The rest are daisyUI's built-in " +
+            "themes, ported colour for colour — light and dark.",
+    )
+    val entries = listOf(
+        Triple(THEME_ID_IMGVAULT, "ImgVault", BrandPalette),
+    ) + DaisyThemes.map { Triple(it.id, it.label, it.toAppPalette()) }
+    entries.chunked(2).forEach { row ->
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            row.forEach { (id, label, palette) ->
+                val isSelected = id == selected
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.background)
+                        .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) {
+                                BrandColors.Accent
+                            } else {
+                                palette.outline
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        .clickable { onPick(id) }
+                        .padding(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(palette.accent, palette.dot, palette.surfaceVariant)
+                            .forEach { swatch ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(swatch)
+                                        .border(
+                                            1.dp,
+                                            palette.outline,
+                                            RoundedCornerShape(6.dp),
+                                        ),
+                                )
+                            }
+                        if (isSelected) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "Selected theme",
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    Text(
+                        text = if (palette.isDark) "Dark" else "Light",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (row.size == 1) {
+                Box(modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}

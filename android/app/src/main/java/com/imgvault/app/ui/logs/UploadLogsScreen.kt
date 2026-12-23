@@ -174,10 +174,10 @@ private fun UploadLogRow(entry: UploadLogEntry) {
         .getOrDefault(UploadLogStatus.INFO)
     val (icon, tint, label) = when (status) {
         UploadLogStatus.SUCCESS -> Triple(Icons.Filled.CheckCircle, StatusOk, "Saved")
-        UploadLogStatus.WARNING -> Triple(Icons.Filled.Warning, Color(0xFFFBBF24), "Saved with warning")
+        UploadLogStatus.WARNING -> Triple(Icons.Filled.Warning, BrandColors.Warning, "Saved with warning")
         UploadLogStatus.FAILED -> Triple(Icons.Filled.Error, StatusBad, "Failed")
-        UploadLogStatus.RETRY -> Triple(Icons.Filled.Refresh, Color(0xFFFBBF24), "Retrying")
-        UploadLogStatus.RECOVERED -> Triple(Icons.Filled.History, Color(0xFFFBBF24), "Recovered")
+        UploadLogStatus.RETRY -> Triple(Icons.Filled.Refresh, BrandColors.Warning, "Retrying")
+        UploadLogStatus.RECOVERED -> Triple(Icons.Filled.History, BrandColors.Warning, "Recovered")
         UploadLogStatus.STARTED -> Triple(Icons.Filled.PlayCircle, BrandColors.AccentSoft, "Started")
         UploadLogStatus.INFO -> Triple(Icons.Filled.Info, BrandColors.AccentSoft, "Info")
     }

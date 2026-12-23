@@ -36,6 +36,12 @@ data class AppSettings(
     val feedLayout: String = FEED_LAYOUT_GRID,
     /** POST_NOTIFICATIONS was asked once in context; denial never nags (parity #42) */
     val notificationPermissionAsked: Boolean = false,
+    /**
+     * Selected app theme (1.0.90): "imgvault" (brand, default) or a
+     * daisyUI theme id. Stored raw; ui/theme normalizes on apply, so
+     * an id this build does not know reads as the brand, never a crash.
+     */
+    val themeId: String = THEME_IMGVAULT,
 ) {
     companion object {
         const val DEFAULT_GALLERY_SOURCE = "imgbb"
@@ -115,6 +121,9 @@ data class AppSettings(
                 value.coerceIn(GRID_DENSITY_MIN, GRID_DENSITY_MAX)
             }
 
+        /** brand theme id — must match ui/theme THEME_ID_IMGVAULT (pinned by test) */
+        const val THEME_IMGVAULT = "imgvault"
+
         const val FEED_LAYOUT_GRID = "grid"
         const val FEED_LAYOUT_LIST = "list"
         val FEED_LAYOUTS = listOf(FEED_LAYOUT_GRID, FEED_LAYOUT_LIST)
@@ -158,6 +167,7 @@ class SettingsRepository(
             ),
             feedLayout = AppSettings.normalizeFeedLayout(prefs[KEY_FEED_LAYOUT]),
             notificationPermissionAsked = (prefs[KEY_NOTIFICATION_PERMISSION_ASKED] ?: "false").toBoolean(),
+            themeId = prefs[KEY_THEME_ID] ?: AppSettings.THEME_IMGVAULT,
         )
     }
 
@@ -192,6 +202,11 @@ class SettingsRepository(
     suspend fun setFeedLayout(value: String) {
         require(value in AppSettings.FEED_LAYOUTS) { "unknown feed layout: $value" }
         context.settingsDataStore.edit { it[KEY_FEED_LAYOUT] = value }
+    }
+
+    /** remember the picked theme; applied live by the settings flow collector */
+    suspend fun setThemeId(value: String) {
+        context.settingsDataStore.edit { it[KEY_THEME_ID] = value }
     }
 
     suspend fun setNotificationPermissionAsked(value: Boolean) {
@@ -378,6 +393,7 @@ class SettingsRepository(
         val KEY_GRID_DENSITY = stringPreferencesKey("gridDensity")
         val KEY_FEED_LAYOUT = stringPreferencesKey("feedLayout")
         val KEY_NOTIFICATION_PERMISSION_ASKED = stringPreferencesKey("notificationPermissionAsked")
+        val KEY_THEME_ID = stringPreferencesKey("themeId")
         val KEY_SYNC_BASELINE = stringPreferencesKey("settingsSyncBaseline")
         val KEY_SYNC_LAST_AT = stringPreferencesKey("settingsSyncLastAtMs")
     }

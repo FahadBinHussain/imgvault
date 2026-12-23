@@ -175,7 +175,7 @@ fun VaultDetailScreen(
                             is VaultDetailState.Missing -> Text(
                                 text = "This vault item is gone.",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
+                                color = BrandColors.OnBackground,
                             )
 
                             is VaultDetailState.Failed -> Text(
@@ -443,7 +443,7 @@ private fun VaultDetailContent(
                     Text(
                         "3D scene in the vault — download it to view the " +
                             "original, or move it out to open the 3D viewer.",
-                        color = Color.White,
+                        color = BrandColors.OnBackground,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -563,7 +563,7 @@ private fun VaultPreviewImage(item: VaultItem, preview: VaultPreview?, modifier:
             contentScale = ContentScale.Fit,
             modifier = modifier.fillMaxSize(),
             loading = { TileFallback(item.title, isVideo = item.isVideo, loading = true) },
-            error = { Text("The preview could not be shown.", color = Color.White) },
+            error = { Text("The preview could not be shown.", color = BrandColors.OnBackground) },
         )
     }
 }
@@ -595,7 +595,7 @@ private fun VaultVideoPane(item: VaultItem, preview: VaultPreview?, video: Vault
                 Text(
                     text = "Loading the video…",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White,
+                    color = BrandColors.OnBackground,
                 )
             }
         }
@@ -702,7 +702,7 @@ private fun ZoomableBytes(
             error = {
                 Text(
                     "The decrypted full image could not be shown.",
-                    color = Color.White,
+                    color = BrandColors.OnBackground,
                     modifier = Modifier.padding(24.dp),
                 )
             },
@@ -739,13 +739,13 @@ private fun VaultLinkPane(item: VaultItem, preview: VaultPreview?) {
         Text(
             text = item.pageTitle.ifBlank { item.title },
             style = MaterialTheme.typography.titleMedium,
-            color = Color.White,
+            color = BrandColors.OnBackground,
         )
         if (item.linkUrl.isNotBlank()) {
             Text(
                 text = item.linkUrl,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFB9A8E8),
+                color = BrandColors.AccentSoft,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -798,13 +798,13 @@ private fun VaultBarAction(
         Icon(
             icon,
             contentDescription = label,
-            tint = Color.White,
+            tint = BrandColors.OnBackground,
             modifier = Modifier.size(24.dp),
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = Color.White,
+            color = BrandColors.OnBackground,
             modifier = Modifier.padding(top = 4.dp),
         )
     }
