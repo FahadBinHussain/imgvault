@@ -2898,3 +2898,18 @@ share-while-open routing is pinned by `IncomingIntentKindTest` x4
 Existing duplicate tasks on the phone clear themselves once the
 updated build is the one launched; swiping the stale cards away
 once is cosmetic, not required.
+
+## 1.0.89 — vault count hidden while locked (2026-12-23)
+
+**Report:** lock screen showed "192 items · encrypted on this
+device" before password entry — he called it a security issue:
+the count itself must not show while locked. **Fix:** locked
+subtitle is the generic `VAULT_LOCKED_SUBTITLE` ("Encrypted on
+this device", pinned digit-free by `VaultLockedSubtitleTest`);
+the whole count plumbing is gone (screen param, ViewModel
+`itemCount`/`refreshCount`, repository `countVaultItems` +
+`COUNT_SQL`) so nothing pre-unlock even reads the count. Count
+stays in the unlocked header (`"${items.size} items · encrypted"`).
+**Sweep:** no vault tab badge exists, Settings has no vault count
+row, resolve counts gallery hosts only, notifications are
+upload-only — lock screen was the only leak.

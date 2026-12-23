@@ -9,6 +9,14 @@ import com.imgvault.app.data.VaultItem
  * link, exact-tag scope, kind chips incl. Audio/Scene, and the
  * gallery's 7 sort orders. Pure, so tests pin it.
  */
+/**
+ * The locked screen's subtitle — generic on purpose. The item
+ * count must never show before unlock (his order Dec 23: the
+ * count itself is a security leak); it lives in the unlocked
+ * header only.
+ */
+const val VAULT_LOCKED_SUBTITLE = "Encrypted on this device"
+
 enum class VaultKindFilter(val label: String) {
     ALL("All"),
     VIDEOS("Videos"),

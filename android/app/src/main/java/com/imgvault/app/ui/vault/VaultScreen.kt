@@ -92,13 +92,14 @@ import kotlinx.coroutines.launch
  *
  * Locked: a calm full-password entry (letters, symbols, everything —
  * his correction Dec 18, NOT a numeric PIN): lock tile, "Secret
- * Vault", the REAL row count, password field with show/hide, Unlock.
+ * Vault", password field with show/hide, Unlock. NO item count while
+ * locked (his order Dec 23 — the count itself is a security leak);
+ * the count shows only in the unlocked header.
  * Unlocked: the gallery grid (the shared one in `ui/grid`, original
  * aspect, counted date headers) under a Secret Vault header with a
  * lock action, search and kind chips with real counts.
  *
- * The unlock/move logic is untouched — this is UI only. The count
- * decrypts nothing; it counts rows.
+ * The unlock/move logic is untouched — this is UI only.
  */
 @Composable
 fun VaultScreen(
@@ -109,7 +110,6 @@ fun VaultScreen(
 ) {
     val locked by viewModel.locked.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
-    val itemCount by viewModel.itemCount.collectAsStateWithLifecycle()
     val previews by viewModel.previews.collectAsStateWithLifecycle()
     val unlocking by viewModel.unlocking.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
@@ -145,7 +145,6 @@ fun VaultScreen(
                 LockedPane(
                     passcode = passcode,
                     onPasscodeChange = { passcode = it },
-                    itemCount = itemCount,
                     unlocking = unlocking,
                     onUnlock = { viewModel.unlock(passcode) },
                     error = error,
@@ -191,7 +190,6 @@ fun VaultScreen(
 private fun LockedPane(
     passcode: String,
     onPasscodeChange: (String) -> Unit,
-    itemCount: Int?,
     unlocking: Boolean,
     onUnlock: () -> Unit,
     error: String?,
@@ -230,11 +228,9 @@ private fun LockedPane(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = if (itemCount != null) {
-                "$itemCount items · encrypted on this device"
-            } else {
-                "Encrypted on this device"
-            },
+            // never the count here — locked means nothing about
+            // the contents shows, not even how many (Dec 23)
+            text = VAULT_LOCKED_SUBTITLE,
             style = MaterialTheme.typography.bodyMedium,
             color = BrandColors.Muted,
             textAlign = TextAlign.Center,
