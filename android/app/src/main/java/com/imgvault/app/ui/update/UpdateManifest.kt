@@ -72,6 +72,8 @@ class UpdateService(
         val request = Request.Builder()
             .url(manifestUrl)
             .addHeader("Accept", "application/json")
+            // a manual check must never be answered from a cache
+            .addHeader("Cache-Control", "no-cache")
             .addHeader("X-App-Client", "imgvault-android")
             .get()
             .build()

@@ -2970,3 +2970,20 @@ vertical gradient gets explicit stops (0 / 0.45 / 1).
 **Publish race note:** 1.0.89's CI built + released fine but its
 manifest push was rejected (daisyui-themes commit landed
 mid-run); the vault-count fix rode 1.0.90's manifest instead.
+
+## 1.0.92 — stale OTA manifest (2026-12-23)
+
+**Report:** phone on 1.0.88, App update said "latest" 5-6 checks
+while origin manifest named 1.0.91 (92). **Cause:** live
+`GET /api/app-release` served the bundled 1.0.88 copy
+(`Cache-Control: no-store`, Age 0 — not a cache): Vercel created
+NO deployment for the Dec 23 pushes (last deployment Dec 21
+13:10 UTC for 13d59ea; Dec 23 commits had zero statuses), so the
+deploy-time-bundled `android-release.json` stayed stale.
+**Fix:** web route reads the manifest live from GitHub raw
+(never backwards vs bundled; bundled is the labelled fallback,
+`X-Manifest-Source` names the answer), so a missed deploy can
+no longer strand the updater. App: manifest fetch sends
+`Cache-Control: no-cache`; UpToDate carries server version +
+checked-at and the screen says both, instead of dressing the
+installed version up as "the newest published build".

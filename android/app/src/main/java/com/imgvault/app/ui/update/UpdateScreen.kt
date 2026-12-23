@@ -95,7 +95,13 @@ fun UpdateScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "Version ${current.versionName} (${current.versionCode}) is the newest published build.",
+                                upToDateMessage(
+                                    current,
+                                    java.text.SimpleDateFormat(
+                                        "HH:mm:ss",
+                                        java.util.Locale.US,
+                                    ).format(java.util.Date(current.checkedAtMs)),
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

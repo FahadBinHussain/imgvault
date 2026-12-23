@@ -20,8 +20,19 @@ sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
 
-    /** the installed build is the newest one */
-    data class UpToDate(val versionName: String, val versionCode: Long) : UpdateState
+    /**
+     * The server names no newer build. Carries what the SERVER said and
+     * when it was asked — never just the installed version dressed up as
+     * "the newest published build" (2026-12-23: a stale manifest made
+     * that sentence a lie five checks in a row).
+     */
+    data class UpToDate(
+        val installedVersionName: String,
+        val installedVersionCode: Long,
+        val serverVersionName: String,
+        val serverVersionCode: Int,
+        val checkedAtMs: Long,
+    ) : UpdateState
 
     /** a newer build exists */
     data class Available(val manifest: UpdateManifest) : UpdateState
@@ -148,7 +159,13 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                         _state.value = UpdateState.Available(manifest)
                     }
                     else -> {
-                        _state.value = UpdateState.UpToDate(current.versionName, current.code)
+                        _state.value = UpdateState.UpToDate(
+                            installedVersionName = current.versionName,
+                            installedVersionCode = current.code,
+                            serverVersionName = manifest.versionName,
+                            serverVersionCode = manifest.versionCode,
+                            checkedAtMs = System.currentTimeMillis(),
+                        )
                     }
                 }
             } catch (error: Exception) {
@@ -271,3 +288,12 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 }
 
 data class InstalledVersion(val versionName: String, val code: Long)
+
+/**
+ * The honest up-to-date line: what the server said, what is installed,
+ * and when the check ran. Pure so tests pin it.
+ */
+fun upToDateMessage(state: UpdateState.UpToDate, checkedAtText: String): String =
+    "Checked at $checkedAtText — the server's newest build is " +
+        "${state.serverVersionName} (${state.serverVersionCode}) and you " +
+        "have ${state.installedVersionName} (${state.installedVersionCode})."
