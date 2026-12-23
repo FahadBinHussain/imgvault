@@ -1170,6 +1170,17 @@ private fun UploadSheet(
                     color = BrandColors.Muted,
                 )
             } else {
+                if (item.status == UploadStatus.FAILED && item.error.isNotBlank()) {
+                    // the row truncates at 2 lines (1.0.94 user bug:
+                    // "TeraBox precreate failed (…" — errno cut off);
+                    // the sheet always shows the full reason
+                    Text(
+                        "Failed: ${item.error}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StatusBad,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
                 if (item.showsLinkError()) {
                     Text(
                         "This share was only a link, and no video or image " +

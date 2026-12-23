@@ -84,7 +84,7 @@ fun journalDecision(
             } else {
                 JournalDecision(
                     JournalAction.FAIL_INTERRUPTED,
-                    "Upload was interrupted and the queued file is missing — re-share it.",
+                    "Upload was interrupted and the queued file is missing — tap Retry; with a shared link it re-downloads.",
                 )
             }
         }
@@ -107,7 +107,7 @@ fun journalDecision(
             } else {
                 JournalDecision(
                     JournalAction.FAIL_INTERRUPTED,
-                    "Queued upload was interrupted and its file is missing — re-share it.",
+                    "Queued upload was interrupted and its file is missing — tap Retry; with a shared link it re-downloads.",
                 )
             }
         }

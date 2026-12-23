@@ -82,6 +82,15 @@ class TeraBoxSessionRefresher(
         refreshLocked(context)
     }
 
+    /**
+     * Forced refresh (1.0.94): a write op was rejected with a
+     * token-shaped errno even though the stored page context looked
+     * fresh — the staleness gate must not skip the renewal.
+     */
+    suspend fun refreshForce(context: Context): Boolean = refreshMutex.withLock {
+        refreshLocked(context)
+    }
+
     private suspend fun refreshLocked(context: Context): Boolean {
         val cookie = settings.teraboxCookie?.trim().orEmpty()
         if (cookie.isEmpty() || !cookie.contains("ndus=")) {

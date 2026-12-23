@@ -2994,3 +2994,33 @@ and the GitHub-raw manifest (`[github-raw-manifest]`, labelled
 2nd source) and takes the newer — OTA no longer depends on a
 web deploy landing. One manual install of 1.0.93 (or one Vercel
 redeploy) unstrands a phone still on the stale web copy.
+
+## 1.0.94 — queue failed rows recover (2026-12-23)
+
+**Report:** Queue 3 failed — FB video "No host copy landed —
+TeraBox: TeraBox precreate failed (…" (errno truncated on the
+2-line row) and Instagram.png "The queued file is missing — it
+may have been cleared. Re-share it."
+**Causes:** (1) precreate/create had no recovery: a token-shaped
+rejection (errno -6 / 4000023, page context stale mid-batch) or
+a transient no-answer failed the leg at once, and the worker's
+retryable list did not cover precreate shapes, so the row went
+straight to FAILED. (2) queued payloads already live in
+`filesDir/upload-queue/<id>/` and Settings Clear cache
+(`AppCache`: image_cache/thumbs/scene_cache only) never touches
+them — the file was purged outside the app (OS/storage
+cleaner), and Retry re-ran the same missing file forever even
+though the row carries the shared link + picked destinations.
+**Fix:** `teraBoxWriteRetry` classifies write-op answers —
+token-shaped renews the page context once
+(`[terabox-token-refresh]`, forced WebView refresh bypassing
+the staleness gate, plain-HTTP jsToken re-scrape as its second
+leg) and retries the leg; transient retries with backoff
+(2 tries); permanent errnos fail loudly at once. Worker
+retryable list covers precreate/no-answer/locateupload
+(bounded by runAttemptCount). Missing payload + shared link:
+worker re-downloads via the extractor (`[re-download]`,
+upload-log INFO), extras become started rows with the same
+picks; no link fails naming that. The upload sheet shows the
+full FAILED error (row still truncates). Pinned by
+`QueueFailureRecoveryTest`.

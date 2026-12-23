@@ -77,7 +77,7 @@ class UploadWorker(
                 .onFailure {
                     Log.w(tag, "upload worker: foreground promotion refused for ${item.fileName}: ${it.message} — uploading without it")
                 }
-            val file = queue.localFile(item)
+            var file: java.io.File? = queue.localFile(item)
             if (item.isLinkOnly) {
                 throw ImgVaultException(
                     "This share was only a link (${item.sourceText.take(60)}) — " +
@@ -86,8 +86,69 @@ class UploadWorker(
                 )
             }
             if (file == null || !file.exists() || file.length() <= 0) {
-                throw ImgVaultException("The queued file is missing — it may have been cleared. Re-share it.")
+                // The payload vanished (OS/storage cleaner purge of
+                // filesDir, user bug 1.0.94: Instagram.png FAILED
+                // forever, Retry re-ran the same missing file). The
+                // row still carries the shared link and the picked
+                // destinations, so re-download from the link —
+                // labelled [re-download] — instead of dead-ending
+                // at "Re-share it". No link = nothing to recover
+                // from, fail loudly naming that.
+                val link = extractFirstUrl(item.sourceText)
+                if (link == null || uploadKindOf(item.mimeType, item.fileName) == UploadKind.SCENE) {
+                    throw ImgVaultException(missingQueuedFileMessage(link != null))
+                }
+                Log.w(tag, "upload: queued file missing for ${item.fileName} — [re-download] from the shared link")
+                ServiceLocator.uploadLogStore.appendQuietly(
+                    uploadLogEntry(
+                        item, UploadLogStatus.INFO,
+                        "Queued file was missing — [re-download] from the shared link.",
+                    ),
+                )
+                val files = try {
+                    LinkMediaExtractor(applicationContext, ServiceLocator.http).extract(item)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw ImgVaultException(
+                        "The queued file is missing and [re-download] from the shared " +
+                            "link failed: ${e.message ?: e::class.java.simpleName}",
+                    )
+                }
+                val first = files.first()
+                val recovered = item.copy(
+                    fileName = first.name,
+                    localFileName = first.name,
+                    mimeType = mimeForExtractedFile(first.name),
+                    sizeBytes = first.length(),
+                )
+                queue.updateIfRun(recovered, item.runId)
+                // extra files from the same post become their own
+                // rows and start with this row's picks, never
+                // silently dropped
+                for (extra in files.drop(1)) {
+                    val extraRow = queue.addDownloadedFile(
+                        extra, item.sourceApp, item.sourceText,
+                        mimeForExtractedFile(extra.name),
+                        item.effectiveDestinations.firstOrNull()
+                            ?: extractedDefaultDestination(extra.name),
+                        collectionId = item.collectionId,
+                        collectionName = item.collectionName,
+                        tags = item.tags,
+                        destinations = item.effectiveDestinations,
+                        batchId = item.batchId,
+                    )
+                    queue.startUpload(
+                        extraRow,
+                        extraRow.effectiveDestinations.first(),
+                        extraRow.title,
+                        uploadToVault = item.uploadToVault,
+                        destinations = extraRow.effectiveDestinations,
+                    )
+                }
+                file = first
             }
+            val readyFile = file ?: throw ImgVaultException(missingQueuedFileMessage(false))
             // Per-host caps, BEFORE any byte is sent (the extension's
             // partitionHostsByUploadLimit): a host that cannot take this
             // file — over its cap, or the wrong kind — fails HERE with
@@ -108,7 +169,7 @@ class UploadWorker(
             val legFailures = kindPartition.rejected.toMutableList()
             val eligibleDestinations = kindPartition.eligible.filter { destination ->
                 try {
-                    checkHostUploadLimit(destination, file.length(), item.fileName, item.mimeType)
+                    checkHostUploadLimit(destination, readyFile.length(), item.fileName, item.mimeType)
                     true
                 } catch (e: Exception) {
                     legFailures += HostLegFailure(
@@ -130,7 +191,7 @@ class UploadWorker(
             // one capability list — never collapsed to image.
             val kind = uploadKindOf(item.mimeType, item.fileName)
             val isVideo = kind == UploadKind.VIDEO
-            val metadata = buildMetadata(file, item, isVideo, probeDuration = kind == UploadKind.AUDIO)
+            val metadata = buildMetadata(readyFile, item, isVideo, probeDuration = kind == UploadKind.AUDIO)
             if (!item.ignoreDuplicate && !item.uploadToVault) {
                 val existing = ServiceLocator.galleryRepository.getAllForDuplicateCheck()
                 if (isVideo || kind == UploadKind.AUDIO || kind == UploadKind.SCENE) {
@@ -158,15 +219,15 @@ class UploadWorker(
             }
             val outcome = when {
                 item.uploadToVault -> {
-                    uploadToVault(queue, item, file, title, metadata)
+                    uploadToVault(queue, item, readyFile, title, metadata)
                     multiHostOutcome(item.effectiveDestinations, emptyList())
                 }
                 kind == UploadKind.SCENE -> uploadSceneMulti(
-                    queue, item, file, title, metadata,
+                    queue, item, readyFile, title, metadata,
                     eligibleDestinations, legFailures,
                 )
                 else -> uploadMultiHost(
-                    queue, item, file, title, metadata,
+                    queue, item, readyFile, title, metadata,
                     eligibleDestinations, legFailures,
                 )
             }
@@ -378,10 +439,7 @@ class UploadWorker(
                     title = title,
                     settings = ServiceLocator.settings,
                     http = ServiceLocator.http,
-                    teraBoxUploader = com.imgvault.app.core.terabox.TeraBoxUploader(
-                        ServiceLocator.teraBoxClient,
-                        ServiceLocator.http,
-                    ),
+                    teraBoxUploader = ServiceLocator.teraBoxUploader,
                 ) { uploaded, total ->
                     val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
                     val pct = if (destinations.isEmpty()) 0
@@ -501,10 +559,7 @@ class UploadWorker(
                     title = title,
                     settings = ServiceLocator.settings,
                     http = ServiceLocator.http,
-                    teraBoxUploader = com.imgvault.app.core.terabox.TeraBoxUploader(
-                        ServiceLocator.teraBoxClient,
-                        ServiceLocator.http,
-                    ),
+                    teraBoxUploader = ServiceLocator.teraBoxUploader,
                 ) { uploaded, total ->
                     val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
                     val pct = if (destinations.isEmpty()) 0
@@ -553,10 +608,7 @@ class UploadWorker(
         val runner = VaultUploadRunner(
             context = applicationContext,
             galleryRepository = ServiceLocator.galleryRepository,
-            teraBoxUploader = com.imgvault.app.core.terabox.TeraBoxUploader(
-                ServiceLocator.teraBoxClient,
-                ServiceLocator.http,
-            ),
+            teraBoxUploader = ServiceLocator.teraBoxUploader,
             telegramUploader = TelegramUploader(ServiceLocator.http),
             settings = ServiceLocator.settings,
             udropUploader = UDropUploader(
@@ -570,12 +622,8 @@ class UploadWorker(
         }
     }
 
-    /** network / host-5xx / timeout: worth one retry. Anything else is permanent. */
-    private fun isRetryable(e: Exception): Boolean {
-        val message = (e.message.orEmpty() + " " + e::class.java.simpleName).lowercase()
-        return listOf("timeout", "timed out", "unable to resolve", "connection", "reset", "502", "503", "504")
-            .any { it in message }
-    }
+    private fun isRetryable(e: Exception): Boolean =
+        isRetryableUploadError(e.message.orEmpty() + " " + e::class.java.simpleName)
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
         val itemId = inputData.getString(KEY_QUEUE_ID).orEmpty()
@@ -622,3 +670,29 @@ class UploadWorker(
         fun neonId(queueId: String) = "android-share-$queueId"
     }
 }
+
+/**
+ * Network / host-5xx / timeout / TeraBox write-op shapes worth a
+ * bounded WorkManager retry (runAttemptCount caps it in the
+ * worker). 1.0.94: precreate failures joined — a token-shaped or
+ * transient precreate rejection that survived the in-leg refresh
+ * retry gets the worker-level retry instead of instant FAILED.
+ * Anything else is permanent and fails loudly at once.
+ */
+fun isRetryableUploadError(message: String): Boolean {
+    val m = message.lowercase()
+    return listOf(
+        "timeout", "timed out", "unable to resolve", "connection", "reset",
+        "502", "503", "504",
+        "precreate", "got no answer", "locateupload",
+    ).any { it in m }
+}
+
+/** the missing-payload failure, naming whether recovery exists (1.0.94) */
+fun missingQueuedFileMessage(hasSharedLink: Boolean): String =
+    if (hasSharedLink) {
+        "The queued file is missing — tap Retry and it re-downloads from the shared link."
+    } else {
+        "The queued file is missing and this row has no shared link to " +
+            "re-download from — re-share the file."
+    }

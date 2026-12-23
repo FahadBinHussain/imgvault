@@ -111,6 +111,9 @@ class TeraBoxClient(
     /** the current jsToken, for the uploader (null when no token is held) */
     suspend fun currentJsToken(): String? = jsToken()
 
+    /** a freshly scraped jsToken, ignoring every cache (1.0.94 write-retry) */
+    suspend fun forceFreshJsToken(): String? = jsToken(forceFresh = true)
+
     /** the bdstoken for write ops, for the uploader (empty when never scraped) */
     fun currentBdstoken(): String = settings.teraboxBdstoken?.trim().orEmpty()
 

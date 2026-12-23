@@ -106,7 +106,11 @@ object ServiceLocator {
     val vaultRepository: VaultRepository by lazy { VaultRepository(settings, http) }
 
     /** uploads a plaintext file to the TeraBox account (the PCS chunked protocol) */
-    val teraBoxUploader: TeraBoxUploader by lazy { TeraBoxUploader(teraBoxClient, http) }
+    val teraBoxUploader: TeraBoxUploader by lazy {
+        TeraBoxUploader(teraBoxClient, http) {
+            teraBoxSessionRefresher.refreshForce(appContextForWork())
+        }
+    }
 
     /** uploads a file as a Telegram channel document (Bot API) */
     val telegramUploader: TelegramUploader by lazy { TelegramUploader(http) }
