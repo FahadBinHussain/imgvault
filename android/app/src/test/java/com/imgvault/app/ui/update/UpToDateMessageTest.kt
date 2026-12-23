@@ -20,3 +20,13 @@ class UpToDateMessageTest {
         )
     }
 }
+
+class NewerManifestTest {
+    @org.junit.Test
+    fun `newer versionCode wins, tie keeps web`() {
+        val web = UpdateManifest(versionCode = 89, versionName = "1.0.88")
+        val raw = UpdateManifest(versionCode = 93, versionName = "1.0.92")
+        org.junit.Assert.assertEquals(raw, newerManifest(web, raw))
+        org.junit.Assert.assertEquals(web, newerManifest(web, web.copy()))
+    }
+}

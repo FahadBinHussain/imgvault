@@ -2987,3 +2987,10 @@ no longer strand the updater. App: manifest fetch sends
 `Cache-Control: no-cache`; UpToDate carries server version +
 checked-at and the screen says both, instead of dressing the
 installed version up as "the newest published build".
+**1.0.93 follow-up:** the push carrying the route fix also got
+no Vercel deployment (zero deployments for every Dec 23 push,
+last Dec 21), so the app itself now asks both the web manifest
+and the GitHub-raw manifest (`[github-raw-manifest]`, labelled
+2nd source) and takes the newer — OTA no longer depends on a
+web deploy landing. One manual install of 1.0.93 (or one Vercel
+redeploy) unstrands a phone still on the stale web copy.

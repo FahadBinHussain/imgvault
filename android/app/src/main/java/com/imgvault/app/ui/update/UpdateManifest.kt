@@ -39,6 +39,16 @@ data class UpdateManifest(
     companion object {
         const val DEFAULT_URL = "https://imgvaultt.vercel.app/api/app-release"
 
+        /**
+         * The same manifest file CI commits on every publish, read
+         * straight from GitHub. Labelled 2nd source: on 2026-12-23
+         * Vercel created no deployment for the publish commits, the
+         * web copy stayed stale, and the phone said "latest" for an
+         * old build. The check now asks both and takes the newer.
+         */
+        const val GITHUB_RAW_URL =
+            "https://raw.githubusercontent.com/FahadBinHussain/imgvault/main/web/src/data/android-release.json"
+
         fun parse(body: String): UpdateManifest {
             val root = Json.parseToJsonElement(body).jsonObject
             return UpdateManifest(
@@ -62,13 +72,56 @@ data class UpdateManifest(
 /** the manifest could not be read — the message names the URL and why */
 class UpdateManifestException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** the newer of two manifest answers; ties keep the first (web) */
+fun newerManifest(a: UpdateManifest, b: UpdateManifest): UpdateManifest =
+    if (b.versionCode > a.versionCode) b else a
+
 class UpdateService(
     private val http: OkHttpClient,
     private val manifestUrl: String = UpdateManifest.DEFAULT_URL,
+    private val githubRawUrl: String = UpdateManifest.GITHUB_RAW_URL,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun fetch(): UpdateManifest = withContext(Dispatchers.IO) {
+    /**
+     * Ask the web manifest and the GitHub-raw manifest, take the newer
+     * answer. One source failing is named in the log and the other
+     * answers; both failing is a loud error naming both.
+     */
+    suspend fun fetch(): UpdateManifest {
+        val web = runCatching { fetchFrom(manifestUrl) }
+        val raw = runCatching { fetchFrom(githubRawUrl) }
+        val webManifest = web.getOrNull()
+        val rawManifest = raw.getOrNull()
+        return when {
+            webManifest != null && rawManifest != null ->
+                newerManifest(webManifest, rawManifest)
+            webManifest != null -> {
+                android.util.Log.w(
+                    "ImgVaultUpdate",
+                    "[github-raw-manifest] unavailable, web manifest answered: " +
+                        raw.exceptionOrNull()?.message,
+                )
+                webManifest
+            }
+            rawManifest != null -> {
+                android.util.Log.w(
+                    "ImgVaultUpdate",
+                    "[github-raw-manifest] web manifest unavailable, " +
+                        "GitHub raw answered: " + web.exceptionOrNull()?.message,
+                )
+                rawManifest
+            }
+            else -> throw UpdateManifestException(
+                "Could not read the update manifest from either source. " +
+                    "Web: ${web.exceptionOrNull()?.message} " +
+                    "GitHub raw: ${raw.exceptionOrNull()?.message}",
+            )
+        }
+    }
+
+    private suspend fun fetchFrom(manifestUrl: String): UpdateManifest =
+        withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(manifestUrl)
             .addHeader("Accept", "application/json")
