@@ -153,6 +153,7 @@ suspend fun uploadSceneHostCopy(
     http: OkHttpClient,
     teraBoxUploader: TeraBoxUploader,
     onProgress: suspend (uploaded: Long, total: Long) -> Unit = { _, _ -> },
+    onPhase: suspend (String) -> Unit = {},
 ): UploadedHostCopy {
     val parts = if (textureFile != null) 2 else 1
     fun partProgress(part: Int): suspend (Long, Long) -> Unit = { uploaded, total ->
@@ -184,9 +185,9 @@ suspend fun uploadSceneHostCopy(
             )
         }
         UploadDestination.TERABOX -> {
-            val spz = teraBoxUploader.uploadFile(spzFile, spzFileName, partProgress(0))
+            val spz = teraBoxUploader.uploadFile(spzFile, spzFileName, partProgress(0), onPhase)
             val texture = textureFile?.let {
-                teraBoxUploader.uploadFile(it, textureFileName, partProgress(1))
+                teraBoxUploader.uploadFile(it, textureFileName, partProgress(1), onPhase)
             }
             UploadedHostCopy(
                 destination = destination,

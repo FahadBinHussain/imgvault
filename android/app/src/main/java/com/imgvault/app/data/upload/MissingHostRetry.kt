@@ -468,12 +468,14 @@ object MissingHostRetryRunner {
             settings = ServiceLocator.settings,
             http = ServiceLocator.http,
             teraBoxUploader = ServiceLocator.teraBoxUploader,
-        ) { uploaded, total ->
-            onProgress(
-                "Uploading to $label… ${formatBytesForError(uploaded)}" +
-                    if (total > 0) " of ${formatBytesForError(total)}" else "",
-            )
-        }
+            onProgress = { uploaded, total ->
+                onProgress(
+                    "Uploading to $label… ${formatBytesForError(uploaded)}" +
+                        if (total > 0) " of ${formatBytesForError(total)}" else "",
+                )
+            },
+            onPhase = { phase -> onProgress(phase) },
+        )
     }
 
     private suspend fun retryScene(
