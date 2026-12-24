@@ -248,7 +248,7 @@ class VaultMoveRunner(
                 // with no playable URL is the "item vanished" bug (2.12.77).
                 val failures = mutableListOf<String>()
                 val terabox = runCatching {
-                    teraBoxUploader.uploadFile(plainFile, restored.fileName.ifBlank { "restored" }) { _, _ -> }
+                    teraBoxUploader.uploadFile(plainFile, restored.fileName.ifBlank { "restored" }, onProgress = { _, _ -> })
                 }.onFailure { failures += "terabox: ${it.message}" }.getOrNull()
                 val imgbb = if (!isVideo) {
                     val apiKey = settings.imgbbApiKey?.trim().orEmpty()

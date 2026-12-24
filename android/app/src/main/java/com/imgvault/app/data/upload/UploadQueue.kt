@@ -121,6 +121,8 @@ data class QueuedUpload(
     val startedAtMs: Long = 0L,
     val heartbeatAtMs: Long = 0L,
     val attemptCount: Int = 0,
+    /** live upload phase ("Uploading chunk 1/2"); blank when not uploading (1.0.95) */
+    val phase: String = "",
 ) {
     /** every picked host; old rows read their single [destination] */
     val effectiveDestinations: List<UploadDestination>
@@ -211,12 +213,13 @@ class UploadQueue(
     }
 
     /** progress + journal heartbeat, read-modify-write on the current row */
-    suspend fun updateProgress(id: String, runId: String, progress: Int) {
+    suspend fun updateProgress(id: String, runId: String, progress: Int, phase: String? = null) {
         val current = get(id) ?: return
         if (runId.isNotEmpty() && current.runId != runId) return
         update(
             current.copy(
                 progress = progress.coerceIn(0, 100),
+                phase = phase ?: current.phase,
                 heartbeatAtMs = System.currentTimeMillis(),
             ),
         )

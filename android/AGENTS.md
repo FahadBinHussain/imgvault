@@ -3024,3 +3024,32 @@ upload-log INFO), extras become started rows with the same
 picks; no link fails naming that. The upload sheet shows the
 full FAILED error (row still truncates). Pinned by
 `QueueFailureRecoveryTest`.
+
+## 1.0.95 — upload stall watchdog + honest progress (2026-12-24)
+
+**Report:** Queue "1 uploading · 4 failed", row stuck "Uploading to
+TeraBox · 0% · 0 B / 1.9 MB" for a long time, notification
+indeterminate; two FB rows still "TeraBox precreate failed".
+**Causes:** progress fired only after a whole 4 MB chunk, so any
+file under 4 MB showed 0% for its entire upload; the shared HTTP
+client's 120s read timeout let a hung superfile2 sit silent across
+3 chunk attempts (minutes at 0%); no phase was shown, so precreate /
+locateupload / chunk / create were indistinguishable. Precreate:
+1.0.94 refresh-retry existed, but the extension also retries the op
+on www.terabox.com before declaring the 4000023 verification wall —
+Android never did, and the final error was a bare errno.
+**Fix:** counting request body feeds real intra-chunk bytes (500ms
+pump); stall watchdog cancels the in-flight call after 60s with no
+byte/phase movement and fails naming "stalled at X% — no progress
+for 60s during <phase>" (worker-retryable, bounded); upload-path
+client connect 20s / write 30s / read 60s, API calls hard-capped
+45s; phase ("Preparing…", "Refreshing TeraBox session", "Uploading
+chunk 1/2…", "Finalizing…") on the queue row + notification,
+notification determinate always; QUEUED-with-error rows read
+"Retrying — last attempt: …". Write ops: refresh → dm retry → www
+base retry (`[terabox-www-base]`, extension parity); surviving
+4000023 names the CAPTCHA fix, -6 names re-login, and neither
+worker-retries. One upload at a time per uploader (mutex) so
+watchdog state cannot cross-cancel parallel queue items. Pinned by
+QueueFailureRecoveryTest (watchdog, write-error wording, retry
+classification).

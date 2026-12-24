@@ -1,6 +1,9 @@
 package com.imgvault.app.data.upload
 
 import com.imgvault.app.core.terabox.TeraBoxWriteRetry
+import com.imgvault.app.core.terabox.TB_STALL_TIMEOUT_MS
+import com.imgvault.app.core.terabox.teraBoxStalled
+import com.imgvault.app.core.terabox.teraBoxWriteError
 import com.imgvault.app.core.terabox.teraBoxWriteRetry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,6 +55,27 @@ class QueueFailureRecoveryTest {
         assertTrue(isRetryableUploadError("connection reset"))
         assertFalse(isRetryableUploadError("File is over the host cap"))
         assertFalse(isRetryableUploadError("Secret Vault is locked"))
+    }
+
+    @Test
+    fun stallWatchdogDecision() {
+        assertFalse(teraBoxStalled(0L, 10_000_000L))
+        assertFalse(teraBoxStalled(1_000L, 1_000L + TB_STALL_TIMEOUT_MS - 1))
+        assertTrue(teraBoxStalled(1_000L, 1_000L + TB_STALL_TIMEOUT_MS))
+    }
+
+    @Test
+    fun writeErrorNamesTheFix() {
+        assertTrue(teraBoxWriteError("precreate", 4000023, "need verify").contains("CAPTCHA"))
+        assertTrue(teraBoxWriteError("precreate", -6, "").contains("not logged in"))
+        assertTrue(teraBoxWriteError("create", 31061, "bad name").contains("errno 31061"))
+    }
+
+    @Test
+    fun workerRetryStalledYesCaptchaNo() {
+        assertTrue(isRetryableUploadError("TeraBox upload stalled at 0% — no progress for 60s"))
+        assertFalse(isRetryableUploadError(teraBoxWriteError("precreate", 4000023, "need verify")))
+        assertFalse(isRetryableUploadError(teraBoxWriteError("precreate", -6, "")))
     }
 
     @Test

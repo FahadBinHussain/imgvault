@@ -228,10 +228,10 @@ class VaultUploadRunner(
         onProgress: suspend (percent: Int) -> Unit,
     ): VaultBlobCopy = when (leg) {
         "terabox" -> {
-            val result = teraBoxUploader.uploadFile(tempFile, opaqueName) { uploaded, total ->
+            val result = teraBoxUploader.uploadFile(tempFile, opaqueName, onProgress = { uploaded, total ->
                 val pct = if (total > 0) ((uploaded * 55) / total).toInt() else 0
                 onProgress(15 + pct)
-            }
+            })
             Log.d(tag, "vault upload: terabox copy at ${result.path} (fs_id ${result.fsId})")
             buildVaultBlobCopy(
                 host = "terabox",

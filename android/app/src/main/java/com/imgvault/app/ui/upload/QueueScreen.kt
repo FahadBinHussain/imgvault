@@ -993,7 +993,9 @@ internal fun queuedRowActionLabel(item: QueuedUpload): String =
 internal fun queueStatusLine(item: QueuedUpload, nowMs: Long = System.currentTimeMillis()): String = when (item.status) {
     UploadStatus.EXTRACTING -> "Extracting from the link…"
     UploadStatus.UPLOADING ->
-        "Uploading to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }} · ${item.progress}% · " +
+        (item.phase.ifBlank {
+            "Uploading to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }}"
+        }) + " · ${item.progress}% · " +
             "${formatSize(item.sizeBytes * item.progress / 100)} / ${formatSize(item.sizeBytes)}"
     UploadStatus.FAILED ->
         if (item.error.isNotBlank()) "Failed · ${item.error}" else "Failed"
@@ -1007,6 +1009,8 @@ internal fun queueStatusLine(item: QueuedUpload, nowMs: Long = System.currentTim
             "Shared link · from ${item.sourceApp} — tap to pick where it goes"
         item.workRequestedAtMs <= 0L ->
             "Waiting for destination — tap to choose · from ${item.sourceApp} · ${formatSize(item.sizeBytes)}"
+        item.error.isNotBlank() ->
+            "Retrying — last attempt: ${item.error}"
         nowMs - item.workRequestedAtMs > 2 * 60_000L ->
             "Upload to ${item.effectiveDestinations.joinToString(" + ") { destinationLabel(it) }} " +
                 "has not started yet — tap Start now · ${formatSize(item.sizeBytes)}"

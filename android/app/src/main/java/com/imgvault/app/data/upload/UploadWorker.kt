@@ -440,12 +440,19 @@ class UploadWorker(
                     settings = ServiceLocator.settings,
                     http = ServiceLocator.http,
                     teraBoxUploader = ServiceLocator.teraBoxUploader,
-                ) { uploaded, total ->
-                    val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-                    val pct = if (destinations.isEmpty()) 0
-                    else ((index * 100 + legPct) / destinations.size)
-                    runCatching { queue.updateProgress(item.id, item.runId, pct) }
-                }
+                    onProgress = { uploaded, total ->
+                        val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+                        val pct = if (destinations.isEmpty()) 0
+                        else ((index * 100 + legPct) / destinations.size)
+                        runCatching { queue.updateProgress(item.id, item.runId, pct) }
+                    },
+                    onPhase = { phase ->
+                        val current = queue.get(item.id)
+                        runCatching {
+                            queue.updateProgress(item.id, item.runId, current?.progress ?: 0, phase)
+                        }
+                    },
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -560,12 +567,19 @@ class UploadWorker(
                     settings = ServiceLocator.settings,
                     http = ServiceLocator.http,
                     teraBoxUploader = ServiceLocator.teraBoxUploader,
-                ) { uploaded, total ->
-                    val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
-                    val pct = if (destinations.isEmpty()) 0
-                    else ((index * 100 + legPct) / destinations.size)
-                    runCatching { queue.updateProgress(item.id, item.runId, pct) }
-                }
+                    onProgress = { uploaded, total ->
+                        val legPct = if (total > 0) ((uploaded * 100) / total).toInt() else 0
+                        val pct = if (destinations.isEmpty()) 0
+                        else ((index * 100 + legPct) / destinations.size)
+                        runCatching { queue.updateProgress(item.id, item.runId, pct) }
+                    },
+                    onPhase = { phase ->
+                        val current = queue.get(item.id)
+                        runCatching {
+                            queue.updateProgress(item.id, item.runId, current?.progress ?: 0, phase)
+                        }
+                    },
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -644,10 +658,15 @@ class UploadWorker(
         }
         val notification: Notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle("Uploading to ImgVault")
-            .setContentText(item?.fileName ?: "Shared file")
+            .setContentText(
+                listOfNotNull(item?.phase?.ifBlank { null }, item?.fileName)
+                    .joinToString(" · ").ifBlank { "Shared file" },
+            )
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
-            .setProgress(100, item?.progress ?: 0, item?.progress == 0)
+            // determinate always (1.0.95): 0% + named phase is the
+            // real state; indeterminate forever read as stuck
+            .setProgress(100, item?.progress ?: 0, false)
             .build()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -681,10 +700,12 @@ class UploadWorker(
  */
 fun isRetryableUploadError(message: String): Boolean {
     val m = message.lowercase()
+    // verification wall / dead login need the user, not a spin (1.0.95)
+    if ("security verification" in m || "not logged in" in m) return false
     return listOf(
         "timeout", "timed out", "unable to resolve", "connection", "reset",
         "502", "503", "504",
-        "precreate", "got no answer", "locateupload",
+        "precreate", "got no answer", "locateupload", "stalled",
     ).any { it in m }
 }
 

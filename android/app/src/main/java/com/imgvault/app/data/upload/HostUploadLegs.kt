@@ -48,9 +48,10 @@ suspend fun uploadHostCopy(
     http: OkHttpClient,
     teraBoxUploader: TeraBoxUploader,
     onProgress: suspend (uploaded: Long, total: Long) -> Unit = { _, _ -> },
+    onPhase: suspend (String) -> Unit = {},
 ): UploadedHostCopy = when (destination) {
     UploadDestination.TERABOX -> {
-        val result = teraBoxUploader.uploadFile(file, fileName, onProgress)
+        val result = teraBoxUploader.uploadFile(file, fileName, onProgress, onPhase)
         UploadedHostCopy(
             destination = destination,
             watchUrl = "https://www.terabox.com/main?category=all&path=${result.path}",

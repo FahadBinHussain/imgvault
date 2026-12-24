@@ -5,8 +5,17 @@ import com.imgvault.app.data.ImgVaultException
 import java.io.File
 import java.io.FileInputStream
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -17,9 +26,22 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Call
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
+import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 
 private const val TB_API_BASE = "https://dm.terabox.com"
+private const val TB_WWW_BASE = "https://www.terabox.com"
+
+/** no byte/phase progress for this long = stalled leg, abort + retry (1.0.95) */
+const val TB_STALL_TIMEOUT_MS = 60_000L
+
+/** hard cap for the small API calls (precreate/create/locateupload) */
+private const val TB_API_CALL_TIMEOUT_SEC = 45L
 private const val TB_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 private const val TB_UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
@@ -64,10 +86,111 @@ class TeraBoxUploader(
     private val json = Json { ignoreUnknownKeys = true }
     private val tag = "ImgVault"
 
+    // Upload-path timeouts (1.0.95): the shared client allows a 120s
+    // read, so a hung superfile2 sat at 0% for minutes across chunk
+    // retries. Writes must keep draining (30s), answers must start
+    // within 60s; the stall watchdog below governs the whole leg.
+    private val uploadHttp: OkHttpClient = http.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    // One upload at a time per uploader: watchdog state below is
+    // per-call, and parallel queue items must not cross-cancel.
+    private val uploadMutex = Mutex()
+
+    // Stall-watchdog state for the in-flight uploadFile call.
+    private val lastProgressMs = AtomicLong(0L)
+    private val uploadedBytesState = AtomicLong(0L)
+    private val phaseState = AtomicReference("")
+    private val activeCall = AtomicReference<Call?>(null)
+    private val stalled = AtomicBoolean(false)
+    private var totalBytesState = 0L
+
+    private fun markProgress() {
+        lastProgressMs.set(System.currentTimeMillis())
+    }
+
+    private suspend fun setPhase(phase: String, onPhase: suspend (String) -> Unit) {
+        phaseState.set(phase)
+        markProgress()
+        runCatching { onPhase(phase) }
+    }
+
+    private fun stallException(): ImgVaultException {
+        val total = totalBytesState
+        val pct = if (total > 0) (uploadedBytesState.get() * 100 / total).toInt() else 0
+        return ImgVaultException(
+            "TeraBox upload stalled at $pct% — no progress for " +
+                "${TB_STALL_TIMEOUT_MS / 1000}s during ${phaseState.get().ifBlank { "upload" }}.",
+        )
+    }
+
+    /** execute with the watchdog able to cancel; stall beats the IO error */
+    private fun executeTracked(call: Call, callTimeoutSec: Long? = null): okhttp3.Response {
+        if (callTimeoutSec != null) {
+            call.timeout().timeout(callTimeoutSec, TimeUnit.SECONDS)
+        }
+        activeCall.set(call)
+        try {
+            return call.execute()
+        } catch (e: Exception) {
+            if (stalled.get()) throw stallException()
+            throw e
+        } finally {
+            activeCall.compareAndSet(call, null)
+        }
+    }
+
     suspend fun uploadFile(
         localFile: File,
         remoteName: String,
         onProgress: suspend (uploadedBytes: Long, totalBytes: Long) -> Unit,
+        onPhase: suspend (String) -> Unit = {},
+    ): TeraBoxUploadResult = uploadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+            stalled.set(false)
+            uploadedBytesState.set(0L)
+            totalBytesState = localFile.length()
+            markProgress()
+            // Stall watchdog + byte-progress pump (1.0.95): progress
+            // used to fire only after a whole 4 MB chunk, so a 1.9 MB
+            // file showed 0% for its entire upload and a hung chunk
+            // showed 0% for minutes. The counting body feeds bytes
+            // here; no movement for TB_STALL_TIMEOUT_MS cancels the
+            // in-flight call and the leg fails naming the stall.
+            val watchdog = launch {
+                var reported = -1L
+                while (isActive) {
+                    delay(500L)
+                    val uploaded = uploadedBytesState.get()
+                    if (uploaded != reported) {
+                        reported = uploaded
+                        runCatching { onProgress(uploaded, totalBytesState) }
+                    }
+                    if (teraBoxStalled(lastProgressMs.get(), System.currentTimeMillis())) {
+                        stalled.set(true)
+                        Log.w(tag, "terabox upload stalled in ${phaseState.get()} — cancelling call")
+                        activeCall.get()?.cancel()
+                        break
+                    }
+                }
+            }
+            try {
+                uploadFileInner(localFile, remoteName, onPhase)
+            } finally {
+                watchdog.cancel()
+            }
+            }
+        }
+    }
+
+    private suspend fun uploadFileInner(
+        localFile: File,
+        remoteName: String,
+        onPhase: suspend (String) -> Unit,
     ): TeraBoxUploadResult {
         return withContext(Dispatchers.IO) {
             val cookie = client.sessionCookie()
@@ -85,7 +208,8 @@ class TeraBoxUploader(
             val chunkCount = maxOf(1, ((size + chunkSize - 1) / chunkSize).toInt())
             val dummyBlocks = List(chunkCount) { TB_ABSENT_BLOCK_MD5 }
 
-            val pre = writeOpWithRetry("precreate", token, cookie) { tok ->
+            setPhase("Preparing TeraBox upload", onPhase)
+            val pre = writeOpWithRetry("precreate", token, cookie, onPhase) { tok, base ->
                 apiPost(
                     "/api/precreate",
                     tok,
@@ -98,6 +222,7 @@ class TeraBoxUploader(
                         "file_limit_switch_v34" to "true",
                     ),
                     cookie,
+                    base = base,
                 )
             }
             token = pre.second
@@ -105,8 +230,10 @@ class TeraBoxUploader(
             val preErrno = preObj["errno"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
             if (preErrno != 0) {
                 throw ImgVaultException(
-                    "TeraBox precreate failed (errno $preErrno): " +
-                        (preObj["errmsg"]?.jsonPrimitive?.content.orEmpty()),
+                    teraBoxWriteError(
+                        "precreate", preErrno,
+                        preObj["errmsg"]?.jsonPrimitive?.content.orEmpty(),
+                    ),
                 )
             }
             if (preObj["return_type"]?.jsonPrimitive?.content?.toIntOrNull() == 2) {
@@ -121,6 +248,7 @@ class TeraBoxUploader(
                 throw ImgVaultException("TeraBox precreate returned no uploadid.")
             }
 
+            setPhase("Finding TeraBox upload host", onPhase)
             val host = locateUploadHost(cookie)
             val blockList = arrayOfNulls<String>(chunkCount)
             var uploaded = 0L
@@ -134,10 +262,15 @@ class TeraBoxUploader(
                         read += n
                     }
                     if (read <= 0) break
-                    val md5 = uploadChunk(host, path, uploadId, part, buf.copyOf(read), safeName, cookie)
+                    setPhase("Uploading chunk ${part + 1}/$chunkCount to TeraBox", onPhase)
+                    val md5 = uploadChunk(
+                        host, path, uploadId, part, buf.copyOf(read), safeName, cookie,
+                        uploadedBefore = uploaded,
+                    )
                     blockList[part] = md5
                     uploaded += read
-                    onProgress(uploaded, size)
+                    uploadedBytesState.set(uploaded)
+                    markProgress()
                 }
             }
             val complete = blockList.map { it ?: TB_ABSENT_BLOCK_MD5 }
@@ -145,7 +278,8 @@ class TeraBoxUploader(
                 throw ImgVaultException("TeraBox upload left a chunk unconfirmed.")
             }
 
-            val created = writeOpWithRetry("create", token, cookie) { tok ->
+            setPhase("Finalizing on TeraBox", onPhase)
+            val created = writeOpWithRetry("create", token, cookie, onPhase) { tok, base ->
                 apiPost(
                     "/api/create",
                     tok,
@@ -159,13 +293,16 @@ class TeraBoxUploader(
                     ),
                     cookie,
                     extraParams = mapOf("isdir" to "0", "rtype" to "1"),
+                    base = base,
                 )
             }.first
             val createErrno = created["errno"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
             if (createErrno != 0) {
                 throw ImgVaultException(
-                    "TeraBox create failed (errno $createErrno): " +
-                        (created["errmsg"]?.jsonPrimitive?.content.orEmpty()),
+                    teraBoxWriteError(
+                        "create", createErrno,
+                        created["errmsg"]?.jsonPrimitive?.content.orEmpty(),
+                    ),
                 )
             }
             val createdPath = created["path"]?.jsonPrimitive?.content?.ifBlank { path } ?: path
@@ -188,36 +325,56 @@ class TeraBoxUploader(
         op: String,
         token: String,
         cookie: String,
-        call: suspend (String) -> JsonObject?,
+        onPhase: suspend (String) -> Unit = {},
+        call: suspend (String, String) -> JsonObject?,
     ): Pair<JsonObject, String> {
         var tok = token
+        var base = TB_API_BASE
         var refreshed = false
+        var triedWww = false
         var transientTries = 0
         while (true) {
-            val answer = call(tok)
+            if (stalled.get()) throw stallException()
+            val answer = call(tok, base)
             val errno = answer?.get("errno")?.jsonPrimitive?.content?.toIntOrNull()
             val errmsg = answer?.get("errmsg")?.jsonPrimitive?.content.orEmpty()
             when (teraBoxWriteRetry(answer != null, errno, errmsg)) {
                 TeraBoxWriteRetry.NONE ->
                     return (answer ?: throw ImgVaultException("TeraBox $op got no answer.")) to tok
                 TeraBoxWriteRetry.REFRESH_TOKEN -> {
-                    if (refreshed) {
+                    if (!refreshed) {
+                        refreshed = true
+                        Log.w(
+                            tag,
+                            "terabox $op rejected token-shaped (errno $errno) — " +
+                                "[terabox-token-refresh] renewing page context and retrying once",
+                        )
+                        setPhase("Refreshing TeraBox session", onPhase)
+                        val renewed = runCatching { refreshSession?.invoke() ?: false }
+                            .onFailure { Log.w(tag, "terabox token refresh failed: ${it.message}") }
+                            .getOrDefault(false)
+                        tok = client.currentJsToken() ?: tok
+                        if (!renewed) {
+                            // 2nd leg of the same labelled method: plain
+                            // HTTP re-scrape with the session cookie.
+                            tok = client.forceFreshJsToken() ?: tok
+                        }
+                        markProgress()
+                    } else if (!triedWww) {
+                        // Extension parity (1.0.95): dm still rejecting
+                        // token-shaped after renewal — the extension
+                        // retries the same op on www.terabox.com
+                        // before calling it a verification wall.
+                        triedWww = true
+                        base = TB_WWW_BASE
+                        Log.w(
+                            tag,
+                            "terabox $op still token-shaped (errno $errno) after refresh — " +
+                                "[terabox-www-base] retrying on www.terabox.com",
+                        )
+                        markProgress()
+                    } else {
                         return (answer ?: throw ImgVaultException("TeraBox $op got no answer.")) to tok
-                    }
-                    refreshed = true
-                    Log.w(
-                        tag,
-                        "terabox $op rejected token-shaped (errno $errno) — " +
-                            "[terabox-token-refresh] renewing page context and retrying once",
-                    )
-                    val renewed = runCatching { refreshSession?.invoke() ?: false }
-                        .onFailure { Log.w(tag, "terabox token refresh failed: ${it.message}") }
-                        .getOrDefault(false)
-                    tok = client.currentJsToken() ?: tok
-                    if (!renewed) {
-                        // 2nd leg of the same labelled method: plain
-                        // HTTP re-scrape with the session cookie.
-                        tok = client.forceFreshJsToken() ?: tok
                     }
                 }
                 TeraBoxWriteRetry.TRANSIENT -> {
@@ -231,6 +388,7 @@ class TeraBoxUploader(
                             "retry $transientTries/2 after backoff",
                     )
                     delay(1500L * transientTries)
+                    markProgress()
                 }
             }
         }
@@ -264,8 +422,9 @@ class TeraBoxUploader(
                     .header("User-Agent", TB_USER_AGENT)
                     .build()
                 val body = runCatching {
-                    http.newCall(req).execute().use { it.body?.string().orEmpty() }
-                }.getOrNull().orEmpty()
+                    executeTracked(uploadHttp.newCall(req), TB_API_CALL_TIMEOUT_SEC)
+                        .use { it.body?.string().orEmpty() }
+                }.getOrElse { if (stalled.get()) throw stallException() else "" }
                 val found = runCatching {
                     json.parseToJsonElement(body).jsonObject["host"]?.jsonPrimitive?.content.orEmpty()
                 }.getOrNull().orEmpty()
@@ -283,6 +442,7 @@ class TeraBoxUploader(
         bytes: ByteArray,
         filename: String,
         cookie: String,
+        uploadedBefore: Long = 0L,
     ): String {
         return withContext(Dispatchers.IO) {
             val qp = queryString(
@@ -299,20 +459,30 @@ class TeraBoxUploader(
             var lastError: Exception? = null
             for (attempt in 0..2) {
                 try {
-                    val body = MultipartBody.Builder()
-                        .setType(MultipartBody.FORM)
-                        .addFormDataPart(
-                            "file", filename,
-                            bytes.toRequestBody("application/octet-stream".toMediaType()),
+                    val body = CountingRequestBody(
+                        MultipartBody.Builder()
+                            .setType(MultipartBody.FORM)
+                            .addFormDataPart(
+                                "file", filename,
+                                bytes.toRequestBody("application/octet-stream".toMediaType()),
+                            )
+                            .build(),
+                    ) { written ->
+                        // multipart framing inflates the count a
+                        // little; clamp to the chunk's real bytes
+                        uploadedBytesState.set(
+                            uploadedBefore + minOf(written, bytes.size.toLong()),
                         )
-                        .build()
+                        markProgress()
+                    }
                     val req = Request.Builder()
                         .url(url)
                         .header("Cookie", cookie)
                         .header("User-Agent", TB_USER_AGENT)
                         .post(body)
                         .build()
-                    val respBody = http.newCall(req).execute().use { it.body?.string().orEmpty() }
+                    val respBody = executeTracked(uploadHttp.newCall(req))
+                        .use { it.body?.string().orEmpty() }
                     val obj = runCatching { json.parseToJsonElement(respBody).jsonObject }.getOrNull()
                     val md5 = obj?.get("md5")?.jsonPrimitive?.content.orEmpty()
                     if (md5.isNotEmpty()) return@withContext md5
@@ -320,6 +490,7 @@ class TeraBoxUploader(
                         "TeraBox chunk $partSeq upload failed: ${respBody.take(200)}",
                     )
                 } catch (e: Exception) {
+                    if (stalled.get()) throw stallException()
                     lastError = e
                 }
                 if (attempt < 2) delay(1000L * (attempt + 1))
@@ -334,21 +505,22 @@ class TeraBoxUploader(
         fields: Map<String, String>,
         cookie: String,
         extraParams: Map<String, String> = emptyMap(),
+        base: String = TB_API_BASE,
     ): JsonObject? {
         return withContext(Dispatchers.IO) {
-            val url = apiUrl(pathname, token, extraParams)
+            val url = apiUrl(pathname, token, extraParams, base)
             val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
             val req = Request.Builder()
                 .url(url)
                 .header("Cookie", cookie)
                 .header("Accept", "application/json, text/plain, */*")
-                .header("Referer", "$TB_API_BASE/")
+                .header("Referer", "$base/")
                 .header("User-Agent", TB_USER_AGENT)
                 .header("X-Requested-With", "XMLHttpRequest")
                 .post(form)
                 .build()
             try {
-                http.newCall(req).execute().use { resp ->
+                executeTracked(uploadHttp.newCall(req), TB_API_CALL_TIMEOUT_SEC).use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         Log.w(tag, "terabox api POST $pathname HTTP ${resp.code}: ${body.take(120)}")
@@ -357,19 +529,25 @@ class TeraBoxUploader(
                     runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
                 }
             } catch (e: Exception) {
+                if (stalled.get()) throw stallException()
                 Log.w(tag, "terabox api POST $pathname failed: ${e.message}")
                 null
             }
         }
     }
 
-    private fun apiUrl(pathname: String, jsToken: String?, params: Map<String, String>): String {
+    private fun apiUrl(
+        pathname: String,
+        jsToken: String?,
+        params: Map<String, String>,
+        base: String = TB_API_BASE,
+    ): String {
         // Write ops need the page-context bdstoken + dp-logid alongside the
         // jsToken (1.0.38): /api/list works with jsToken alone, precreate
         // and create reject calls without bdstoken (errno 4000023).
         val bdstoken = client.currentBdstoken()
         val dpLogid = client.currentDpLogid()
-        val base = listOf(
+        val pairs = listOf(
             "app_id" to "250528",
             "web" to "1",
             "channel" to "dubox",
@@ -378,7 +556,7 @@ class TeraBoxUploader(
             (if (bdstoken.isNotEmpty()) listOf("bdstoken" to bdstoken) else emptyList()) +
             (if (dpLogid.isNotEmpty()) listOf("dp-logid" to dpLogid) else emptyList()) +
             params.entries.map { it.key to it.value }
-        return "$TB_API_BASE$pathname?" + queryString(*base.toTypedArray())
+        return "$base$pathname?" + queryString(*pairs.toTypedArray())
     }
 
     private fun queryString(vararg pairs: Pair<String, String>): String {
@@ -418,4 +596,48 @@ fun teraBoxWriteRetry(answered: Boolean, errno: Int?, errmsg: String): TeraBoxWr
         return TeraBoxWriteRetry.TRANSIENT
     }
     return TeraBoxWriteRetry.NONE
+}
+
+/** stall decision (1.0.95): no progress movement for the full window */
+fun teraBoxStalled(lastProgressMs: Long, nowMs: Long): Boolean =
+    lastProgressMs > 0L && nowMs - lastProgressMs >= TB_STALL_TIMEOUT_MS
+
+/**
+ * Final write-op failure wording (1.0.95): 4000023 surviving the
+ * refresh + www legs is the extension's security-verification wall
+ * (CAPTCHA), -6 is a dead login — name the exact fix instead of a
+ * bare errno the row truncates.
+ */
+fun teraBoxWriteError(op: String, errno: Int, errmsg: String): String = when (errno) {
+    4000023 ->
+        "TeraBox $op rejected: security verification required (errno 4000023: need verify) — " +
+            "open terabox.com, complete any CAPTCHA/security prompt, then tap Retry."
+    -6 ->
+        "TeraBox $op failed: not logged in (errno -6) — re-sync the TeraBox cookie " +
+            "from the extension or log in again in Settings, then tap Retry."
+    else -> "TeraBox $op failed (errno $errno): $errmsg"
+}
+
+/** counts bytes as OkHttp drains them, for real intra-chunk progress */
+private class CountingRequestBody(
+    private val delegate: RequestBody,
+    private val onWritten: (Long) -> Unit,
+) : RequestBody() {
+    override fun contentType() = delegate.contentType()
+    override fun contentLength(): Long =
+        runCatching { delegate.contentLength() }.getOrDefault(-1L)
+
+    override fun writeTo(sink: BufferedSink) {
+        var written = 0L
+        val counting = object : ForwardingSink(sink) {
+            override fun write(source: Buffer, byteCount: Long) {
+                super.write(source, byteCount)
+                written += byteCount
+                onWritten(written)
+            }
+        }
+        val buffered = counting.buffer()
+        delegate.writeTo(buffered)
+        buffered.flush()
+    }
 }
