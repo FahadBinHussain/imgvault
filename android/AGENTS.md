@@ -3053,3 +3053,26 @@ worker-retries. One upload at a time per uploader (mutex) so
 watchdog state cannot cross-cancel parallel queue items. Pinned by
 QueueFailureRecoveryTest (watchdog, write-error wording, retry
 classification).
+
+## 1.0.96 — TeraBox name sanitizer port (2026-12-24)
+
+**Report:** Queue 6 failed, ALL Facebook share videos "TeraBox
+precreate failed", Instagram uploads to TeraBox succeeding in the
+same queue.
+**Cause:** filename, not rate/type. FB yt-dlp names are long
+titles + emoji + fullwidth ｜ + brackets + .mkv (136 chars for the
+screenshot row); IG names are short ("Video by x [id].mp4").
+TeraBox rejects emoji/fullwidth/overly long names at precreate
+with errno -7 — the extension already knew this
+(`sanitizeTeraBoxFileName` in `uploaders.js`, caps at 120), but
+Android's inline sanitizer only replaced non-ASCII with "_" and
+never capped length.
+**Fix:** ported the extension sanitizer as
+`sanitizeTeraBoxFileName` in `TeraBoxUploader.kt` — emoji/variation
+selectors dropped, fullwidth mapped, forbidden chars to "_",
+whitespace/underscore runs collapsed, length capped at 120 keeping
+the extension (.mkv stays .mkv). Only the remote write name
+changes; gallery title + local file untouched. Sanitized renames
+are logged. Surviving errno -7 is named in `teraBoxWriteError`;
+the upload sheet already shows the full FAILED error (1.0.94).
+Pinned by `TeraBoxFileNameTest`.

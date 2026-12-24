@@ -202,7 +202,10 @@ class TeraBoxUploader(
                     "TeraBox has no jsToken - open the gallery once so the session refreshes, then retry.",
                 )
             val size = localFile.length()
-            val safeName = remoteName.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "upload" }
+            val safeName = sanitizeTeraBoxFileName(remoteName)
+            if (safeName != remoteName) {
+                Log.i(tag, "terabox upload name sanitized: '$remoteName' -> '$safeName'")
+            }
             val path = "/$safeName"
             val chunkSize = TB_UPLOAD_CHUNK_SIZE
             val chunkCount = maxOf(1, ((size + chunkSize - 1) / chunkSize).toInt())
@@ -603,6 +606,65 @@ fun teraBoxStalled(lastProgressMs: Long, nowMs: Long): Boolean =
     lastProgressMs > 0L && nowMs - lastProgressMs >= TB_STALL_TIMEOUT_MS
 
 /**
+ * Destination filename for the TeraBox write path — port of the
+ * extension's `sanitizeTeraBoxFileName`
+ * (`nextgen-extension/src/utils/uploaders.js`). TeraBox rejects
+ * emoji, fullwidth punctuation (｜：（）“”), and overly long names
+ * with errno -7 at precreate. Android used to replace every
+ * non-ASCII char with "_" but never capped length, so Facebook
+ * shares — yt-dlp names like "33K views · 905 reactions ｜ Would
+ * you… 🌅🚗 … [1715293040043275].mkv" (136 chars) — all died at
+ * precreate while short Instagram names ("Video by x [id].mp4")
+ * uploaded fine (1.0.96, user bug: 6 FB rows failed, IG rows OK).
+ * Only the remote write name is sanitized; the gallery title and
+ * local file name stay untouched, and the extension is kept as-is
+ * (.mkv stays .mkv — never lie about the container).
+ */
+fun sanitizeTeraBoxFileName(filename: String): String {
+    var name = filename.substringAfterLast('/').substringBefore('?')
+    // drop emoji + variation selectors (extension ranges)
+    name = buildString {
+        var i = 0
+        while (i < name.length) {
+            val cp = Character.codePointAt(name, i)
+            if (cp !in 0x1F000..0x1FAFF && cp !in 0x2600..0x27BF && cp != 0xFE0F) {
+                appendCodePoint(cp)
+            }
+            i += Character.charCount(cp)
+        }
+    }
+    // map fullwidth → halfwidth where safe, else underscore
+    name = name
+        .replace('／', '/')
+        .replace('：', ':')
+        .replace("（", "").replace("）", "")
+        .replace('｜', '|')
+        .replace('“', '"').replace('”', '"')
+        .replace(Regex("[，、；]"), "_")
+    // strip chars TeraBox forbids outright + control chars
+    name = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+    name = name.filter { it.code !in 0x00..0x1F && it.code != 0x7F }
+    // collapse whitespace/underscore runs, trim dots+spaces at the ends
+    name = name.replace(Regex("\\s+"), " ").trim()
+        .replace(Regex("[._\\s]+$"), "")
+    name = name.replace(Regex("_+"), "_")
+    // cap length at 120 (extension-proven), keeping the extension;
+    // never split a surrogate pair at the cut
+    val maxLen = 120
+    if (name.length > maxLen) {
+        val ext = Regex("(\\.[A-Za-z0-9]{1,8})$").find(name)?.value.orEmpty()
+        val base = if (ext.isNotEmpty()) name.dropLast(ext.length) else name
+        var cut = base.take(maxLen - ext.length).replace(Regex("[._\\s]+$"), "")
+        if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut = cut.dropLast(1)
+        name = cut + ext
+    }
+    if (name.isBlank() || name == "." || name == "..") return "upload"
+    // a name that was only emoji + extension (".mkv") keeps its type
+    if (name.startsWith(".")) return "upload$name"
+    return name
+}
+
+/**
  * Final write-op failure wording (1.0.95): 4000023 surviving the
  * refresh + www legs is the extension's security-verification wall
  * (CAPTCHA), -6 is a dead login — name the exact fix instead of a
@@ -615,6 +677,8 @@ fun teraBoxWriteError(op: String, errno: Int, errmsg: String): String = when (er
     -6 ->
         "TeraBox $op failed: not logged in (errno -6) — re-sync the TeraBox cookie " +
             "from the extension or log in again in Settings, then tap Retry."
+    -7 ->
+        "TeraBox $op failed: file name rejected (errno -7): $errmsg"
     else -> "TeraBox $op failed (errno $errno): $errmsg"
 }
 
