@@ -533,10 +533,12 @@ object MissingHostRetryRunner {
             settings = ServiceLocator.settings,
             http = ServiceLocator.http,
             teraBoxUploader = ServiceLocator.teraBoxUploader,
-        ) { uploaded, total ->
-            val percent = if (total > 0) uploaded * 100 / total else 0
-            onProgress("Uploading the scene to $label… $percent%")
-        }
+            onProgress = { uploaded, total ->
+                val percent = if (total > 0) uploaded * 100 / total else 0
+                onProgress("Uploading the scene to $label… $percent%")
+            },
+            onPhase = { phase -> onProgress(phase) },
+        )
     }
 
     /** the texture bytes, from a host file id first, else the stored direct link */
