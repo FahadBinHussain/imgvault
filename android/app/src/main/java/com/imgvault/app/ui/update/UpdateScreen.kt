@@ -6,16 +6,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -23,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -76,10 +83,19 @@ fun UpdateScreen(
                 }
 
                 is UpdateState.Checking -> {
-                    BoloWavyProgressRing(
-                        progress = null,
-                        totalSizeBytes = 0L,
-                        caption = "Asking the server what the newest build is…",
+                    // Small inline state only — the screen stays readable,
+                    // no full-screen overlay or giant ring (2026-12-24).
+                    Button(onClick = {}, enabled = false) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text("  Checking…")
+                    }
+                    Text(
+                        "Asking the server what the newest build is…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -140,11 +156,11 @@ fun UpdateScreen(
                 }
 
                 is UpdateState.Downloading -> {
-                    BoloWavyProgressRing(
+                    UpdateProgressCard(
+                        title = "Downloading version ${current.manifest.versionName}…",
                         progress = current.progress,
                         totalSizeBytes = current.manifest.sizeBytes,
-                        caption = "Downloading version ${current.manifest.versionName}… " +
-                            "The system install prompt opens by itself when it lands.",
+                        caption = "The system install prompt opens by itself when it lands.",
                     )
                 }
 
@@ -160,18 +176,41 @@ fun UpdateScreen(
                 }
 
                 is UpdateState.Installing -> {
-                    BoloPulsingInstallIndicator(
+                    UpdateProgressCard(
                         title = "Installing version ${current.manifest.versionName}",
-                        subtitle = "Confirm the system prompt to finish.",
-                        methodBadge = "Android PackageInstaller (you confirm)",
+                        progress = null,
+                        totalSizeBytes = 0L,
+                        caption = "Confirm the system prompt to finish.",
                     )
+                    UpdateMethodBadge(text = "Android PackageInstaller (you confirm)")
                 }
 
                 is UpdateState.Installed -> {
-                    BoloUpdateCompletedView(
-                        title = "Update installed",
-                        subtitle = "The new build is in place. Restart the app to use it.",
-                    )
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Update installed",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "The new build is in place. Restart the app to use it.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 is UpdateState.Failed -> {
@@ -201,6 +240,95 @@ private fun UpdateCard(title: String, body: String) {
                 body,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Calm inline progress: a small spinner (or a thin linear bar when the
+ * fraction is known) inside a card. Replaces the giant wavy ring overlay
+ * removed 2026-12-24 — the rest of the screen stays readable.
+ */
+@Composable
+private fun UpdateProgressCard(
+    title: String,
+    progress: Float?,
+    totalSizeBytes: Long,
+    caption: String,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val pct = (progress.coerceIn(0f, 1f) * 100).toInt()
+                val sizeText = if (totalSizeBytes > 0L) {
+                    val totalMb = totalSizeBytes / (1024.0 * 1024.0)
+                    " · %.1f / %.1f MB".format(totalMb * progress.coerceIn(0f, 1f), totalMb)
+                } else {
+                    ""
+                }
+                Text(
+                    "$pct%$sizeText",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                caption,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** The visible badge that names the install method (never implied). */
+@Composable
+fun UpdateMethodBadge(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.PhoneAndroid,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
     }

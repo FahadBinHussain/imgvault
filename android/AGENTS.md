@@ -3076,3 +3076,15 @@ changes; gallery title + local file untouched. Sanitized renames
 are logged. Surviving errno -7 is named in `teraBoxWriteError`;
 the upload sheet already shows the full FAILED error (1.0.94).
 Pinned by `TeraBoxFileNameTest`.
+
+## 1.0.97 — calm inline update loading (2026-12-24)
+
+**Report:** App update check showed a giant 220dp wavy ring covering
+the screen; user disliked it. **Fix:** Checking is now a disabled
+button with an 18dp spinner + "Checking…" and a status line;
+Downloading/Installing are a card with a 20dp spinner, thin linear
+bar, percent + MB, caption; Installed is an inline check row. No
+full-screen overlay anywhere. The wavy ring, pulsing install badge,
+their math + test, and the graphics-shapes dependency are deleted.
+Sweep: every other screen's CircularProgressIndicator is default
+40dp or smaller (16–20dp inline) — no other giant overlay exists.

@@ -14,8 +14,8 @@ android {
         applicationId = "com.imgvault.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 97
-        versionName = "1.0.96"
+        versionCode = 98
+        versionName = "1.0.97"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // yt-dlp ships native .so per ABI; a universal APK would carry all
@@ -114,10 +114,6 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
-
-    // Morph (androidx.graphics.shapes.Morph / RoundedPolygon) — the Material 3
-    // Expressive wavy progress ring ported from the bolo-keyboard app.
-    implementation(libs.androidx.graphics.shapes)
 
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
