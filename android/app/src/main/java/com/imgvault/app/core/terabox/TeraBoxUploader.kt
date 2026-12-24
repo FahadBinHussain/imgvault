@@ -621,7 +621,11 @@ fun teraBoxStalled(lastProgressMs: Long, nowMs: Long): Boolean =
  * (.mkv stays .mkv — never lie about the container).
  */
 fun sanitizeTeraBoxFileName(filename: String): String {
-    var name = filename.substringAfterLast('/').substringBefore('?')
+    // NB: no substringBefore('?') like the extension — Android passes a
+    // real filename, and FB titles contain "?" ("…looked like this?
+    // 🌅🚗 … .mkv"); cutting there would lose the extension. The
+    // forbidden-char pass below turns "?" into "_" instead.
+    var name = filename.substringAfterLast('/')
     // drop emoji + variation selectors (extension ranges)
     name = buildString {
         var i = 0

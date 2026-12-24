@@ -62,10 +62,15 @@ class TeraBoxFileNameTest {
     }
 
     @Test
-    fun pathAndQueryAreStripped() {
+    fun pathIsStrippedAndQuestionMarkBecomesUnderscore() {
         assertEquals(
             "video.mp4",
-            sanitizeTeraBoxFileName("/some/dir/video.mp4?token=abc"),
+            sanitizeTeraBoxFileName("/some/dir/video.mp4"),
+        )
+        // "?" in a title is not a query delimiter — extension survives
+        assertEquals(
+            "looked like this_.mkv",
+            sanitizeTeraBoxFileName("looked like this?.mkv"),
         )
     }
 
