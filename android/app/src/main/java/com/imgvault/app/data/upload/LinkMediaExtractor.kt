@@ -558,6 +558,10 @@ class LinkMediaExtractor(
         }
         val candidates = pickRenderedImageCandidates(scraped)
         if (candidates.isEmpty()) {
+            // Ambiguous large images on a social post page fail
+            // loudly here instead of falling through to a generic
+            // no-media error — and never upload a guessed image.
+            renderedImageAmbiguity(scraped)?.let { throw ImgVaultException(it) }
             Log.d(tag, "link extraction: [rendered-image-resolve] rendered page exposed no usable image")
             return null
         }
@@ -778,7 +782,7 @@ class LinkMediaExtractor(
                         var mediaUrls=[];var push=function(v){if(typeof v==='string'&&v)mediaUrls.push(v);};
                         document.querySelectorAll('video, audio').forEach(function(el){if(el.currentSrc)push(el.currentSrc);if(el.src)push(el.src);el.querySelectorAll('source').forEach(function(s){push(s.src);});});
                         var metaImages=[];document.querySelectorAll('meta[property="og:image"],meta[property="og:image:secure_url"],meta[property="og:image:url"],meta[name="twitter:image"],meta[name="twitter:image:src"]').forEach(function(m){var c=m.getAttribute('content');if(c)metaImages.push(c);});
-                        var contentImages=[];document.querySelectorAll('img').forEach(function(im){var s=im.currentSrc||im.src;var bw=im.naturalWidth||im.width||0;var ss=im.getAttribute('srcset')||'';ss.split(',').forEach(function(part){var bits=part.trim().split(/\s+/);if(bits.length>=2){var m=/^(\d+)w$/.exec(bits[bits.length-1]);if(m&&parseInt(m[1],10)>bw){bw=parseInt(m[1],10);s=bits[0];}}});if(!s)return;contentImages.push({src:s,w:bw,h:im.naturalHeight||im.height||0});});
+                        var contentImages=[];document.querySelectorAll('img').forEach(function(im){var s=im.currentSrc||im.src;var bw=im.naturalWidth||im.width||0;var ss=im.getAttribute('srcset')||'';ss.split(',').forEach(function(part){var bits=part.trim().split(/\s+/);if(bits.length>=2){var m=/^(\d+)w$/.exec(bits[bits.length-1]);if(m&&parseInt(m[1],10)>bw){bw=parseInt(m[1],10);s=bits[0];}}});if(!s)return;var a=im.closest?im.closest('a'):null;var r=im.getBoundingClientRect?im.getBoundingClientRect():null;contentImages.push({src:s,w:bw,h:im.naturalHeight||im.height||0,href:a?a.href:'',top:r?Math.round(r.top+(window.scrollY||0)):-1});});
                         var html=(document.documentElement?document.documentElement.outerHTML:'').replace(/&amp;/g,'&');
                         var htmlUrls=(html.match(/https?:\/\/[^"'\s<>()]+/g)||[]).filter(function(c){return /\.(mp4|m3u8|webm|mkv)(\?|#|$)/i.test(c);});
                         return JSON.stringify({href:location.href,title:document.title||'',mediaUrls:mediaUrls.slice(0,200),htmlUrls:htmlUrls.slice(0,400),metaImages:metaImages.slice(0,20),contentImages:contentImages.slice(0,200)});
@@ -809,12 +813,25 @@ class LinkMediaExtractor(
                                                     src = o["src"]?.jsonPrimitive?.content.orEmpty(),
                                                     width = o["w"]?.jsonPrimitive?.intOrNull ?: 0,
                                                     height = o["h"]?.jsonPrimitive?.intOrNull ?: 0,
+                                                    anchorHref = o["href"]?.jsonPrimitive?.content.orEmpty(),
+                                                    topPx = o["top"]?.jsonPrimitive?.intOrNull ?: -1,
                                                 ).takeIf { it.src.isNotBlank() }
                                             }.getOrNull()
                                         }.orEmpty(),
+                                    pageUrl = obj["href"]?.jsonPrimitive?.content.orEmpty(),
                                 )
                             }.getOrNull()
-                            val hasUrls = scrape != null &&
+                            // 1.0.98: on Facebook/Instagram a content-only
+                            // first read is not proof — the post image may
+                            // not have loaded yet while a suggested post's
+                            // image has, and the meta image (the anchor)
+                            // may still appear. One more read before a
+                            // content-only scrape is accepted there.
+                            val socialContentOnly = wantImages && scrape != null &&
+                                scrape.metaImages.isEmpty() &&
+                                isSocialPostHost(hostOf(scrape.pageUrl.ifBlank { pageUrl })) &&
+                                attempts < 2
+                            val hasUrls = scrape != null && !socialContentOnly &&
                                 (scrape.mediaUrls.isNotEmpty() || scrape.htmlUrls.isNotEmpty() ||
                                     (wantImages && (scrape.metaImages.isNotEmpty() ||
                                         scrape.contentImages.any { it.width >= MIN_RENDERED_IMAGE_SIDE && it.height >= MIN_RENDERED_IMAGE_SIDE })))
@@ -1048,11 +1065,19 @@ data class ResolvedMedia(
     val pageTitle: String,
 )
 
-/** One <img> on the rendered page, with its rendered size — the post photo is the big one. */
+/**
+ * One <img> on the rendered page, with its size, the href of the
+ * anchor wrapping it (a post photo links to its photo viewer; a
+ * suggested post's photo links to that other post), and its
+ * document-top offset. Size alone never identifies the post photo —
+ * a suggested/related post below can render bigger (1.0.98).
+ */
 data class RenderedImage(
     val src: String,
     val width: Int,
     val height: Int,
+    val anchorHref: String = "",
+    val topPx: Int = -1,
 )
 
 /** What the rendered page exposed: video/audio srcs + media URLs from the HTML. */
@@ -1063,6 +1088,8 @@ data class ScrapedMedia(
     val scrapeError: String = "",
     val metaImages: List<String> = emptyList(),
     val contentImages: List<RenderedImage> = emptyList(),
+    /** Final URL after redirects (a share link lands on the post). */
+    val pageUrl: String = "",
 )
 
 /** A TeraBox link's file pointers, parsed out of its URL. */
@@ -1191,54 +1218,137 @@ fun webViewCookieString(cookie: BrowserCookie): String {
 /** A rendered <img> smaller than this on either side is chrome, not the post photo. */
 const val MIN_RENDERED_IMAGE_SIDE = 200
 
+/** Hosts whose rendered post pages carry suggested/related posts below the post. */
+fun isSocialPostHost(host: String): Boolean {
+    val h = host.lowercase()
+    return h == "facebook.com" || h.endsWith(".facebook.com") ||
+        h == "fb.watch" || h == "instagram.com" || h.endsWith(".instagram.com")
+}
+
+/** The file name stem of an image URL — the identity of the photo across CDN size variants. */
+fun imageFileStem(url: String): String =
+    url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+
 /**
- * Image URLs out of a rendered-page scrape, in the order to download:
- * the page's meta images first (og:image — the post photo, taken
- * as-is with no host filter, the same parity as
- * extractImageUrlsFromHtml), else the largest content <img> on the
- * page. UI chrome is excluded — avatars, icons, logos, sprites,
- * emoji, the static-asset CDN, rsrc.php, svg, data: URLs — and so are
- * tiny images: the post photo is the big one. Capped at
- * MAX_LINK_IMAGES. Empty = the rendered page exposed no usable image.
+ * Same photo, several meta families (og:image + twitter:image are
+ * usually one photo at two sizes): collapse same-stem variants to
+ * the largest declared size, keep first-seen order. Distinct stems
+ * (a carousel) all stand.
+ */
+fun dedupeSameStemImages(urls: List<String>): List<String> {
+    val bestByStem = linkedMapOf<String, String>()
+    for (url in urls) {
+        val stem = imageFileStem(url)
+        val current = bestByStem[stem]
+        if (current == null || cdnImageSizeSide(url) > cdnImageSizeSide(current)) {
+            bestByStem[stem] = url
+        }
+    }
+    return bestByStem.values.toList()
+}
+
+/** Content <img>s that could be a post photo: no chrome, no tiny images. */
+private fun usableContentImages(scraped: ScrapedMedia): List<RenderedImage> {
+    val normalize = { u: String -> unescapeJsonUrl(u).trim() }
+    val bad = Regex("""sprite|icon|logo|avatar|emoji|rsrc\.php|static\.xx\.fbcdn\.net""", RegexOption.IGNORE_CASE)
+    return scraped.contentImages.filter { img ->
+        val src = normalize(img.src)
+        src.startsWith("http", ignoreCase = true) &&
+            !src.startsWith("data:", ignoreCase = true) &&
+            !src.substringBefore('?').substringBefore('#').endsWith(".svg", ignoreCase = true) &&
+            !bad.containsMatchIn(src) &&
+            img.width >= MIN_RENDERED_IMAGE_SIDE && img.height >= MIN_RENDERED_IMAGE_SIDE
+    }
+}
+
+/**
+ * Image URLs out of a rendered-page scrape, in the order to download.
+ *
+ * The meta image (og:image) is the anchor: it names THIS post's
+ * photo. 1.0.82 let a small single meta (IG 366px crop) lose to the
+ * largest rendered content image with no identity check — on a
+ * Facebook post page that largest image can be a suggested/related
+ * post below, and the wrong image uploaded (user bug, 1.0.98). A
+ * content image may now only replace the meta when it is the SAME
+ * file (same stem) at a larger size. Several meta images = a
+ * carousel — meta order stands, same-stem variants collapsed.
+ *
+ * No meta at all: on Facebook/Instagram the post photo is the large
+ * image wrapped in a photo-viewer anchor (`/photo/…fbid=…`,
+ * `/photos/…`); suggested posts link to their own post instead.
+ * Without such an anchor, several distinct large images are
+ * ambiguous — empty here, and [renderedImageAmbiguity] names it so
+ * extraction fails loudly instead of uploading a guess. Other
+ * sites keep the largest-content-image rule (article hero).
+ * Capped at MAX_LINK_IMAGES.
  */
 fun pickRenderedImageCandidates(scraped: ScrapedMedia): List<String> {
     val normalize = { u: String -> unescapeJsonUrl(u).trim() }
-    val meta = scraped.metaImages
-        .map(normalize)
-        .filter { it.startsWith("http", ignoreCase = true) }
-        .distinct()
-        .take(MAX_LINK_IMAGES)
-    val bad = Regex("""sprite|icon|logo|avatar|emoji|rsrc\.php|static\.xx\.fbcdn\.net""", RegexOption.IGNORE_CASE)
-    val filteredContent = scraped.contentImages
-        .filter { img ->
-            val src = normalize(img.src)
-            src.startsWith("http", ignoreCase = true) &&
-                !src.startsWith("data:", ignoreCase = true) &&
-                !src.substringBefore('?').substringBefore('#').endsWith(".svg", ignoreCase = true) &&
-                !bad.containsMatchIn(src) &&
-                img.width >= MIN_RENDERED_IMAGE_SIDE && img.height >= MIN_RENDERED_IMAGE_SIDE
+    val meta = dedupeSameStemImages(
+        scraped.metaImages
+            .map(normalize)
+            .filter { it.startsWith("http", ignoreCase = true) }
+            .distinct(),
+    ).take(MAX_LINK_IMAGES)
+    val filteredContent = usableContentImages(scraped)
+    if (meta.isNotEmpty()) {
+        if (meta.size == 1) {
+            val metaSide = cdnImageSizeSide(meta.first())
+            if (metaSide in 1 until 720) {
+                val sameFileLarger = filteredContent
+                    .filter {
+                        imageFileStem(normalize(it.src)) == imageFileStem(meta.first()) &&
+                            it.width >= 720
+                    }
+                    .maxByOrNull { it.width * it.height }
+                if (sameFileLarger != null) return listOf(normalize(sameFileLarger.src))
+            }
         }
-    val content = filteredContent
+        return meta
+    }
+    if (filteredContent.isEmpty()) return emptyList()
+    if (isSocialPostHost(hostOf(scraped.pageUrl))) {
+        val photoAnchored = filteredContent.filter { img ->
+            val href = img.anchorHref.lowercase()
+            "/photo/" in href || "/photos/" in href || "fbid=" in href
+        }
+        if (photoAnchored.isNotEmpty()) {
+            // The post's own photo sits highest on the page; a
+            // suggested post's photo-viewer link is further down.
+            val topmost = photoAnchored.minWithOrNull(
+                compareBy<RenderedImage> { if (it.topPx < 0) Int.MAX_VALUE else it.topPx }
+                    .thenByDescending { it.width * it.height },
+            )!!
+            return listOf(normalize(topmost.src))
+        }
+        val distinctLarge = filteredContent
+            .map { imageFileStem(normalize(it.src)) }
+            .distinct()
+        if (distinctLarge.size > 1) return emptyList()
+    }
+    return filteredContent
         .sortedByDescending { it.width * it.height }
         .map { normalize(it.src) }
         .distinct()
         .take(1)
-    // 1.0.82: a single meta image with an explicit small size
-    // token (IG og:image = 366px square crop) loses to a clearly
-    // larger rendered content image (the full post photo, largest
-    // srcset candidate). Several meta images = a carousel — meta
-    // order stands. Unknown meta size = meta stands (parity).
-    if (meta.size == 1 && content.isNotEmpty()) {
-        val metaSide = cdnImageSizeSide(meta.first())
-        val biggest = filteredContent.maxByOrNull { it.width * it.height }
-        if (metaSide in 1 until 720 && biggest != null &&
-            biggest.width >= 720 && normalize(biggest.src) == content.first()
-        ) {
-            return content
-        }
-    }
-    if (meta.isNotEmpty()) return meta
-    return content
+}
+
+/**
+ * Why a rendered scrape yielded no image despite large content
+ * images on the page, or null when it simply had none. Extraction
+ * throws this loudly — uploading a guessed suggested-post image is
+ * worse than failing (1.0.98).
+ */
+fun renderedImageAmbiguity(scraped: ScrapedMedia): String? {
+    if (scraped.metaImages.any { it.startsWith("http", ignoreCase = true) }) return null
+    if (!isSocialPostHost(hostOf(scraped.pageUrl))) return null
+    val distinctLarge = usableContentImages(scraped)
+        .map { imageFileStem(unescapeJsonUrl(it.src).trim()) }
+        .distinct()
+    if (distinctLarge.size <= 1) return null
+    return "the rendered ${hostOf(scraped.pageUrl)} page showed ${distinctLarge.size} large " +
+        "images and none could be tied to this post (no og:image, no photo link) — " +
+        "refusing to guess a suggested post's image. Share the image file itself instead."
 }
 
 private fun resolutionOf(u: String): Int {
@@ -1516,8 +1626,17 @@ fun extractImageUrlsFromHtml(html: String, baseUrl: String = ""): List<String> {
         // 1.0.82: the same photo often appears in the page JSON at
         // full size while og:image carries the square-cropped
         // thumb. Same file stem + a bigger size token wins.
-        return found.map { preferLargerHtmlVariant(it, html) }.distinct()
+        // 1.0.98: og:image + twitter:image of the same photo are one
+        // image, not two queue rows — collapse same-stem variants.
+        return dedupeSameStemImages(
+            found.map { preferLargerHtmlVariant(it, html) }.distinct(),
+        )
     }
+    // 1.0.98: on Facebook/Instagram the first <img> in raw HTML is
+    // as likely a suggested post, cover, or comment image as the
+    // post photo. No meta = no plain-fetch image there; the
+    // rendered page (anchored pick) is the method that can tell.
+    if (isSocialPostHost(hostOf(baseUrl))) return emptyList()
     val imgPattern = Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     for (m in imgPattern.findAll(html)) {
         val raw = m.groupValues[1].trim()

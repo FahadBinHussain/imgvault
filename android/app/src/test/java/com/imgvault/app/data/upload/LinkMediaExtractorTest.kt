@@ -533,6 +533,107 @@ class LinkMediaExtractorTest {
         )
     }
 
+    // --- wrong-image anchor (1.0.98) ---
+
+    @Test
+    fun `small meta never loses to a larger different image`() {
+        // The Facebook bug: og:image is small, a suggested post below
+        // renders bigger. Different file = different photo; meta wins.
+        val scraped = ScrapedMedia(
+            title = "photo post",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            metaImages = listOf(
+                "https://scontent.xx.fbcdn.net/v/post_photo.jpg?stp=dst-jpg_s640x640",
+            ),
+            contentImages = listOf(
+                RenderedImage("https://scontent.xx.fbcdn.net/v/suggested.jpg?stp=dst-jpg_p1080x1080", 1080, 1080),
+                RenderedImage("https://scontent.xx.fbcdn.net/v/post_photo.jpg?stp=dst-jpg_s640x640", 640, 640),
+            ),
+            pageUrl = "https://www.facebook.com/somepage/posts/pfbid02abc",
+        )
+        assertEquals(
+            listOf("https://scontent.xx.fbcdn.net/v/post_photo.jpg?stp=dst-jpg_s640x640"),
+            pickRenderedImageCandidates(scraped),
+        )
+    }
+
+    @Test
+    fun `og and twitter variants of one photo collapse to the largest`() {
+        val scraped = ScrapedMedia(
+            title = "photo post",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            metaImages = listOf(
+                "https://scontent.xx.fbcdn.net/v/post.jpg?stp=dst-jpg_s720x720",
+                "https://scontent.xx.fbcdn.net/v/post.jpg?stp=dst-jpg_p1080x1080",
+            ),
+            pageUrl = "https://www.facebook.com/someone/posts/pfbid02abc",
+        )
+        assertEquals(
+            listOf("https://scontent.xx.fbcdn.net/v/post.jpg?stp=dst-jpg_p1080x1080"),
+            pickRenderedImageCandidates(scraped),
+        )
+    }
+
+    @Test
+    fun `no meta on facebook picks the photo anchored image not the largest`() {
+        val scraped = ScrapedMedia(
+            title = "photo post",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            contentImages = listOf(
+                RenderedImage(
+                    "https://scontent.xx.fbcdn.net/v/suggested.jpg", 1600, 1600,
+                    anchorHref = "https://www.facebook.com/other/posts/pfbid02xyz", topPx = 2400,
+                ),
+                RenderedImage(
+                    "https://scontent.xx.fbcdn.net/v/post.jpg", 1080, 1080,
+                    anchorHref = "https://www.facebook.com/photo/?fbid=123456&set=pcb.789", topPx = 320,
+                ),
+            ),
+            pageUrl = "https://www.facebook.com/somepage/posts/pfbid02abc",
+        )
+        assertEquals(
+            listOf("https://scontent.xx.fbcdn.net/v/post.jpg"),
+            pickRenderedImageCandidates(scraped),
+        )
+        assertNull(renderedImageAmbiguity(scraped))
+    }
+
+    @Test
+    fun `no meta and several large facebook images is ambiguous not a guess`() {
+        val scraped = ScrapedMedia(
+            title = "photo post",
+            mediaUrls = emptyList(),
+            htmlUrls = emptyList(),
+            contentImages = listOf(
+                RenderedImage("https://scontent.xx.fbcdn.net/v/one.jpg", 1080, 1080),
+                RenderedImage("https://scontent.xx.fbcdn.net/v/two.jpg", 1600, 1200),
+            ),
+            pageUrl = "https://www.facebook.com/somepage/posts/pfbid02abc",
+        )
+        assertEquals(emptyList<String>(), pickRenderedImageCandidates(scraped))
+        assertTrue(renderedImageAmbiguity(scraped)!!.contains("refusing to guess"))
+    }
+
+    @Test
+    fun `facebook html without meta takes no first img`() {
+        val html = """<html><body><img src="https://scontent.xx.fbcdn.net/v/suggested.jpg" /></body></html>"""
+        assertEquals(
+            emptyList<String>(),
+            extractImageUrlsFromHtml(html, "https://www.facebook.com/share/abc/"),
+        )
+        // A generic article keeps the first meaningful img.
+        assertEquals(
+            listOf("https://cdn.example.com/hero.jpg"),
+            extractImageUrlsFromHtml(
+                """<img src="https://cdn.example.com/hero.jpg" />""",
+                "https://example.com/article",
+            ),
+        )
+    }
+
     @Test
     fun `larger same stem variant in html replaces the meta thumb`() {
         val html = """<meta property="og:image" content="https://scontent.cdninstagram.com/v/photo.jpg?stp=dst-jpg_e35_s366x366_tt6" />""" +

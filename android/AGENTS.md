@@ -3088,3 +3088,31 @@ full-screen overlay anywhere. The wavy ring, pulsing install badge,
 their math + test, and the graphics-shapes dependency are deleted.
 Sweep: every other screen's CircularProgressIndicator is default
 40dp or smaller (16–20dp inline) — no other giant overlay exists.
+
+## 1.0.98 — wrong image from a Facebook share link (2027-01-01)
+
+**Report:** sharing a Facebook photo post link downloaded and
+uploaded a different, wrong image instead of the post's photo.
+**Cause:** the 1.0.82 full-size rule let a single small meta image
+(og:image under 720px) lose to the largest rendered content image
+with NO identity check. A rendered Facebook post page carries
+suggested/related posts below the post; when one of those images
+rendered larger (srcset width), it replaced the post's own
+og:image. Same class: no-meta scrapes took the largest content
+image on the page, and the plain-fetch fallback took the first
+meaningful `<img>` in raw Facebook HTML.
+**Fix:** the meta image is the anchor. A content image may only
+replace it when it is the same file (same stem) at a larger size —
+the IG 366px-crop upgrade survives, a different photo never wins.
+og:image + twitter:image variants of one photo collapse to the
+largest instead of queueing twice. No meta on Facebook/Instagram:
+the pick is the topmost large image wrapped in a photo-viewer
+anchor (`/photo/…fbid=…`, `/photos/…`, scraped as `anchorHref` +
+document-top); several distinct large images with no anchor are
+ambiguous and extraction fails loudly naming it
+(`renderedImageAmbiguity`) instead of uploading a guess. Plain
+fetch takes no first-`<img>` on Facebook/Instagram (rendered page
+is the method that can tell); generic sites keep largest/first
+rules. A content-only first scrape read on those hosts waits one
+more read so the post image/meta can land before accepting.
+Pinned by LinkMediaExtractorTest wrong-image fixtures.
