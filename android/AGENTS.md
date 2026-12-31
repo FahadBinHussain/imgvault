@@ -3116,3 +3116,11 @@ is the method that can tell); generic sites keep largest/first
 rules. A content-only first scrape read on those hosts waits one
 more read so the post image/meta can land before accepting.
 Pinned by LinkMediaExtractorTest wrong-image fixtures.
+Extension parity note: the extension never replaces a meta image
+with a bigger page image — `extractMetaImageFromHtml` /
+`getLinkPreviewFromTab` take the first meta-chain match
+(og:image:secure_url > og:image:url > og:image > twitter) and only
+fall to the biggest content image when no meta exists; saving an
+image there is element-anchored (right-click srcUrl / closest
+`<img>`), and yt-dlp runs in the native host for video links. The
+rendered scrape now collects meta in that same priority order.

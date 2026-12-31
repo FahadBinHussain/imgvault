@@ -781,7 +781,7 @@ class LinkMediaExtractor(
                         (function(){try{
                         var mediaUrls=[];var push=function(v){if(typeof v==='string'&&v)mediaUrls.push(v);};
                         document.querySelectorAll('video, audio').forEach(function(el){if(el.currentSrc)push(el.currentSrc);if(el.src)push(el.src);el.querySelectorAll('source').forEach(function(s){push(s.src);});});
-                        var metaImages=[];document.querySelectorAll('meta[property="og:image"],meta[property="og:image:secure_url"],meta[property="og:image:url"],meta[name="twitter:image"],meta[name="twitter:image:src"]').forEach(function(m){var c=m.getAttribute('content');if(c)metaImages.push(c);});
+                        var metaImages=[];['meta[property="og:image:secure_url"]','meta[property="og:image:url"]','meta[property="og:image"]','meta[name="twitter:image:src"]','meta[name="twitter:image"]'].forEach(function(sel){document.querySelectorAll(sel).forEach(function(m){var c=m.getAttribute('content');if(c)metaImages.push(c);});});
                         var contentImages=[];document.querySelectorAll('img').forEach(function(im){var s=im.currentSrc||im.src;var bw=im.naturalWidth||im.width||0;var ss=im.getAttribute('srcset')||'';ss.split(',').forEach(function(part){var bits=part.trim().split(/\s+/);if(bits.length>=2){var m=/^(\d+)w$/.exec(bits[bits.length-1]);if(m&&parseInt(m[1],10)>bw){bw=parseInt(m[1],10);s=bits[0];}}});if(!s)return;var a=im.closest?im.closest('a'):null;var r=im.getBoundingClientRect?im.getBoundingClientRect():null;contentImages.push({src:s,w:bw,h:im.naturalHeight||im.height||0,href:a?a.href:'',top:r?Math.round(r.top+(window.scrollY||0)):-1});});
                         var html=(document.documentElement?document.documentElement.outerHTML:'').replace(/&amp;/g,'&');
                         var htmlUrls=(html.match(/https?:\/\/[^"'\s<>()]+/g)||[]).filter(function(c){return /\.(mp4|m3u8|webm|mkv)(\?|#|$)/i.test(c);});
@@ -1342,7 +1342,17 @@ fun pickRenderedImageCandidates(scraped: ScrapedMedia): List<String> {
 fun renderedImageAmbiguity(scraped: ScrapedMedia): String? {
     if (scraped.metaImages.any { it.startsWith("http", ignoreCase = true) }) return null
     if (!isSocialPostHost(hostOf(scraped.pageUrl))) return null
-    val distinctLarge = usableContentImages(scraped)
+    val usable = usableContentImages(scraped)
+    // A photo-viewer anchor ties an image to a post — that pick is
+    // anchored, not ambiguous.
+    if (usable.any { img ->
+            val href = img.anchorHref.lowercase()
+            "/photo/" in href || "/photos/" in href || "fbid=" in href
+        }
+    ) {
+        return null
+    }
+    val distinctLarge = usable
         .map { imageFileStem(unescapeJsonUrl(it.src).trim()) }
         .distinct()
     if (distinctLarge.size <= 1) return null
