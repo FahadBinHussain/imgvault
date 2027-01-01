@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -21,7 +20,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -29,7 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -156,11 +153,13 @@ fun UpdateScreen(
                 }
 
                 is UpdateState.Downloading -> {
-                    UpdateProgressCard(
-                        title = "Downloading version ${current.manifest.versionName}…",
+                    // The morph wavy ring is wanted here (user correction
+                    // 2027-01-01): only the checking ring was disliked.
+                    BoloWavyProgressRing(
                         progress = current.progress,
                         totalSizeBytes = current.manifest.sizeBytes,
-                        caption = "The system install prompt opens by itself when it lands.",
+                        caption = "Downloading version ${current.manifest.versionName}… " +
+                            "The system install prompt opens by itself when it lands.",
                     )
                 }
 
@@ -246,9 +245,9 @@ private fun UpdateCard(title: String, body: String) {
 }
 
 /**
- * Calm inline progress: a small spinner (or a thin linear bar when the
- * fraction is known) inside a card. Replaces the giant wavy ring overlay
- * removed 2026-12-24 — the rest of the screen stays readable.
+ * Calm inline progress card for the installing state. Downloading uses
+ * the morph wavy ring instead (wanted, restored 2027-01-01); checking
+ * uses the small inline button spinner.
  */
 @Composable
 private fun UpdateProgressCard(
@@ -298,37 +297,6 @@ private fun UpdateProgressCard(
                 caption,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/** The visible badge that names the install method (never implied). */
-@Composable
-fun UpdateMethodBadge(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.PhoneAndroid,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
     }

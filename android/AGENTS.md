@@ -3152,3 +3152,16 @@ Worker ignores re-runs of DONE rows (payload dropped on success by
 design, not "missing"). Image/video downloads write `.part` +
 rename so a killed download never leaves a half payload. Pinned by
 QueueFailureRecoveryTest (retention + method naming).
+
+## 1.0.100 — download morph ring restored, checking ring stays gone (2027-01-01)
+
+**Correction:** 1.0.97 deleted the morph wavy ring everywhere, but
+the user only disliked the checking/scanning ring. The download
+ring was good and is wanted. **Fix:** `BoloWavyProgress.kt`,
+`BoloWavyRingMath.kt`, its test, and the graphics-shapes
+dependency restored from before d772904; Downloading uses
+`BoloWavyProgressRing` again (percent/MB readout inside the ring).
+Checking stays the small inline button spinner + status line, no
+ring, screen readable. Installing/Installed keep the calm card /
+inline check row from 1.0.97 (pre-1.0.97 they never used the ring).
+Do not delete the download ring again.
