@@ -75,6 +75,30 @@ class MultiHostUploadTest {
     }
 
     @Test
+    fun `gallery landing note is named even on a clean upload`() {
+        // 1.0.101: the existing-row update must show in the queue
+        // result, never merge silently behind "Uploaded to TeraBox"
+        val outcome = multiHostOutcome(
+            landed = listOf(UploadDestination.TERABOX),
+            failures = emptyList(),
+            note = galleryLandingNote(
+                com.imgvault.app.data.InsertUploadedOutcome.UPDATED_EXISTING,
+            ),
+        )
+        assertTrue(outcome.succeeded)
+        assertEquals(
+            "Already in the gallery — existing item updated and moved to the top",
+            outcome.warningLine,
+        )
+        assertEquals(
+            "",
+            galleryLandingNote(
+                com.imgvault.app.data.InsertUploadedOutcome.INSERTED,
+            ),
+        )
+    }
+
+    @Test
     fun `clean multi-host upload has no warning`() {
         val outcome = multiHostOutcome(
             landed = listOf(UploadDestination.PIXVID, UploadDestination.IMGBB),

@@ -92,9 +92,22 @@ class GalleryRepositoryTest {
     }
 
     @Test
-    fun `insert keeps the on-conflict guard`() {
+    fun `insert upserts on conflict so a retry lands visible`() {
+        // 1.0.101: DO NOTHING left the earlier attempt's row stale /
+        // trashed / buried while the retry reported success. The
+        // upsert updates in place, untrashes, bumps to the top, and
+        // refuses a vaulted row; was_inserted tells the caller which
+        // landing happened so the queue result can name the merge.
         val (sql, _) = build()
-        assertTrue(sql.contains("on conflict (id) do nothing"))
+        assertTrue(sql.contains("on conflict (id) do update set"))
+        assertTrue(sql.contains("deleted_at = null"))
+        assertTrue(
+            sql.contains(
+                "internal_added_timestamp = excluded.internal_added_timestamp",
+            ),
+        )
+        assertTrue(sql.contains("isVaulted"))
+        assertTrue(sql.contains("returning id, (xmax = 0) as was_inserted"))
     }
 
     @Test

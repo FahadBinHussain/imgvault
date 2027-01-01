@@ -77,6 +77,27 @@ class DuplicateCheckerTest {
     )
 
     @Test
+    fun `own gallery row never duplicate-blocks a retry`() {
+        // 1.0.101: an earlier attempt landed the row, then the worker
+        // died before DONE — the retry must not block on itself
+        // (the video check always excluded its own row)
+        val own = item(id = "android-share-q1", sha256 = "deadbeef")
+        val result = checkImageDuplicates(
+            newImage(sha256 = "deadbeef"),
+            listOf(own),
+            excludeItemId = "android-share-q1",
+        )
+        assertFalse(result.isDuplicate)
+        // a different row with the same file still blocks
+        val other = checkImageDuplicates(
+            newImage(sha256 = "deadbeef"),
+            listOf(own, item(id = "other", sha256 = "deadbeef")),
+            excludeItemId = "android-share-q1",
+        )
+        assertTrue(other.isDuplicate)
+    }
+
+    @Test
     fun `exact sha256 match blocks`() {
         val result = checkImageDuplicates(newImage(sha256 = "deadbeef"), listOf(item(sha256 = "DEADBEEF")))
         assertTrue(result.isDuplicate)

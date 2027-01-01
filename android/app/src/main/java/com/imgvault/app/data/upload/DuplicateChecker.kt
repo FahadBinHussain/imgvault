@@ -272,11 +272,15 @@ private fun classifyVisualMatch(
 /**
  * The image check — the extension's three phases. Candidates include
  * trashed rows (the extension checks active AND trash); system and
- * vaulted rows never count.
+ * vaulted rows never count. The resumed upload's own row
+ * ([excludeItemId], the video check's rule) never counts either: a
+ * retry after an earlier attempt already landed the gallery row must
+ * not duplicate-block on itself (1.0.101).
  */
 fun checkImageDuplicates(
     newMeta: NewFileMetadata,
     existing: List<MediaItem>,
+    excludeItemId: String = "",
 ): DuplicateCheckResult {
     val blocking = linkedMapOf<String, DuplicateMatch>()
     val possible = linkedMapOf<String, DuplicateMatch>()
@@ -338,7 +342,10 @@ fun checkImageDuplicates(
         return match
     }
 
-    val candidates = existing.filter { !isSystemItem(it) && !isVaultedItem(it) }
+    val candidates = existing.filter {
+        !isSystemItem(it) && !isVaultedItem(it) &&
+            (excludeItemId.isEmpty() || it.id != excludeItemId)
+    }
 
     // Phase 1: context — same normalized source URL + page URL.
     val normalizedSource = normalizeUrlForDup(newMeta.sourceImageUrl)

@@ -54,17 +54,27 @@ fun partitionDestinationsForKind(
 data class MultiHostUploadOutcome(
     val landed: List<UploadDestination>,
     val failures: List<HostLegFailure>,
+    /**
+     * a named fact about how the item landed that the queue result
+     * must show (1.0.101: the gallery row already existed and was
+     * updated in place) — a merge is never silent
+     */
+    val note: String = "",
 ) {
     /** partial success is success: one landed copy saves the item */
     val succeeded: Boolean get() = landed.isNotEmpty()
 
     /** the queue-row warning for a partial success ("" when clean) */
     val warningLine: String
-        get() = if (failures.isEmpty()) {
-            ""
-        } else {
-            "Saved to ${landed.joinToString(", ") { hostLabel(it.hostKey) }} · " +
-                "missing ${failures.joinToString("; ") { it.line() }}"
+        get() {
+            val partial = if (failures.isEmpty()) {
+                ""
+            } else {
+                "Saved to ${landed.joinToString(", ") { hostLabel(it.hostKey) }} · " +
+                    "missing ${failures.joinToString("; ") { it.line() }}"
+            }
+            return listOf(note, partial).filter { it.isNotBlank() }
+                .joinToString(" · ")
         }
 
     /** the loud failure when no leg landed */
@@ -76,9 +86,11 @@ data class MultiHostUploadOutcome(
 fun multiHostOutcome(
     landed: List<UploadDestination>,
     failures: List<HostLegFailure>,
+    note: String = "",
 ): MultiHostUploadOutcome = MultiHostUploadOutcome(
     landed = landed.distinct(),
     // a host that landed is never also reported missing
     failures = failures.filter { it.destination !in landed }
         .distinctBy { it.destination },
+    note = note,
 )

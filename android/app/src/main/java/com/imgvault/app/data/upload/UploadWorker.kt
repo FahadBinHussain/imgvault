@@ -62,7 +62,7 @@ class UploadWorker(
             return@withContext Result.success()
         }
         val now = System.currentTimeMillis()
-        val item = stored.copy(
+        var item = stored.copy(
             runId = runId.ifEmpty { stored.runId },
             startedAtMs = now,
             heartbeatAtMs = now,
@@ -130,6 +130,10 @@ class UploadWorker(
                     sizeBytes = first.length(),
                 )
                 queue.updateIfRun(recovered, item.runId)
+                // the recovered file IS the upload now (1.0.101): the
+                // local row must carry its name/mime/size, or the
+                // gallery insert records the stale pre-purge values
+                item = recovered
                 // extra files from the same post become their own
                 // rows and start with this row's picks, never
                 // silently dropped
@@ -209,7 +213,10 @@ class UploadWorker(
                     )
                     if (match != null) throw DuplicateBlockedException(buildVideoDuplicateError(match))
                 } else {
-                    val result = checkImageDuplicates(metadata, existing)
+                    val result = checkImageDuplicates(
+                        metadata, existing,
+                        excludeItemId = "android-share-${item.id}",
+                    )
                     if (result.isDuplicate) throw DuplicateBlockedException(buildDuplicateError(result))
                 }
                 Log.d(tag, "duplicate check: no duplicate for ${item.fileName} (vs ${existing.size} items)")
@@ -241,11 +248,36 @@ class UploadWorker(
             if (!outcome.succeeded) {
                 throw ImgVaultException(outcome.failureLine)
             }
+            // Land the new row in the gallery cache NOW (1.0.101), so
+            // the item is in the grid when he opens it instead of
+            // waiting for a resume/pull sync to notice. A sync failure
+            // does not fail the upload — the row is in Neon — but it is
+            // named in the queue result, never silent.
+            var warningLine = outcome.warningLine
+            if (!item.uploadToVault) {
+                runCatching {
+                    ServiceLocator.galleryRepository
+                        .syncGallery(ServiceLocator.galleryCache)
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    Log.w(
+                        tag,
+                        "upload done but gallery cache sync failed for " +
+                            "${item.fileName}: ${error.message}",
+                    )
+                    warningLine = listOf(
+                        warningLine,
+                        "Saved — gallery refresh failed " +
+                            "(${error.message ?: error::class.java.simpleName}), " +
+                            "pull to refresh in the gallery",
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+            }
             val done = item.copy(
                 status = UploadStatus.DONE,
                 progress = 100,
                 error = "",
-                warning = outcome.warningLine,
+                warning = warningLine,
                 heartbeatAtMs = System.currentTimeMillis(),
             )
             queue.updateIfRun(done, item.runId)
@@ -266,11 +298,11 @@ class UploadWorker(
             ServiceLocator.uploadLogStore.appendQuietly(
                 uploadLogEntry(
                     done,
-                    if (outcome.warningLine.isBlank()) UploadLogStatus.SUCCESS else UploadLogStatus.WARNING,
-                    if (outcome.warningLine.isBlank()) {
+                    if (warningLine.isBlank()) UploadLogStatus.SUCCESS else UploadLogStatus.WARNING,
+                    if (warningLine.isBlank()) {
                         "Saved to ${landedHosts.joinToString(", ")}."
                     } else {
-                        outcome.warningLine
+                        warningLine
                     },
                 ).copy(hosts = landedHosts),
             )
@@ -279,7 +311,7 @@ class UploadWorker(
                 itemId = if (item.uploadToVault) null else neonId(item.id),
                 itemTitle = done.title.ifBlank { done.fileName },
                 hosts = landedHosts,
-                warning = outcome.warningLine,
+                warning = warningLine,
             )
             Result.success()
         } catch (e: CancellationException) {
@@ -475,10 +507,11 @@ class UploadWorker(
                 Log.w(tag, "upload leg failed: ${item.fileName} -> $destination: ${e.message}")
             }
         }
+        var note = ""
         if (copies.isNotEmpty()) {
-            insertCopies(item, title, metadata, copies)
+            note = galleryLandingNote(insertCopies(item, title, metadata, copies))
         }
-        return multiHostOutcome(copies.map { it.destination }, failures)
+        return multiHostOutcome(copies.map { it.destination }, failures, note)
     }
 
     /** the one gallery insert for a multi-host upload */
@@ -490,7 +523,7 @@ class UploadWorker(
         spzFileSize: Long? = null,
         textureFileSize: Long? = null,
         configJson: String? = null,
-    ) {
+    ): com.imgvault.app.data.InsertUploadedOutcome =
         ServiceLocator.galleryRepository.insertUploadedItem(
             id = "android-share-${item.id}",
             title = title,
@@ -518,7 +551,6 @@ class UploadWorker(
             configJson = configJson,
             hostCopies = copies,
         )
-    }
 
     /** the registry kind name for a queued file's insert ("" = derive image/video) */
     private fun uploadKindName(item: QueuedUpload): String =
@@ -602,15 +634,18 @@ class UploadWorker(
                 Log.w(tag, "scene upload leg failed: ${item.fileName} -> $destination: ${e.message}")
             }
         }
+        var note = ""
         if (copies.isNotEmpty()) {
-            insertCopies(
-                item, title, metadata, copies,
-                spzFileSize = file.length(),
-                textureFileSize = textureFile?.length(),
-                configJson = configJson,
+            note = galleryLandingNote(
+                insertCopies(
+                    item, title, metadata, copies,
+                    spzFileSize = file.length(),
+                    textureFileSize = textureFile?.length(),
+                    configJson = configJson,
+                ),
             )
         }
-        return multiHostOutcome(copies.map { it.destination }, failures)
+        return multiHostOutcome(copies.map { it.destination }, failures, note)
     }
 
     /**
@@ -730,6 +765,20 @@ fun isRetryableUploadError(message: String): Boolean {
  */
 fun shouldDropPayloadAfterUpload(outcomeSucceeded: Boolean): Boolean =
     outcomeSucceeded
+
+/**
+ * How the gallery row landed, named in the queue result (1.0.101):
+ * an updated existing row says so — the merge that used to be silent
+ * (host upload succeeded, gallery kept the stale/hidden row) is now
+ * both repaired by the upsert and named here.
+ */
+fun galleryLandingNote(
+    outcome: com.imgvault.app.data.InsertUploadedOutcome,
+): String = when (outcome) {
+    com.imgvault.app.data.InsertUploadedOutcome.INSERTED -> ""
+    com.imgvault.app.data.InsertUploadedOutcome.UPDATED_EXISTING ->
+        "Already in the gallery — existing item updated and moved to the top"
+}
 
 /** the missing-payload failure, naming whether recovery exists (1.0.94) */
 fun missingQueuedFileMessage(hasSharedLink: Boolean): String =

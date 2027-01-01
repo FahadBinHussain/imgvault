@@ -3165,3 +3165,43 @@ Checking stays the small inline button spinner + status line, no
 ring, screen readable. Installing/Installed keep the calm card /
 inline check row from 1.0.97 (pre-1.0.97 they never used the ring).
 Do not delete the download ring again.
+
+## 1.0.101 — uploaded to TeraBox but gallery never showed it (2027-01-01)
+
+**Report:** retried the failed Dodo & Lulu FB image row, queue said
+successfully uploaded to TeraBox, gallery refresh repeatedly never
+showed the new image. Neon could not be read from the VM (laptop
+asleep, conn string only there), so the row's exact state is
+unverified; the defects below are code-proven and each produces
+exactly this symptom.
+**Causes:** (1) the gallery insert was `ON CONFLICT (id) DO NOTHING`
+and the worker reported success without verifying the row landed
+visible — if an earlier attempt of the same queue row had landed the
+row (worker then died before DONE) or the row was trashed meanwhile,
+the retry uploaded to the host and the gallery kept the stale /
+trashed / buried row. The extension upserts
+(`upsertMediaRowNeon`); Android had diverged. (2) The image duplicate
+check never excluded the upload's own row (the video check always
+did), so a retry after insert-landed duplicate-blocked on itself and
+"Upload anyway" fell into (1). (3) Gallery syncs were unserialized:
+a sync whose fetch predates a just-inserted row, applying after the
+sync that added it, deletes the new row from the Room cache
+(deleteIds = cached ids the stale fetch does not list). (4) The
+[re-download] recovery updated the stored queue row but not the
+worker's local item, so the insert carried stale name/mime/size.
+(5) Worker success never synced the gallery cache; visibility waited
+for a resume/pull sync.
+**Fix:** insert upserts on conflict (extension parity): updates in
+place, `deleted_at = null`, `internal_added_timestamp` bumped to now
+(top of gallery), extra_metadata merged; a vaulted row is refused
+and the upload fails loudly naming the vault instead of overwriting
+it. `was_inserted` (xmax = 0) drives the collection count (fresh
+rows only) and the queue result names an existing-row update
+("Already in the gallery — existing item updated and moved to the
+top"), never a silent merge. Image dup check excludes its own row.
+Gallery syncs serialize on a mutex. The worker assigns the recovered
+row locally and syncs the gallery cache after a successful upload
+(sync failure named in the queue result, upload still succeeds — the
+row is in Neon). Pinned by GalleryRepositoryTest (upsert shape),
+DuplicateCheckerTest (own-row exclusion), MultiHostUploadTest
+(landing note).

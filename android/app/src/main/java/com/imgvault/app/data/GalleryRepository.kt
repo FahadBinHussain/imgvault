@@ -31,6 +31,8 @@ import com.imgvault.app.data.vault.buildMoveInLinkUpdate
 import com.imgvault.app.data.vault.buildMoveInMediaUpdate
 import com.imgvault.app.data.vault.buildMoveOutUpdate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -43,6 +45,13 @@ import okhttp3.OkHttpClient
 
 /** something in the data layer failed — the message names what and why */
 class ImgVaultException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * How an uploaded item's gallery row landed (1.0.101): a fresh row, or
+ * the queue row's earlier row updated in place. The caller names the
+ * second case in the queue result — a merge is never silent.
+ */
+enum class InsertUploadedOutcome { INSERTED, UPDATED_EXISTING }
 
 /**
  * The gallery feed.
@@ -75,16 +84,29 @@ class GalleryRepository(
      * elsewhere) out. The grid observes the cache, so it never waits for
      * this and never blanks while it runs. Returns what changed, for the log.
      */
-    suspend fun syncGallery(cache: GalleryCache): GallerySyncOutcome {
-        val fresh = loadGallery()
-        val outcome = cache.applyFresh(fresh)
-        Log.i(
-            "ImgVault",
-            "gallery sync: ${fresh.size} rows from Neon, " +
-                "+${outcome.inserted} ~${outcome.updated} -${outcome.deleted} in cache",
-        )
-        return outcome
-    }
+    /**
+     * One gallery sync at a time (1.0.101). Resume, pull-to-refresh and
+     * the upload worker can all sync at once; unserialized, a sync whose
+     * fetch predates a just-inserted row applies AFTER the sync that
+     * added it and its delta deletes the new row from the cache
+     * (deleteIds = cached ids the stale fetch does not list) — the
+     * upload succeeded, the gallery never showed it. Serialized, the
+     * later sync fetches after the earlier one applied, so its fetch
+     * is never the stale one.
+     */
+    private val syncMutex = Mutex()
+
+    suspend fun syncGallery(cache: GalleryCache): GallerySyncOutcome =
+        syncMutex.withLock {
+            val fresh = loadGallery()
+            val outcome = cache.applyFresh(fresh)
+            Log.i(
+                "ImgVault",
+                "gallery sync: ${fresh.size} rows from Neon, " +
+                    "+${outcome.inserted} ~${outcome.updated} -${outcome.deleted} in cache",
+            )
+            outcome
+        }
 
     suspend fun loadItem(id: String): MediaItem? = withContext(Dispatchers.IO) {
         val rows = client().query(ITEM_SQL, listOf(JsonPrimitive(id)))
@@ -466,8 +488,18 @@ class GalleryRepository(
      * it appears in the gallery like any other item.
      *
      * The id is stable per queue item (`android-share-<queueId>`), and the
-     * insert is `ON CONFLICT (id) DO NOTHING` — a retried worker (or a
-     * second run after a crash) cannot double-insert the same upload.
+     * insert upserts on conflict — the extension's `upsertMediaRowNeon`
+     * shape. It used to be `ON CONFLICT (id) DO NOTHING` (1.0.101 bug):
+     * when an earlier attempt of the same queue row had already landed
+     * the row (then the worker died before DONE, or the row was trashed
+     * meanwhile), the retry uploaded to the host, reported success, and
+     * the gallery row stayed stale / trashed / buried — the new image
+     * never showed. Now the conflict updates the row in place, clears
+     * `deleted_at`, and bumps `internal_added_timestamp` to now so the
+     * item lands at the top of the gallery; the outcome names the
+     * update so the queue result can say so. A vaulted row is the one
+     * exception: the update refuses it (plaintext must never overwrite
+     * a vault row) and the caller fails loudly naming the vault.
      * TeraBox links live in `extra_metadata` (the same shape the gallery
      * reads: teraboxUrl / teraboxWatchUrl / teraboxDirectUrl), and a
      * Telegram upload keeps its durable Bot API file_id there too.
@@ -552,7 +584,7 @@ class GalleryRepository(
          * multi-host upload inserts ONE row carrying every copy.
          */
         hostCopies: List<UploadedHostCopy> = emptyList(),
-    ): Unit = withContext(Dispatchers.IO) {
+    ): InsertUploadedOutcome = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val isAudio = kind == "audio"
         // songs ride the video hosts and keep the video link fields —
@@ -630,11 +662,24 @@ class GalleryRepository(
             tags = tags,
         )
         val inserted = client().query(sql, params)
-        // the collection count moves only when the row actually
-        // landed (parity #8): a retried worker hits ON CONFLICT DO
-        // NOTHING, returns no id, and must not count twice
-        if (inserted.isNotEmpty() && !collectionId.isNullOrBlank()) {
+        // no row back = the vault guard refused the update: the host
+        // copy landed but the gallery row is a vault row, and saying
+        // "uploaded" would hide that. Fail loudly naming where it is.
+        val row = inserted.firstOrNull() ?: throw ImgVaultException(
+            "The host copy landed, but this item's gallery row is in the " +
+                "Secret Vault — a plaintext upload must not overwrite it. " +
+                "Move it out of the vault, then retry.",
+        )
+        val wasInserted = row["was_inserted"].asBooleanOrFalse()
+        // the collection count moves only on a fresh row (parity #8):
+        // an updated existing row was already counted when it landed
+        if (wasInserted && !collectionId.isNullOrBlank()) {
             adjustCollectionCount(collectionId, 1)
+        }
+        if (wasInserted) {
+            InsertUploadedOutcome.INSERTED
+        } else {
+            InsertUploadedOutcome.UPDATED_EXISTING
         }
     }
 
@@ -1367,8 +1412,40 @@ class GalleryRepository(
                         ${'$'}18, ${'$'}19, ${'$'}21,
                         ${'$'}22, ${'$'}23, ${'$'}24, ${'$'}25, ${'$'}26,
                         ${'$'}27::jsonb, ${'$'}28::jsonb, ${'$'}29)
-                on conflict (id) do nothing
-                returning id
+                on conflict (id) do update set
+                  kind = excluded.kind,
+                  is_video = excluded.is_video,
+                  is_link = false,
+                  page_title = excluded.page_title,
+                  file_name = excluded.file_name,
+                  file_size = excluded.file_size,
+                  file_type = excluded.file_type,
+                  internal_added_timestamp = excluded.internal_added_timestamp,
+                  creation_date = excluded.creation_date,
+                  extra_metadata = media_items.extra_metadata || excluded.extra_metadata,
+                  sha256 = excluded.sha256,
+                  p_hash = excluded.p_hash,
+                  a_hash = excluded.a_hash,
+                  d_hash = excluded.d_hash,
+                  width = excluded.width,
+                  height = excluded.height,
+                  source_image_url = excluded.source_image_url,
+                  source_page_url = excluded.source_page_url,
+                  duration = excluded.duration,
+                  file_type_source = excluded.file_type_source,
+                  creation_date_source = excluded.creation_date_source,
+                  spz_url = excluded.spz_url,
+                  spz_file_size = excluded.spz_file_size,
+                  texture_url = excluded.texture_url,
+                  texture_file_size = excluded.texture_file_size,
+                  config_json = excluded.config_json,
+                  exif_metadata = excluded.exif_metadata,
+                  tags = excluded.tags,
+                  collection_id = excluded.collection_id,
+                  deleted_at = null
+                where coalesce(lower(media_items.extra_metadata->>'isVaulted'), 'false')
+                        not in ('true', '1', 'yes')
+                returning id, (xmax = 0) as was_inserted
             """.trimIndent()
             val params = listOf(
                 JsonPrimitive(id),
