@@ -538,6 +538,72 @@ class ResolveRepository(
             )
     }
 
+    /**
+     * Land one listed host file as a gallery row under caller
+     * metadata (1.0.104 DONE-queue heal): the queue row's title /
+     * filename / mime / size / source link / collection / tags,
+     * under the deterministic heal id, through the same verified
+     * insert as an upload. [requireUnreferenced] is the orphan
+     * gate; the sweep turns it off only for the exact file a
+     * trashed-before-DONE row references (the upload overwrote /
+     * renamed onto that path after the trash — the trashed row
+     * stays untouched, the healed row is a second visible row
+     * carrying the uploaded copy). The host file is never moved
+     * or deleted.
+     */
+    suspend fun addHostFileToGallery(
+        file: ResolveHostFile,
+        id: String,
+        title: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        sourcePageUrl: String = "",
+        collectionId: String? = null,
+        tags: List<String> = emptyList(),
+        requireUnreferenced: Boolean = true,
+    ): MediaItem {
+        if (requireUnreferenced) requireOrphanUnreferenced(file, "Not healed")
+        val plan = orphanGalleryPlan(file)
+        val copy = buildOrphanCopy(
+            file,
+            MediaItem(
+                id = id,
+                kind = plan.kind,
+                isVideo = plan.isVideo,
+                fileName = fileName,
+            ),
+        )
+        val texture = file.textureFiles.firstOrNull()
+        val result = gallery.insertUploadedItem(
+            id = id,
+            title = title.ifBlank { plan.title },
+            fileName = fileName.ifBlank { plan.fileName },
+            mimeType = mimeType.ifBlank { plan.mimeType },
+            sizeBytes = sizeBytes.takeIf { it > 0L } ?: plan.sizeBytes,
+            isVideo = plan.isVideo,
+            kind = if (plan.kind == "audio" || plan.kind == "scene") plan.kind else "",
+            thumbUrl = file.thumbUrl,
+            sourcePageUrl = sourcePageUrl,
+            collectionId = collectionId,
+            tags = tags,
+            spzUrl = copy.sceneSpzUrl,
+            spzFileSize = if (plan.kind == "scene") {
+                (sizeBytes.takeIf { it > 0L } ?: plan.sizeBytes).takeIf { it > 0L }
+            } else {
+                null
+            },
+            textureUrl = copy.sceneTextureUrl,
+            textureFileSize = texture?.sizeBytes?.takeIf { it > 0L },
+            hostCopies = listOf(copy),
+        )
+        return gallery.loadRowAny(result.id)
+            ?: throw ImgVaultException(
+                "The healed gallery row ${result.id} could not be " +
+                    "re-read — re-run the check.",
+            )
+    }
+
     private suspend fun buildOrphanCopy(
         file: ResolveHostFile,
         candidate: MediaItem,

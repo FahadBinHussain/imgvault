@@ -60,6 +60,10 @@ data class MultiHostUploadOutcome(
      * updated in place) — a merge is never silent
      */
     val note: String = "",
+    /** the gallery row the upload landed as (1.0.104 DONE verification) */
+    val galleryId: String = "",
+    /** the uploaded content hash (1.0.104 DONE verification) */
+    val sha256: String = "",
 ) {
     /** partial success is success: one landed copy saves the item */
     val succeeded: Boolean get() = landed.isNotEmpty()
@@ -87,10 +91,14 @@ fun multiHostOutcome(
     landed: List<UploadDestination>,
     failures: List<HostLegFailure>,
     note: String = "",
+    galleryId: String = "",
+    sha256: String = "",
 ): MultiHostUploadOutcome = MultiHostUploadOutcome(
     landed = landed.distinct(),
     // a host that landed is never also reported missing
     failures = failures.filter { it.destination !in landed }
         .distinctBy { it.destination },
     note = note,
+    galleryId = galleryId,
+    sha256 = sha256,
 )

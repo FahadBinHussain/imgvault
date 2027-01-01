@@ -279,6 +279,12 @@ class UploadWorker(
                 error = "",
                 warning = warningLine,
                 heartbeatAtMs = System.currentTimeMillis(),
+                // DONE verification identity (1.0.104): the sweep
+                // re-checks this exact row + hash on launch, so a
+                // success the gallery cannot show never stands
+                landedGalleryId = outcome.galleryId,
+                landedSha256 = outcome.sha256,
+                needsRepair = false,
             )
             queue.updateIfRun(done, item.runId)
             // the file now lives on the host — drop the local copy.
@@ -508,10 +514,16 @@ class UploadWorker(
             }
         }
         var note = ""
+        var galleryId = ""
         if (copies.isNotEmpty()) {
-            note = galleryLandingNote(insertCopies(item, title, metadata, copies))
+            val landed = insertCopies(item, title, metadata, copies)
+            note = galleryLandingNote(landed.outcome)
+            galleryId = landed.id
         }
-        return multiHostOutcome(copies.map { it.destination }, failures, note)
+        return multiHostOutcome(
+            copies.map { it.destination }, failures, note,
+            galleryId = galleryId, sha256 = metadata.sha256,
+        )
     }
 
     /** the one gallery insert for a multi-host upload */
@@ -523,7 +535,7 @@ class UploadWorker(
         spzFileSize: Long? = null,
         textureFileSize: Long? = null,
         configJson: String? = null,
-    ): com.imgvault.app.data.InsertUploadedOutcome =
+    ): com.imgvault.app.data.InsertUploadedResult =
         ServiceLocator.galleryRepository.insertUploadedItem(
             id = "android-share-${item.id}",
             title = title,
@@ -550,7 +562,7 @@ class UploadWorker(
             textureFileSize = textureFileSize,
             configJson = configJson,
             hostCopies = copies,
-        ).outcome
+        )
 
     /** the registry kind name for a queued file's insert ("" = derive image/video) */
     private fun uploadKindName(item: QueuedUpload): String =
@@ -635,17 +647,21 @@ class UploadWorker(
             }
         }
         var note = ""
+        var galleryId = ""
         if (copies.isNotEmpty()) {
-            note = galleryLandingNote(
-                insertCopies(
-                    item, title, metadata, copies,
-                    spzFileSize = file.length(),
-                    textureFileSize = textureFile?.length(),
-                    configJson = configJson,
-                ),
+            val landed = insertCopies(
+                item, title, metadata, copies,
+                spzFileSize = file.length(),
+                textureFileSize = textureFile?.length(),
+                configJson = configJson,
             )
+            note = galleryLandingNote(landed.outcome)
+            galleryId = landed.id
         }
-        return multiHostOutcome(copies.map { it.destination }, failures, note)
+        return multiHostOutcome(
+            copies.map { it.destination }, failures, note,
+            galleryId = galleryId, sha256 = metadata.sha256,
+        )
     }
 
     /**

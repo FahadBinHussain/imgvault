@@ -119,6 +119,34 @@ import kotlinx.coroutines.launch
 
 class QueueViewModel : ViewModel() {
     private val queue = ServiceLocator.uploadQueue
+
+    init {
+        // DONE-queue verification (1.0.104): opening the Queue
+        // re-checks every DONE row against the gallery; an
+        // invisible success heals from the host listing or flips
+        // to needs-attention — no retry/re-share needed
+        viewModelScope.launch { ServiceLocator.doneQueueHealSweep.sweep() }
+    }
+
+    /**
+     * Repair a needs-attention row (1.0.104): re-download from the
+     * stored shared link and upload again through the normal
+     * worker (its missing-payload path). No link = nothing to
+     * re-download; the row error already names re-share.
+     */
+    fun repair(item: QueuedUpload) {
+        if (com.imgvault.app.data.upload.extractFirstUrl(item.sourceText) == null) return
+        viewModelScope.launch {
+            queue.startUpload(
+                item,
+                item.destination,
+                item.title.ifBlank { item.fileName.substringBeforeLast('.') },
+                item.uploadToVault,
+                destinations = item.effectiveDestinations,
+            )
+        }
+    }
+
     val items = queue.items.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
@@ -516,6 +544,7 @@ fun QueueScreen(
                             onClick = { selected = item },
                             onDelete = { viewModel.remove(item) },
                             onUploadAnyway = { viewModel.uploadAnyway(item) },
+                            onRepair = { viewModel.repair(item) },
                             onStartNow = {
                                 viewModel.startUpload(
                                     item,
@@ -805,6 +834,7 @@ private fun QueueRow(
     onDelete: () -> Unit,
     onUploadAnyway: () -> Unit = {},
     onStartNow: () -> Unit = {},
+    onRepair: () -> Unit = {},
 ) {
     BrandCard {
         Column(
@@ -889,10 +919,12 @@ private fun QueueRow(
                     UploadStatus.FAILED -> Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = BrandColors.SurfaceVariant,
-                        modifier = Modifier.clickable(onClick = onClick),
+                        modifier = Modifier.clickable(
+                            onClick = if (item.needsRepair) onRepair else onClick,
+                        ),
                     ) {
                         Text(
-                            "Retry",
+                            if (item.needsRepair) "Repair" else "Retry",
                             style = MaterialTheme.typography.labelLarge,
                             color = BrandColors.OnBackground,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),

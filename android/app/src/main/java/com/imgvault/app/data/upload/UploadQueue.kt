@@ -123,6 +123,20 @@ data class QueuedUpload(
     val attemptCount: Int = 0,
     /** live upload phase ("Uploading chunk 1/2"); blank when not uploading (1.0.95) */
     val phase: String = "",
+    /**
+     * The gallery row the upload landed as + its content hash
+     * (1.0.104), stored at DONE so the DONE-queue sweep can verify
+     * the success exactly instead of by queue-derived id + size.
+     * Blank on rows finished before 1.0.104 and on vault uploads.
+     */
+    val landedGalleryId: String = "",
+    val landedSha256: String = "",
+    /**
+     * The DONE sweep flipped this row from a false success to
+     * needs-attention (1.0.104): the queue offers Repair
+     * (re-download from the stored shared link) instead of Retry.
+     */
+    val needsRepair: Boolean = false,
 ) {
     /** every picked host; old rows read their single [destination] */
     val effectiveDestinations: List<UploadDestination>
@@ -484,6 +498,7 @@ class UploadQueue(
             collectionName = collectionName ?: item.collectionName,
             tags = tags ?: item.tags,
             vaultHostKeys = vaultHostKeys ?: item.vaultHostKeys,
+            needsRepair = false,
             runId = runId,
             workRequestedAtMs = now,
             startedAtMs = 0L,

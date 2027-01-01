@@ -3304,3 +3304,67 @@ shadows the set's own `add` inside itself and recurses to
 `StackOverflowError` — the identity collector is `addIdentity`.
 872 tests ran, those 4 verification cases failed, fix-forward
 same versionCode (104 was never published).
+
+## 1.0.104 — DONE rows heal themselves, no retry/re-share (2027-01-01)
+
+**Standing invariant, retroactive half:** the 1.0.103 rule
+(success = a visible gallery row carrying the uploaded content)
+is enforced on rows that ALREADY say DONE. A DONE row cannot be
+retried — the payload dropped on success by design — so "retry /
+re-share it" is not a fix for an existing successful-but-invisible
+item (his correction, same day: the Dodo queue row already showed
+successful). The app heals it itself.
+
+**Audit:** a pre-1.0.104 DONE row retains title, fileName,
+mimeType, sizeBytes, sourceText (shared link), destinations,
+collection/tags, warning and heartbeatAtMs (when DONE was
+written) — no sha256, no host result (path/fs_id/url), no gallery
+row id, no thumbnail. From 1.0.104 the worker also stores
+`landedGalleryId` + `landedSha256` on the DONE row, so future
+rows verify exactly; older rows verify by queue-derived id +
+size and heal by filename-variant + size.
+
+**Sweep (`data/upload/DoneQueueHealSweep.kt`, pure half
+`DoneQueueHealLogic.kt`):** runs on app launch (MainActivity) and
+Queue open (QueueViewModel init), mutex-serialized, 60s throttle.
+Every DONE row is judged against fresh rows (gallery + trash +
+vault). Healthy = untouched. Timing is the intent signal: trashed
+AFTER the DONE write (or vaulted) = the user disposing of a
+landed item, settled, never resurrected; trashed BEFORE the DONE
+write = the upload landed after the trash (trashed row is the
+earlier wrong content), unhealthy. Missing row / size-or-hash
+mismatch = unhealthy. Vault uploads and link-only rows skip.
+
+**Heal:** one Resolve listing per needed listable host (TeraBox /
+uDrop / Filemoon / Telegram), shared across rows. Orphan
+candidates = picked destination + filename variant (exact or the
+`(1)` rename copy, TeraBox-sanitized name counts) + listed size
+equal to the queue size. Exactly one candidate: a visible row is
+created from it under the queue row's title/filename/mime/source
+link/collection/tags, deterministic id
+`android-share-<queueId>-heal-<hash of host file>`, through the
+1.0.103 verified insert (`ResolveRepository.addHostFileToGallery`);
+the queue result names the heal ("Healed missing gallery item —
+… Nothing was re-uploaded"). No orphan but the trashed-before-DONE
+row references a TeraBox path: the upload overwrote that path, so
+a second visible row heals from that exact file, trashed row
+untouched. Idempotent: heal ids are deterministic and a healed
+row verifies HEALTHY next sweep — repeats create no duplicates.
+
+**Loud flip:** no candidate, ambiguous candidates (>1, none
+picked automatically), or an unlistable host only (ImgBB/Pixvid —
+named honestly) flips the row from false success to
+needs-attention FAILED (`needsRepair`), error naming exactly what
+is missing; the queue button becomes **Repair**, re-downloading
+from the stored shared link through the worker's missing-payload
+path (no link = error names re-share). A gallery-read or host
+listing failure (offline, dead cookie) flips NOTHING — the sweep
+retries next launch instead of manufacturing failures.
+
+**Pinned by** `DoneQueueHealLogicTest` (trashed-before/after-DONE,
+healthy no-op, healed-row idempotency, missing row, size
+mismatch, vault skip, `(1)` orphan candidate, ambiguous set,
+deterministic heal id, name variants, needs-attention text).
+Phone proof owed: update to 1.0.104, open the app (or Queue) —
+the Dodo image appears in the gallery with NO retry/re-share,
+queue row names the heal, old wrong row stays in trash.

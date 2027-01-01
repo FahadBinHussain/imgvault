@@ -98,6 +98,13 @@ object ServiceLocator {
         HostDeleter(settings, http, teraBoxClient, pullMissingSettings = { settingsSync.pullMissing() })
     }
 
+    /** DONE-queue verification + heal sweep (1.0.104) */
+    val doneQueueHealSweep: com.imgvault.app.data.upload.DoneQueueHealSweep by lazy {
+        com.imgvault.app.data.upload.DoneQueueHealSweep(
+            uploadQueue, galleryRepository, resolveRepository, uploadLogStore,
+        )
+    }
+
     /** host-integrity Resolve checks + orphan actions (parity #15) */
     val resolveRepository: ResolveRepository by lazy {
         ResolveRepository(settings, http, galleryRepository, teraBoxClient)

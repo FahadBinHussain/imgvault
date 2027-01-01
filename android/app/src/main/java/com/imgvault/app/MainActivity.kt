@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
         // After setContent: the decor view exists, so the reel
         // extractor's invisible WebView can attach to it.
         reconcileUploadJournal()
+        sweepDoneQueue()
         handleIncomingIntent(intent)
         checkForUpdateOnLaunch()
     }
@@ -221,6 +222,18 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 Log.w("ImgVault", "upload journal reconcile failed: ${e.message}")
             }
+        }
+    }
+
+    /**
+     * DONE-queue verification on launch (1.0.104): a DONE row the
+     * gallery cannot show heals itself from the host listing, or
+     * flips to needs-attention with a Repair action — the user
+     * never has to retry/re-share a row that already says success.
+     */
+    private fun sweepDoneQueue() {
+        lifecycleScope.launch {
+            ServiceLocator.doneQueueHealSweep.sweep()
         }
     }
 
