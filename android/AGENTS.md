@@ -3205,3 +3205,29 @@ row locally and syncs the gallery cache after a successful upload
 row is in Neon). Pinned by GalleryRepositoryTest (upsert shape),
 DuplicateCheckerTest (own-row exclusion), MultiHostUploadTest
 (landing note).
+
+## 1.0.102 — video player controls overlap, tap hid one layer only (2027-01-01)
+
+**Report:** vault video detail: prev/next arrows overlapped the
+skip buttons, the time readout sat on the Download label, the
+seekbar crowded the action bar, and one tap hid one layer while
+the other stayed. Mockup approved first
+(`imgvault-ui-mockup/video-player-controls.png`).
+**Cause:** PlayerView's built-in controller (`useController =
+true`) is a second chrome layer with its own tap/timer, separate
+from the screens' `chromeVisible`; its centre row and bottom
+readout were drawn over the app chrome.
+**Fix:** built-in controller off in gallery + vault; shared
+`ui/common/PlayerChrome.kt` transport (skip back 5 / play-pause /
+skip 15 only, clear gaps) + seekbar row (current time left,
+duration right) in the bottom column between counter pill and
+action bar. ONE `chromeVisible` boolean drives top bar, edge
+arrows, transport, counter, seekbar and action bar; tap toggles
+all together, hidden is pure video. Prev/next arrows stay pinned
+to the screen edges. Action bar is a solid translucent strip
+with a top divider. Gallery source switcher gets bottom room so
+it never slides under the stacked rows; web-page hosts keep
+their in-page controls (custom transport only while a direct
+player is bound). Image detail already had the single-boolean
+chrome, no split defect there. Pinned by PlayerChromeTest (time
+format, skip clamp, seek fraction).

@@ -86,6 +86,10 @@ import com.imgvault.app.data.VaultItem
 import com.imgvault.app.data.VaultPreview
 import com.imgvault.app.ui.common.BrandPageBackground
 import com.imgvault.app.ui.common.CircleIconButton
+import com.imgvault.app.ui.common.PlayerChromeState
+import com.imgvault.app.ui.common.PlayerSeekRow
+import com.imgvault.app.ui.common.PlayerTransport
+import com.imgvault.app.ui.common.rememberPlayerChromeState
 import com.imgvault.app.ui.gallery.detailNextId
 import com.imgvault.app.ui.gallery.detailPositionLabel
 import com.imgvault.app.ui.gallery.detailPrevId
@@ -129,6 +133,7 @@ fun VaultDetailScreen(
     // handed over; the route id is only where the walk starts
     var currentId by remember(itemId) { mutableStateOf(itemId) }
     var chromeVisible by remember(currentId) { mutableStateOf(true) }
+    val playerChrome = rememberPlayerChromeState(currentId)
     val detailScroll = remember(currentId) { ScrollState(0) }
     val scope = rememberCoroutineScope()
 
@@ -158,6 +163,8 @@ fun VaultDetailScreen(
                             onDownload = viewModel::downloadToDevice,
                             viewportHeight = viewportHeight,
                             onTapChrome = { chromeVisible = !chromeVisible },
+                            chromeVisible = chromeVisible,
+                            playerChrome = playerChrome,
                         )
 
                         else -> Box(
@@ -300,15 +307,17 @@ fun VaultDetailScreen(
                             }
                             Spacer(Modifier.height(8.dp))
                         }
-                        Box {
+                        PlayerSeekRow(state = playerChrome)
+                        Box(
+                            modifier = Modifier.background(
+                                Color(0xFF0C0518).copy(alpha = 0.82f),
+                            ),
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .matchParentSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
-                                        ),
-                                    ),
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(Color.White.copy(alpha = 0.12f)),
                             )
                             Row(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -421,6 +430,8 @@ private fun VaultDetailContent(
     onDownload: () -> Unit = {},
     viewportHeight: Dp = 600.dp,
     onTapChrome: () -> Unit = {},
+    chromeVisible: Boolean = true,
+    playerChrome: PlayerChromeState? = null,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
@@ -432,7 +443,10 @@ private fun VaultDetailContent(
         ) {
             when {
                 item.isVideo || item.isAudio ->
-                    VaultVideoPane(item = item, preview = preview, video = video)
+                    VaultVideoPane(
+                        item = item, preview = preview, video = video,
+                        playerChrome = playerChrome,
+                    )
                 item.isLink -> VaultLinkPane(item = item, preview = preview)
                 item.isScene -> Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -455,6 +469,22 @@ private fun VaultDetailContent(
                 )
                 else -> VaultPreviewImage(
                     item = item, preview = preview, modifier = Modifier.fillMaxSize(),
+                )
+            }
+            // one tap toggles ALL chrome together (1.0.102
+            // mockup); only while a direct player is bound
+            if (playerChrome?.player != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(item.id) {
+                            detectTapGestures(onTap = { onTapChrome() })
+                        },
+                )
+                PlayerTransport(
+                    state = playerChrome,
+                    visible = chromeVisible,
+                    modifier = Modifier.align(Alignment.Center),
                 )
             }
         }
@@ -579,7 +609,12 @@ private fun VaultPreviewImage(item: VaultItem, preview: VaultPreview?, modifier:
  * decrypts them on the fly — the video is never downloaded to a file first.
  */
 @Composable
-private fun VaultVideoPane(item: VaultItem, preview: VaultPreview?, video: VaultVideoState?) {
+private fun VaultVideoPane(
+    item: VaultItem,
+    preview: VaultPreview?,
+    video: VaultVideoState?,
+    playerChrome: PlayerChromeState? = null,
+) {
     val context = LocalContext.current
     when (video) {
         null, is VaultVideoState.Loading -> Box(
@@ -611,7 +646,11 @@ private fun VaultVideoPane(item: VaultItem, preview: VaultPreview?, video: Vault
             val exoPlayer = remember(item.id) { ExoPlayer.Builder(context).build() }
 
             DisposableEffect(exoPlayer) {
-                onDispose { exoPlayer.release() }
+                playerChrome?.bind(exoPlayer)
+                onDispose {
+                    playerChrome?.unbind(exoPlayer)
+                    exoPlayer.release()
+                }
             }
 
             LaunchedEffect(video.blobUrl) {
@@ -630,7 +669,10 @@ private fun VaultVideoPane(item: VaultItem, preview: VaultPreview?, video: Vault
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
-                        useController = true
+                        // custom transport (PlayerChrome) is the
+                        // only controller layer — the built-in one
+                        // hid/showed on its own tap and timer
+                        useController = false
                         this.player = exoPlayer
                     }
                 },

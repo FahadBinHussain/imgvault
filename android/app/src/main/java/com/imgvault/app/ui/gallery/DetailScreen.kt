@@ -127,6 +127,10 @@ import com.imgvault.app.ui.common.BrandPageBackground
 import com.imgvault.app.ui.common.CardDivider
 import com.imgvault.app.ui.common.CircleIconButton
 import com.imgvault.app.ui.common.HostTile
+import com.imgvault.app.ui.common.PlayerChromeState
+import com.imgvault.app.ui.common.PlayerSeekRow
+import com.imgvault.app.ui.common.PlayerTransport
+import com.imgvault.app.ui.common.rememberPlayerChromeState
 import com.imgvault.app.ui.common.PushedPageHeader
 import com.imgvault.app.ui.common.SectionLabel
 import com.imgvault.app.ui.common.StatusBad
@@ -395,6 +399,7 @@ fun DetailScreen(
     // Google Photos detail chrome: tap the media to hide/show the
     // overlay bars; a fresh item always starts with them visible
     var chromeVisible by remember(currentId) { mutableStateOf(true) }
+    val playerChrome = rememberPlayerChromeState(currentId)
     val detailScroll = remember(currentId) { ScrollState(0) }
 
     BrandPageBackground(modifier = modifier) {
@@ -601,7 +606,31 @@ fun DetailScreen(
                                     fullViewport = true,
                                     chromeVisible = chromeVisible,
                                     onTapChrome = { chromeVisible = !chromeVisible },
+                                    playerChrome = playerChrome,
                                 )
+                                // one tap toggles ALL chrome together
+                                // (1.0.102 mockup): this layer only
+                                // exists while a direct player is
+                                // bound, so web-page hosts keep their
+                                // own in-page controls untouched
+                                if (playerChrome.player != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .pointerInput(currentId) {
+                                                detectTapGestures(
+                                                    onTap = {
+                                                        chromeVisible = !chromeVisible
+                                                    },
+                                                )
+                                            },
+                                    )
+                                    PlayerTransport(
+                                        state = playerChrome,
+                                        visible = chromeVisible,
+                                        modifier = Modifier.align(Alignment.Center),
+                                    )
+                                }
                             }
                             // the info sheet
                             Column(
@@ -708,18 +737,17 @@ fun DetailScreen(
                                     }
                                     Spacer(Modifier.height(8.dp))
                                 }
-                                Box {
+                                PlayerSeekRow(state = playerChrome)
+                                Box(
+                                    modifier = Modifier.background(
+                                        Color(0xFF0C0518).copy(alpha = 0.82f),
+                                    ),
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .matchParentSize()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    listOf(
-                                                        Color.Transparent,
-                                                        Color.Black.copy(alpha = 0.55f),
-                                                    ),
-                                                ),
-                                            ),
+                                            .fillMaxWidth()
+                                            .height(1.dp)
+                                            .background(Color.White.copy(alpha = 0.12f)),
                                     )
                                     Row(
                                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1232,6 +1260,7 @@ private fun VideoPane(
     provider: String,
     onDownload: (url: String, sourceKey: String) -> Unit,
     modifier: Modifier = Modifier,
+    playerChrome: PlayerChromeState? = null,
 ) {
     // every host with a playable link, preferred host first
     val sources = remember(item, provider) { item.videoSources(provider) }
@@ -1287,6 +1316,7 @@ private fun VideoPane(
                     item = item,
                     url = effectiveUrl,
                     retryKey = retryKey,
+                    playerChrome = playerChrome,
                     onFailed = { message ->
                         failed = VideoFailure(current.sourceKey, hostLabel(current.sourceKey), message)
                     },
@@ -1392,6 +1422,7 @@ private fun VideoPlayer(
     retryKey: Int,
     onFailed: (String) -> Unit,
     modifier: Modifier = Modifier,
+    playerChrome: PlayerChromeState? = null,
 ) {
     val context = LocalContext.current
     when {
@@ -1409,7 +1440,11 @@ private fun VideoPlayer(
             val exoPlayer = remember(item.id) { ExoPlayer.Builder(context).build() }
 
             DisposableEffect(exoPlayer) {
-                onDispose { exoPlayer.release() }
+                playerChrome?.bind(exoPlayer)
+                onDispose {
+                    playerChrome?.unbind(exoPlayer)
+                    exoPlayer.release()
+                }
             }
 
             // the listener is re-registered when the playing source
@@ -1433,7 +1468,10 @@ private fun VideoPlayer(
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
-                        useController = true
+                        // custom transport (PlayerChrome) is the
+                        // only controller layer — the built-in one
+                        // hid/showed on its own tap and timer
+                        useController = false
                         this.player = exoPlayer
                     }
                 },
@@ -1741,6 +1779,7 @@ private fun DetailMediaCard(
     fullViewport: Boolean = false,
     chromeVisible: Boolean = true,
     onTapChrome: () -> Unit = {},
+    playerChrome: PlayerChromeState? = null,
 ) {
     val servingHost = when {
         item.isLink -> null
@@ -1784,6 +1823,14 @@ private fun DetailMediaCard(
                 item = item,
                 provider = hosts.video,
                 onDownload = onDownload,
+                // leave room for counter + seekbar + action bar
+                // so the source switcher never slides under them
+                modifier = if (fullViewport) {
+                    Modifier.padding(bottom = 176.dp)
+                } else {
+                    Modifier
+                },
+                playerChrome = playerChrome,
             )
             // 3D scene: texture picture + the real splat viewer
             // entry (parity #2) — tap the card or the button.
