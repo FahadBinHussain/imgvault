@@ -3124,3 +3124,31 @@ fall to the biggest content image when no meta exists; saving an
 image there is element-anchored (right-click srcUrl / closest
 `<img>`), and yt-dlp runs in the native host for video links. The
 rendered scrape now collects meta in that same priority order.
+
+## 1.0.99 — re-download rendered scrape never opened in the worker (2027-01-01)
+
+**Report:** Dodo & Lulu FB image row FAILED "queued file is missing
+and [re-download] failed: No video or image found ... (yt-dlp has
+no extractor for this site yet)".
+**Cause:** re-download already used the same extractor entry point
+as a fresh share, but `scrapeRenderedPage` attached its invisible
+WebView via `context as? Activity` — the UploadWorker only has the
+application context, so the WebView stayed unattached and never
+loaded (its own comment: MUST attach or it never loads). Plain
+fetch finds no meta on the FB login shell, so the chain ended at
+the misleading yt-dlp-only message. Payload audit: in-app deletes
+are success-only (worker, after a host copy landed), user row
+remove, and enqueue-failure cleanup; journal sweep and Settings
+Clear cache never touch `filesDir/upload-queue` — the original
+purge was outside the app, so re-download is the recovery and it
+must actually work.
+**Fix:** `ForegroundActivity` tracker (resumed Activity, weak ref,
+registered in ImgVaultApp); scrape attaches to it when the caller
+context is not an Activity, and names "app not in foreground, open
+ImgVault and tap Retry" when none exists. Extraction failure now
+names every method tried with its reason (`extractionFailureMessage`:
+yt-dlp / plain fetch / rendered page) instead of blaming yt-dlp.
+Worker ignores re-runs of DONE rows (payload dropped on success by
+design, not "missing"). Image/video downloads write `.part` +
+rename so a killed download never leaves a half payload. Pinned by
+QueueFailureRecoveryTest (retention + method naming).

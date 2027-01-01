@@ -49,6 +49,13 @@ class UploadWorker(
         val queue = ServiceLocator.uploadQueue
         val stored = queue.get(queueId)
             ?: return@withContext Result.failure(workDataOf(KEY_ERROR to "Queued item is gone."))
+        if (stored.status == UploadStatus.DONE) {
+            // Payload was dropped on success by design — a stray
+            // re-run must not read that as "queued file missing"
+            // and re-download/re-upload a saved item.
+            Log.w(tag, "upload worker: row already DONE, ignoring re-run for ${stored.fileName}")
+            return@withContext Result.success()
+        }
         val runId = inputData.getString(KEY_RUN_ID).orEmpty()
         if (runId.isNotEmpty() && stored.runId.isNotEmpty() && stored.runId != runId) {
             Log.w(tag, "upload worker: stale run ignored for ${stored.fileName}")
@@ -242,8 +249,13 @@ class UploadWorker(
                 heartbeatAtMs = System.currentTimeMillis(),
             )
             queue.updateIfRun(done, item.runId)
-            // the file now lives on the host — drop the local copy
-            queue.queueDir(item.id).deleteRecursively()
+            // the file now lives on the host — drop the local copy.
+            // This is the ONLY worker path that deletes a payload:
+            // FAILED/QUEUED rows keep theirs until success or the
+            // user deletes the row (audit 2027-01-01).
+            if (shouldDropPayloadAfterUpload(outcome.succeeded)) {
+                queue.queueDir(item.id).deleteRecursively()
+            }
             val where = if (item.uploadToVault) "secret vault" else outcome.landed.joinToString(",") { it.name.lowercase() }
             Log.d(tag, "upload done: ${item.fileName} -> $where")
             val landedHosts = if (item.uploadToVault) {
@@ -708,6 +720,16 @@ fun isRetryableUploadError(message: String): Boolean {
         "precreate", "got no answer", "locateupload", "stalled",
     ).any { it in m }
 }
+
+/**
+ * Payload retention: the local copy drops only when a host copy
+ * landed. A failed or partial-no-land upload keeps the payload so
+ * Retry uploads the same file; the only other delete is the user
+ * removing the row (UploadQueue.remove). Settings Clear cache
+ * never touches upload-queue (AppCache audit, 1.0.94).
+ */
+fun shouldDropPayloadAfterUpload(outcomeSucceeded: Boolean): Boolean =
+    outcomeSucceeded
 
 /** the missing-payload failure, naming whether recovery exists (1.0.94) */
 fun missingQueuedFileMessage(hasSharedLink: Boolean): String =

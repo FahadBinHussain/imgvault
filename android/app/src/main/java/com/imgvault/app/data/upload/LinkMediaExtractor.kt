@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.imgvault.app.core.ForegroundActivity
 import com.imgvault.app.core.ServiceLocator
 import com.imgvault.app.core.terabox.TeraBoxClient
 import com.imgvault.app.data.ImgVaultException
@@ -86,6 +87,10 @@ class LinkMediaExtractor(
     private val cookieSync: CookieSync? = null,
 ) {
     private val tag = "ImgVault"
+
+    /** why the last rendered scrape produced nothing ("" when it loaded) */
+    @Volatile
+    private var lastScrapeFailure: String = ""
 
     /**
      * The cookie-sync mailbox reader — the ServiceLocator singleton, so
@@ -284,19 +289,27 @@ class LinkMediaExtractor(
             } catch (e: ImgVaultException) {
                 throw if (staleSuffix.isNotEmpty()) ImgVaultException(e.message.orEmpty() + staleSuffix, e) else e
             }
-            if (!rendered.isNullOrEmpty()) {
-                Log.d(tag, "link extraction: ${rendered.size} image URL(s) from the rendered page ($host)")
-                return rendered
+            if (rendered.files.isNotEmpty()) {
+                Log.d(tag, "link extraction: ${rendered.files.size} image URL(s) from the rendered page ($host)")
+                return rendered.files
             }
-            if (imageFallbackFailure != null) {
-                throw if (staleSuffix.isNotEmpty()) ImgVaultException(imageFallbackFailure.message.orEmpty() + staleSuffix, imageFallbackFailure) else imageFallbackFailure
-            }
-            val summary = summarizeYtDlpFailure(combined)
-            if (summary != null) throw ImgVaultException(summary + staleSuffix)
+            // Every method ran and none found media: name each one
+            // and why it failed. The old message blamed yt-dlp alone
+            // ("no extractor for this site") even when the plain
+            // fetch and the rendered scrape were the methods that
+            // actually mattered for a photo post — and in the worker
+            // re-download path the scrape could not even attach its
+            // WebView (user bug, 2027-01-01).
             throw ImgVaultException(
-                "No video or image found on this $host page — the page has no direct " +
-                    "media (yt-dlp has no extractor for this site yet). " +
-                    "Share the file itself instead.$staleSuffix",
+                extractionFailureMessage(
+                    host = host,
+                    ytDlpReason = summarizeYtDlpFailure(combined)
+                        ?: "no video/media extractor matched this page",
+                    plainReason = imageFallbackFailure?.message
+                        ?: "no meta image on the fetched page",
+                    renderedReason = rendered.failureReason
+                        .ifBlank { "rendered page exposed no usable image" },
+                ) + staleSuffix,
             )
         } finally {
             cookiesFile?.delete()
@@ -546,15 +559,21 @@ class LinkMediaExtractor(
         pageUrl: String,
         cookies: List<BrowserCookie>,
         item: QueuedUpload,
-    ): List<File>? {
+    ): RenderedResolveOutcome {
         val scraped = try {
             scrapeRenderedPage(pageUrl, cookies, wantImages = true)
         } catch (e: Exception) {
             Log.w(tag, "link extraction: [rendered-image-resolve] scrape failed: ${e.message}")
-            return null
+            return RenderedResolveOutcome(
+                emptyList(),
+                "scrape failed: ${e.message ?: e::class.java.simpleName}",
+            )
         } ?: run {
             Log.w(tag, "link extraction: [rendered-image-resolve] rendered page did not load")
-            return null
+            return RenderedResolveOutcome(
+                emptyList(),
+                lastScrapeFailure.ifBlank { "rendered page did not load" },
+            )
         }
         val candidates = pickRenderedImageCandidates(scraped)
         if (candidates.isEmpty()) {
@@ -563,11 +582,17 @@ class LinkMediaExtractor(
             // no-media error — and never upload a guessed image.
             renderedImageAmbiguity(scraped)?.let { throw ImgVaultException(it) }
             Log.d(tag, "link extraction: [rendered-image-resolve] rendered page exposed no usable image")
-            return null
+            return RenderedResolveOutcome(
+                emptyList(),
+                scraped.scrapeError.ifBlank { "rendered page exposed no usable image" },
+            )
         }
         Log.d(tag, "link extraction: [rendered-image-resolve] ${candidates.size} image URL(s) from the rendered page")
         val cookieHeader = cookies.joinToString("; ") { "${it.name}=${it.value}" }
-        return downloadImages(candidates, pageUrl, cookieHeader, item, scraped.title)
+        return RenderedResolveOutcome(
+            downloadImages(candidates, pageUrl, cookieHeader, item, scraped.title),
+            "",
+        )
     }
 
     /**
@@ -740,12 +765,29 @@ class LinkMediaExtractor(
         cookies: List<BrowserCookie> = emptyList(),
         wantImages: Boolean = false,
     ): ScrapedMedia? {
+        lastScrapeFailure = ""
         return withTimeoutOrNull(TIMEOUT_MS) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
-                    val webView = WebView(context)
-                    val activity = context as? Activity
+                    // The WebView MUST attach to a window or it never
+                    // loads. A fresh share passes the Activity; the
+                    // UploadWorker re-download only has the
+                    // application context, so fall back to the
+                    // resumed Activity (the user is looking at the
+                    // queue when they tap Retry). No Activity at all
+                    // (app closed) = name it, never a silent null
+                    // that reads as "no media on the page".
+                    val activity = (context as? Activity) ?: ForegroundActivity.current()
                     val decor = activity?.window?.decorView as? ViewGroup
+                    if (decor == null) {
+                        lastScrapeFailure =
+                            "rendered page could not open — the app is not in the foreground; " +
+                                "open ImgVault and tap Retry"
+                        Log.w(tag, "link extraction: [rendered-page] $lastScrapeFailure")
+                        cont.resume(null)
+                        return@suspendCancellableCoroutine
+                    }
+                    val webView = WebView(activity)
                     webView.visibility = View.INVISIBLE
                     decor?.addView(webView, ViewGroup.LayoutParams(1, 1))
                     var detached = false
@@ -863,6 +905,8 @@ class LinkMediaExtractor(
                             error: android.webkit.WebResourceError?,
                         ) {
                             super.onReceivedError(view, request, error)
+                            lastScrapeFailure =
+                                "rendered page load error: ${error?.description ?: "unknown"}"
                             Log.w(tag, "link extraction: rendered-page error ${error?.description}")
                             detach()
                             if (cont.isActive) cont.resume(null)
@@ -872,6 +916,10 @@ class LinkMediaExtractor(
                 }
             }
         } ?: run {
+            if (lastScrapeFailure.isBlank()) {
+                lastScrapeFailure =
+                    "rendered page scrape timed out after ${TIMEOUT_MS / 1000}s"
+            }
             Log.w(tag, "link extraction: rendered-page scrape timed out after ${TIMEOUT_MS}ms")
             null
         }
@@ -938,8 +986,16 @@ class LinkMediaExtractor(
                 throw ImgVaultException("The video link returned a page, not a video file — the link may have expired. Share it again.")
             }
             val body = resp.body ?: throw ImgVaultException("Video download failed: empty response.")
+            // .part + rename: a killed download must never leave a
+            // half-written file sitting in the queue dir as if it
+            // were the payload.
+            val part = File(dir, "$fileName.part")
             body.byteStream().use { input ->
-                FileOutputStream(dest).use { output -> input.copyTo(output) }
+                FileOutputStream(part).use { output -> input.copyTo(output) }
+            }
+            if (!part.renameTo(dest)) {
+                part.delete()
+                throw ImgVaultException("Video download failed: could not save the downloaded file.")
             }
         }
         if (!dest.exists() || dest.length() <= 0) {
@@ -1024,8 +1080,13 @@ class LinkMediaExtractor(
                 throw ImgVaultException("The image link returned a page, not an image file — the post link may have expired. Share it again.")
             }
             val body = resp.body ?: throw ImgVaultException("Image download failed: empty response.")
+            val part = File(dir, "$fileName.part")
             body.byteStream().use { input ->
-                FileOutputStream(dest).use { output -> input.copyTo(output) }
+                FileOutputStream(part).use { output -> input.copyTo(output) }
+            }
+            if (!part.renameTo(dest)) {
+                part.delete()
+                throw ImgVaultException("Image download failed: could not save the downloaded file.")
             }
         }
         if (!dest.exists() || dest.length() <= 0) {
@@ -1555,6 +1616,29 @@ fun isRestrictedFailure(combined: String): Boolean {
  * (background.js `summarizeNativeDownloadMessage`). Null = no specific
  * cause — the caller falls back to the no-media message.
  */
+/** [renderedImageResolve] result: files, or the named reason there are none. */
+data class RenderedResolveOutcome(
+    val files: List<File>,
+    val failureReason: String,
+)
+
+/**
+ * The extraction failure the user reads when every method ran and
+ * none found media — each method named with its own reason, never
+ * the old yt-dlp-only "no extractor for this site" line (which hid
+ * that the rendered scrape never even opened in the worker
+ * re-download path, user bug 2027-01-01).
+ */
+fun extractionFailureMessage(
+    host: String,
+    ytDlpReason: String,
+    plainReason: String,
+    renderedReason: String,
+): String =
+    "No video or image found on this $host page. Tried: " +
+        "yt-dlp ($ytDlpReason); plain page fetch ($plainReason); " +
+        "rendered page ($renderedReason). Share the file itself instead."
+
 fun summarizeYtDlpFailure(raw: String): String? {
     val text = raw.trim()
     if (text.isEmpty()) return null

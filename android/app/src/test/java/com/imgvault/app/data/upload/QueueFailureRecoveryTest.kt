@@ -83,4 +83,25 @@ class QueueFailureRecoveryTest {
         assertTrue(missingQueuedFileMessage(true).contains("re-downloads"))
         assertTrue(missingQueuedFileMessage(false).contains("no shared link"))
     }
+
+    @Test
+    fun payloadDropsOnlyWhenHostCopyLanded() {
+        assertTrue(shouldDropPayloadAfterUpload(true))
+        assertFalse(shouldDropPayloadAfterUpload(false))
+    }
+
+    @Test
+    fun extractionFailureNamesEveryMethod() {
+        val msg = extractionFailureMessage(
+            host = "www.facebook.com",
+            ytDlpReason = "no video/media extractor matched this page",
+            plainReason = "no meta image on the fetched page",
+            renderedReason = "rendered page could not open — the app is not in the foreground; open ImgVault and tap Retry",
+        )
+        assertTrue(msg.contains("yt-dlp (no video/media extractor"))
+        assertTrue(msg.contains("plain page fetch (no meta image"))
+        assertTrue(msg.contains("rendered page (rendered page could not open"))
+        // foreground-unavailable needs the user, never a worker spin
+        assertFalse(isRetryableUploadError(msg))
+    }
 }
