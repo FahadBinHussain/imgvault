@@ -47,11 +47,30 @@ import okhttp3.OkHttpClient
 class ImgVaultException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
- * How an uploaded item's gallery row landed (1.0.101): a fresh row, or
- * the queue row's earlier row updated in place. The caller names the
- * second case in the queue result — a merge is never silent.
+ * How an uploaded item's gallery row landed (1.0.101, extended
+ * 1.0.103): a fresh row, the queue row's earlier row updated in
+ * place, different content landed as its own new row (the earlier
+ * row untouched), or a row that failed post-insert verification
+ * repaired into a fresh row. The caller names every case except a
+ * plain fresh insert in the queue result — a merge, a split and a
+ * repair are never silent.
  */
-enum class InsertUploadedOutcome { INSERTED, UPDATED_EXISTING }
+enum class InsertUploadedOutcome {
+    INSERTED,
+    UPDATED_EXISTING,
+    DIFFERENT_CONTENT_NEW_ITEM,
+    REPAIRED_NEW_ITEM,
+}
+
+/**
+ * Where an upload landed: the outcome plus the FINAL row id, which
+ * differs from the requested id exactly when the content-addressed
+ * or repair path took over (1.0.103).
+ */
+data class InsertUploadedResult(
+    val outcome: InsertUploadedOutcome,
+    val id: String,
+)
 
 /**
  * The gallery feed.
@@ -503,6 +522,23 @@ class GalleryRepository(
      * TeraBox links live in `extra_metadata` (the same shape the gallery
      * reads: teraboxUrl / teraboxWatchUrl / teraboxDirectUrl), and a
      * Telegram upload keeps its durable Bot API file_id there too.
+     *
+     * Content identity (1.0.103, the standing invariant in
+     * [UploadLandingLogic]): success means a VISIBLE gallery row
+     * carries the UPLOADED content. The row already under [id] is
+     * read first (sha256 / file_size / deleted_at / vault flag):
+     * same hash (or either blank) upserts as above, but a different
+     * non-blank hash is different content — the old row (a trashed
+     * wrong-content row stays trashed) is never touched and the
+     * upload lands under a deterministic content-addressed id
+     * instead. After the insert, whichever id landed, the row is
+     * re-read and verified (exists, not trashed/vaulted, sha256 and
+     * file_size match, a landed host copy identity stored); a
+     * mismatch repairs ONCE into a fresh content-addressed row and
+     * re-verifies, and a second mismatch throws naming it — the
+     * queue fails, never reports a success the gallery cannot show.
+     * This is the single insert every host leg lands through, so
+     * the invariant holds for all hosts symmetrically.
      */
     suspend fun insertUploadedItem(
         id: String,
@@ -584,7 +620,7 @@ class GalleryRepository(
          * multi-host upload inserts ONE row carrying every copy.
          */
         hostCopies: List<UploadedHostCopy> = emptyList(),
-    ): InsertUploadedOutcome = withContext(Dispatchers.IO) {
+    ): InsertUploadedResult = withContext(Dispatchers.IO) {
         val now = java.time.Instant.now().toString()
         val isAudio = kind == "audio"
         // songs ride the video hosts and keep the video link fields —
@@ -619,68 +655,174 @@ class GalleryRepository(
                 copies.firstOrNull { it.thumbUrl.isNotEmpty() }?.thumbUrl.orEmpty()
             },
         ).toString()
-        val (sql, params) = buildInsertUploadedItemQuery(
-            id = id,
-            title = title,
-            fileName = fileName,
-            mimeType = mimeType,
-            sizeBytes = sizeBytes,
-            isVideo = isVideo,
-            teraboxPath = teraboxCopy?.teraboxPath ?: teraboxPath,
-            teraboxFsId = teraboxCopy?.teraboxFsId ?: teraboxFsId,
-            teraboxDirectUrl = teraboxCopy?.directUrl ?: teraboxDirectUrl,
-            teraboxWatchUrl = teraboxCopy?.watchUrl ?: teraboxWatchUrl,
-            thumbUrl = thumbUrl.ifEmpty { copies.firstOrNull { it.thumbUrl.isNotEmpty() }?.thumbUrl.orEmpty() },
-            telegramFileId = telegramCopy?.fileId ?: telegramFileId,
-            telegramMessageId = telegramCopy?.messageId ?: telegramMessageId,
-            imgbbUrl = imgbbCopy?.url ?: imgbbUrl,
-            imgbbDeleteUrl = imgbbCopy?.deleteUrl ?: imgbbDeleteUrl,
-            imgbbThumbUrl = imgbbCopy?.thumbUrl ?: imgbbThumbUrl,
-            imgbbDisplayUrl = imgbbCopy?.displayUrl ?: imgbbDisplayUrl,
-            sha256 = sha256,
-            pHash = pHash,
-            aHash = aHash,
-            dHash = dHash,
-            width = width,
-            height = height,
-            sourceImageUrl = sourceImageUrl,
-            sourcePageUrl = sourcePageUrl,
-            durationSec = durationSec,
-            fileTypeSource = fileTypeSource,
-            creationDate = creationDate,
-            creationDateSource = creationDateSource,
-            extra = extra,
-            now = now,
-            kind = kind,
-            spzUrl = sceneCopy?.sceneSpzUrl ?: spzUrl,
-            spzFileSize = spzFileSize,
-            textureUrl = sceneCopy?.sceneTextureUrl ?: textureUrl,
-            textureFileSize = textureFileSize,
-            configJson = configJson,
-            exifJson = exifJson,
-            collectionId = collectionId,
-            tags = tags,
-        )
-        val inserted = client().query(sql, params)
-        // no row back = the vault guard refused the update: the host
-        // copy landed but the gallery row is a vault row, and saying
-        // "uploaded" would hide that. Fail loudly naming where it is.
-        val row = inserted.firstOrNull() ?: throw ImgVaultException(
-            "The host copy landed, but this item's gallery row is in the " +
-                "Secret Vault — a plaintext upload must not overwrite it. " +
-                "Move it out of the vault, then retry.",
-        )
-        val wasInserted = row["was_inserted"].asBooleanOrFalse()
-        // the collection count moves only on a fresh row (parity #8):
-        // an updated existing row was already counted when it landed
-        if (wasInserted && !collectionId.isNullOrBlank()) {
-            adjustCollectionCount(collectionId, 1)
+        // content identity first (1.0.103): read the row already
+        // under the requested id before writing anything. Different
+        // non-blank hash = different content — that row is never
+        // touched (a trashed wrong-content row stays trashed) and
+        // the upload lands content-addressed instead.
+        val seed = buildString {
+            append(fileName)
+            append('|')
+            append(sizeBytes)
+            copies.forEach { copy ->
+                append('|')
+                append(copy.hostKey)
+                hostCopyIdentities(copy).sorted().forEach { append('|'); append(it) }
+            }
         }
-        if (wasInserted) {
-            InsertUploadedOutcome.INSERTED
-        } else {
-            InsertUploadedOutcome.UPDATED_EXISTING
+        val candidates = insertIdCandidates(id, sha256, seed)
+        val existingShaById = linkedMapOf<String, String?>()
+        for (candidate in candidates) {
+            val existing = loadRowAny(candidate)?.existingIdentity()
+            existingShaById[candidate] = existing?.sha256
+            // stop at the first id this content may land on — later
+            // candidates are only read when earlier ones conflict
+            if (existing == null || hashesCompatible(existing.sha256, sha256)) break
         }
+        val targetId = chooseInsertId(candidates, sha256, existingShaById)
+            ?: throw ImgVaultException(
+                "The host copy landed, but every gallery row id for this " +
+                    "item already holds different content, so the upload " +
+                    "was not merged into any of them. Resolve the item " +
+                    "in Resolve, then retry.",
+            )
+        val differentContent = targetId != id
+
+        // one upsert under one id; returns was_inserted. No row back
+        // = the vault guard refused the update: the host copy landed
+        // but the gallery row is a vault row, and saying "uploaded"
+        // would hide that. Fail loudly naming where it is — the
+        // vault refusal is never repaired around.
+        suspend fun insertOnce(insertId: String): Boolean {
+            val (sql, params) = buildInsertUploadedItemQuery(
+                id = insertId,
+                title = title,
+                fileName = fileName,
+                mimeType = mimeType,
+                sizeBytes = sizeBytes,
+                isVideo = isVideo,
+                teraboxPath = teraboxCopy?.teraboxPath ?: teraboxPath,
+                teraboxFsId = teraboxCopy?.teraboxFsId ?: teraboxFsId,
+                teraboxDirectUrl = teraboxCopy?.directUrl ?: teraboxDirectUrl,
+                teraboxWatchUrl = teraboxCopy?.watchUrl ?: teraboxWatchUrl,
+                thumbUrl = thumbUrl.ifEmpty { copies.firstOrNull { it.thumbUrl.isNotEmpty() }?.thumbUrl.orEmpty() },
+                telegramFileId = telegramCopy?.fileId ?: telegramFileId,
+                telegramMessageId = telegramCopy?.messageId ?: telegramMessageId,
+                imgbbUrl = imgbbCopy?.url ?: imgbbUrl,
+                imgbbDeleteUrl = imgbbCopy?.deleteUrl ?: imgbbDeleteUrl,
+                imgbbThumbUrl = imgbbCopy?.thumbUrl ?: imgbbThumbUrl,
+                imgbbDisplayUrl = imgbbCopy?.displayUrl ?: imgbbDisplayUrl,
+                sha256 = sha256,
+                pHash = pHash,
+                aHash = aHash,
+                dHash = dHash,
+                width = width,
+                height = height,
+                sourceImageUrl = sourceImageUrl,
+                sourcePageUrl = sourcePageUrl,
+                durationSec = durationSec,
+                fileTypeSource = fileTypeSource,
+                creationDate = creationDate,
+                creationDateSource = creationDateSource,
+                extra = extra,
+                now = now,
+                kind = kind,
+                spzUrl = sceneCopy?.sceneSpzUrl ?: spzUrl,
+                spzFileSize = spzFileSize,
+                textureUrl = sceneCopy?.sceneTextureUrl ?: textureUrl,
+                textureFileSize = textureFileSize,
+                configJson = configJson,
+                exifJson = exifJson,
+                collectionId = collectionId,
+                tags = tags,
+            )
+            val inserted = client().query(sql, params)
+            val row = inserted.firstOrNull() ?: throw ImgVaultException(
+                "The host copy landed, but this item's gallery row is in the " +
+                    "Secret Vault — a plaintext upload must not overwrite it. " +
+                    "Move it out of the vault, then retry.",
+            )
+            return row["was_inserted"].asBooleanOrFalse()
+        }
+
+        suspend fun verify(landedId: String): List<String> = landedRowMismatches(
+            row = loadRowAny(landedId),
+            expectedId = landedId,
+            uploadedSha256 = sha256,
+            uploadedSizeBytes = sizeBytes,
+            copies = copies,
+        )
+
+        // the collection count moves only on the final VERIFIED
+        // fresh row (parity #8): an updated existing row was already
+        // counted when it landed, and an unverified first row that
+        // the repair replaces must not count twice
+        suspend fun finish(
+            outcome: InsertUploadedOutcome,
+            landedId: String,
+            wasInserted: Boolean,
+        ): InsertUploadedResult {
+            if (wasInserted && !collectionId.isNullOrBlank()) {
+                adjustCollectionCount(collectionId, 1)
+            }
+            return InsertUploadedResult(outcome = outcome, id = landedId)
+        }
+
+        val wasInserted = insertOnce(targetId)
+        val mismatches = verify(targetId)
+        if (mismatches.isEmpty()) {
+            return@withContext finish(
+                outcome = when {
+                    differentContent ->
+                        InsertUploadedOutcome.DIFFERENT_CONTENT_NEW_ITEM
+                    wasInserted -> InsertUploadedOutcome.INSERTED
+                    else -> InsertUploadedOutcome.UPDATED_EXISTING
+                },
+                landedId = targetId,
+                wasInserted = wasInserted,
+            )
+        }
+
+        // auto-repair ONCE: a fresh content-addressed row, then the
+        // same verification. Still bad = throw naming the mismatch;
+        // the queue fails instead of reporting a success the
+        // gallery cannot show.
+        Log.w(
+            "ImgVault",
+            "upload landing verification failed for $targetId: " +
+                mismatches.joinToString("; ") + " — repairing once",
+        )
+        val repairCandidates = repairIdCandidates(targetId, sha256, seed)
+        val repairExistingShaById = linkedMapOf<String, String?>()
+        for (candidate in repairCandidates) {
+            val existing = loadRowAny(candidate)?.existingIdentity()
+            repairExistingShaById[candidate] = existing?.sha256
+            if (existing == null || hashesCompatible(existing.sha256, sha256)) break
+        }
+        val repairId = chooseInsertId(repairCandidates, sha256, repairExistingShaById)
+            ?: throw ImgVaultException(
+                "The host copy landed, but the gallery row did not verify " +
+                    "(${mismatches.joinToString("; ")}) and every repair " +
+                    "row id already holds different content. The upload " +
+                    "is not in the gallery — resolve it in Resolve, then retry.",
+            )
+        val repairWasInserted = insertOnce(repairId)
+        val repairMismatches = verify(repairId)
+        if (repairMismatches.isNotEmpty()) {
+            throw ImgVaultException(
+                "The host copy landed, but the gallery row did not verify " +
+                    "(${mismatches.joinToString("; ")}), and the repair row " +
+                    "$repairId did not verify either " +
+                    "(${repairMismatches.joinToString("; ")}). The upload " +
+                    "is not visible in the gallery — resolve it in Resolve, " +
+                    "then retry.",
+            )
+        }
+        finish(
+            outcome = InsertUploadedOutcome.REPAIRED_NEW_ITEM,
+            landedId = repairId,
+            wasInserted = repairWasInserted,
+        )
     }
 
 

@@ -99,6 +99,38 @@ class MultiHostUploadTest {
     }
 
     @Test
+    fun `different content and repair landings are named in the queue result`() {
+        // 1.0.103: a retry with different correct content lands as
+        // its own item (the earlier row untouched), and a row that
+        // failed verification is repaired into a fresh item — both
+        // say so instead of hiding behind "Uploaded to TeraBox"
+        assertEquals(
+            "Different content than the earlier item — added as a new gallery item",
+            galleryLandingNote(
+                com.imgvault.app.data.InsertUploadedOutcome.DIFFERENT_CONTENT_NEW_ITEM,
+            ),
+        )
+        assertEquals(
+            "Gallery row did not verify — added as a new gallery item",
+            galleryLandingNote(
+                com.imgvault.app.data.InsertUploadedOutcome.REPAIRED_NEW_ITEM,
+            ),
+        )
+        val outcome = multiHostOutcome(
+            landed = listOf(UploadDestination.TERABOX),
+            failures = emptyList(),
+            note = galleryLandingNote(
+                com.imgvault.app.data.InsertUploadedOutcome.DIFFERENT_CONTENT_NEW_ITEM,
+            ),
+        )
+        assertTrue(outcome.succeeded)
+        assertEquals(
+            "Different content than the earlier item — added as a new gallery item",
+            outcome.warningLine,
+        )
+    }
+
+    @Test
     fun `clean multi-host upload has no warning`() {
         val outcome = multiHostOutcome(
             landed = listOf(UploadDestination.PIXVID, UploadDestination.IMGBB),

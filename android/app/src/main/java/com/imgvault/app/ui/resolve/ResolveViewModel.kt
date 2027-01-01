@@ -258,6 +258,15 @@ class ResolveViewModel : ViewModel() {
         }
     }
 
+    fun addOrphanToGallery(entry: ResolveEntry) {
+        val file = entry.file ?: return
+        runAction(entry.key, "Adding the orphan to the gallery…") {
+            val item = repository.addOrphanToGallery(file)
+            "Added to gallery: " +
+                item.title.ifBlank { item.fileName }.ifBlank { file.displayName }
+        }
+    }
+
     fun linkOrphan(entry: ResolveEntry, candidate: MediaItem) {
         val file = entry.file ?: return
         runAction(entry.key, "Linking the orphan…") {

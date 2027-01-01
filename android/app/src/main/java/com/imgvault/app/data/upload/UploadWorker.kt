@@ -550,7 +550,7 @@ class UploadWorker(
             textureFileSize = textureFileSize,
             configJson = configJson,
             hostCopies = copies,
-        )
+        ).outcome
 
     /** the registry kind name for a queued file's insert ("" = derive image/video) */
     private fun uploadKindName(item: QueuedUpload): String =
@@ -767,10 +767,10 @@ fun shouldDropPayloadAfterUpload(outcomeSucceeded: Boolean): Boolean =
     outcomeSucceeded
 
 /**
- * How the gallery row landed, named in the queue result (1.0.101):
- * an updated existing row says so — the merge that used to be silent
- * (host upload succeeded, gallery kept the stale/hidden row) is now
- * both repaired by the upsert and named here.
+ * How the gallery row landed, named in the queue result (1.0.101,
+ * extended 1.0.103): an updated existing row says so, different
+ * content landing as its own item says so, and a verification
+ * repair says so — none of them merge silently behind "Uploaded".
  */
 fun galleryLandingNote(
     outcome: com.imgvault.app.data.InsertUploadedOutcome,
@@ -778,6 +778,10 @@ fun galleryLandingNote(
     com.imgvault.app.data.InsertUploadedOutcome.INSERTED -> ""
     com.imgvault.app.data.InsertUploadedOutcome.UPDATED_EXISTING ->
         "Already in the gallery — existing item updated and moved to the top"
+    com.imgvault.app.data.InsertUploadedOutcome.DIFFERENT_CONTENT_NEW_ITEM ->
+        "Different content than the earlier item — added as a new gallery item"
+    com.imgvault.app.data.InsertUploadedOutcome.REPAIRED_NEW_ITEM ->
+        "Gallery row did not verify — added as a new gallery item"
 }
 
 /** the missing-payload failure, naming whether recovery exists (1.0.94) */

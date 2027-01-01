@@ -3231,3 +3231,71 @@ their in-page controls (custom transport only while a direct
 player is bound). Image detail already had the single-boolean
 chrome, no split defect there. Pinned by PlayerChromeTest (time
 format, skip clamp, seek fraction).
+
+## 1.0.103 — upload success means a visible row with the uploaded content (2027-01-01)
+
+**Standing invariant (his order, generalized, no one-off):** an
+upload may only report success when a VISIBLE gallery row exists
+carrying the UPLOADED content identity — same sha256 (when known),
+same file_size, `deleted_at` null, not vaulted, and at least one
+landed host copy's identity stored on the row. Every host leg
+lands through the single `GalleryRepository.insertUploadedItem`,
+so the invariant holds for all hosts symmetrically.
+
+**Defect:** a retry with different correct content under the same
+queue id/filename merged into the earlier attempt's trashed
+wrong-content row (the 1.0.101 upsert untrashed and overwrote it),
+success was reported, and the gallery showed nothing recognisable.
+Identity is content, not the queue id.
+
+**Fix, insert path (`data/UploadLandingLogic.kt` pure half):** the
+row under the requested id is read first (sha256 / file_size /
+deleted_at / vault flag). Same hash, or either hash blank, keeps
+the 1.0.101 upsert/untrash (`UPDATED_EXISTING`). A different
+non-blank hash never touches the old row — a trashed wrong-content
+row stays trashed — and lands under a deterministic
+content-addressed id (`<id>-<sha256 first 12>`, full-hash id next
+if that row also holds different content; a same-hash row there
+upserts). The queue result names it: "Different content than the
+earlier item — added as a new gallery item"
+(`DIFFERENT_CONTENT_NEW_ITEM`). After the insert, whichever id
+landed, the row is re-read and verified against the invariant
+(host identity = TeraBox path/fsId, Telegram file/message id,
+ImgBB/Pixvid/Filemoon/uDrop url/id, scene part ids — wherever the
+host shape stored it, columns or extra_metadata). A mismatch
+auto-repairs ONCE into a fresh content-addressed row
+(`REPAIRED_NEW_ITEM`, named in the queue result) and re-verifies;
+still bad throws `ImgVaultException` naming the mismatch, so the
+queue FAILS instead of reporting a success the gallery cannot
+show. The vault refusal stays loud as before and is never
+repaired around. The collection count moves only on the final
+verified fresh row. `insertUploadedItem` now returns
+`InsertUploadedResult(outcome, finalId)`.
+
+**Fix, Resolve orphan healing:** orphan entries gain "Add to
+gallery" beside Link/Delete (never auto-delete). It re-proves the
+file unreferenced from fresh rows (the delete's fail-closed gate,
+now shared), plans the row from listing metadata
+(`orphanGalleryPlan`: deterministic `android-orphan-<host>-<hash
+of host+file id/path/message/url>`, title from filename,
+kind/mime from extension, listed size; a Telegram orphan knows
+only its message id and defaults kind image), carries the host
+copy fields (TeraBox path/fsId + minted dlink, other hosts url/id
+where the listing provides them, scene texture mates included),
+and lands through the same verified insert. TeraBox scope stays
+honest in the UI: orphans are root-folder only, non-root files
+get no delete or Add to gallery button. A FOUND entry whose
+listed host file size differs from the row's `file_size` now
+carries a "size mismatch" reason (`sizeMismatchReason`) wherever
+the listing has a size — the copy exists but is not the file the
+row describes.
+
+**Pinned by** `UploadLandingLogicTest` (hash differ/same/blank,
+trashed wrong-content candidate choice, content-addressed and
+repair ids, verification mismatches per host shape),
+`ResolveLogicTest` (orphan plan id/metadata per kind, size
+mismatch flag) and `MultiHostUploadTest` (both new landing
+notes). Phone proof owed: re-share/retry the Dodo & Lulu image —
+it must land as a new visible gallery item with the old wrong
+row still trashed; and an orphan's Add to gallery must create a
+visible row and clear the orphan on re-check.

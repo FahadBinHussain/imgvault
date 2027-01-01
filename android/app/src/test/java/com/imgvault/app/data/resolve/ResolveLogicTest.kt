@@ -369,4 +369,111 @@ class ResolveLogicTest {
             extractTeraBoxFsId("https://dm.terabox.com/file?fid=111-222-987654"),
         )
     }
+
+    @Test
+    fun `orphan gallery plan is deterministic from host file identity`() {
+        val file = ResolveHostFile(
+            destination = UploadDestination.TERABOX,
+            id = "200",
+            name = "dodo-lulu.jpg",
+            sizeBytes = 1234L,
+            path = "/dodo-lulu.jpg",
+            folder = "root",
+        )
+        val plan = orphanGalleryPlan(file)
+        assertEquals(plan, orphanGalleryPlan(file))
+        assertTrue(plan.id.startsWith("android-orphan-terabox-"))
+        assertEquals("dodo-lulu", plan.title)
+        assertEquals("dodo-lulu.jpg", plan.fileName)
+        assertEquals("image/jpeg", plan.mimeType)
+        assertEquals("image", plan.kind)
+        assertFalse(plan.isVideo)
+        assertEquals(1234L, plan.sizeBytes)
+        // a different host file is a different row, never a merge
+        assertTrue(plan.id != orphanGalleryPlan(file.copy(id = "201", path = "/other.jpg")).id)
+    }
+
+    @Test
+    fun `orphan gallery plan derives kind and mime from the extension`() {
+        val videoPlan = orphanGalleryPlan(
+            ResolveHostFile(
+                destination = UploadDestination.UDROP,
+                id = "11",
+                code = "abc",
+                name = "clip.webm",
+                sizeBytes = 5000L,
+                url = "https://www.udrop.com/file/abc",
+            ),
+        )
+        assertEquals("video", videoPlan.kind)
+        assertTrue(videoPlan.isVideo)
+        assertEquals("video/webm", videoPlan.mimeType)
+        assertEquals("clip", videoPlan.title)
+
+        val audioPlan = orphanGalleryPlan(
+            ResolveHostFile(
+                destination = UploadDestination.TERABOX,
+                id = "300",
+                name = "song.mp3",
+                path = "/song.mp3",
+                folder = "root",
+            ),
+        )
+        assertEquals("audio", audioPlan.kind)
+        assertEquals("audio/mpeg", audioPlan.mimeType)
+        assertEquals(0L, audioPlan.sizeBytes)
+
+        val scenePlan = orphanGalleryPlan(
+            ResolveHostFile(
+                destination = UploadDestination.UDROP,
+                id = "12",
+                name = "room.spz",
+                sizeBytes = 8192L,
+            ),
+        )
+        assertEquals("scene", scenePlan.kind)
+        assertEquals("model/spz", scenePlan.mimeType)
+
+        // telegram orphan: only a message id is known, the plan
+        // names the post and defaults the kind honestly
+        val telegramPlan = orphanGalleryPlan(
+            ResolveHostFile(
+                destination = UploadDestination.TELEGRAM,
+                name = "Telegram post 77",
+                messageId = 77L,
+            ),
+        )
+        assertTrue(telegramPlan.id.startsWith("android-orphan-telegram-"))
+        assertEquals("Telegram post 77", telegramPlan.title)
+        assertEquals("image", telegramPlan.kind)
+        assertEquals("application/octet-stream", telegramPlan.mimeType)
+    }
+
+    @Test
+    fun `found entry flags a host size that differs from the row`() {
+        val item = video(
+            "v1",
+            """{"videoHosts":{"udrop":{"watchUrl":"https://www.udrop.com/file/abc","fileId":"11"}}}""",
+        )
+        // row claims 1_000_000 bytes; the listed host file is smaller
+        val listed = listOf(udropFile("11", "v1.mp4", "abc").copy(sizeBytes = 999L))
+        val result = classifyListedHost(
+            UploadDestination.UDROP,
+            listOf(item),
+            listed,
+        )
+        assertEquals(1, result.foundCount)
+        val found = result.entries.first { it.bucket == ResolveBucket.FOUND }
+        assertTrue(found.reason.contains("size mismatch"))
+        assertTrue(found.reason.contains("1000000"))
+        assertTrue(found.reason.contains("999"))
+    }
+
+    @Test
+    fun `size mismatch reason needs both sizes and a real difference`() {
+        assertEquals(null, sizeMismatchReason(100L, 100L))
+        assertEquals(null, sizeMismatchReason(null, 100L))
+        assertEquals(null, sizeMismatchReason(100L, null))
+        assertTrue(sizeMismatchReason(100L, 99L)?.contains("size mismatch") == true)
+    }
 }

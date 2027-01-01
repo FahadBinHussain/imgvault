@@ -95,7 +95,7 @@ class ResolveRepository(
             listed = listed,
             orphanNote = "Orphans are root-folder only: ImgVault uploads land in " +
                 "the TeraBox root, so files in other folders belong to another " +
-                "tool and never get a delete button here.",
+                "tool and never get a delete or Add to gallery button here.",
         )
     }
 
@@ -485,6 +485,59 @@ class ResolveRepository(
         )
     }
 
+    /**
+     * Add one orphan to the gallery as its own new item (1.0.103):
+     * the healing path for a host file no row references — the
+     * upload landed, the gallery row never did (or holds different
+     * content). The reference set is re-proven from fresh rows
+     * first, exactly like the orphan delete: if a row now
+     * references the file this refuses naming that row instead of
+     * duplicating it. The row is planned from the listing metadata
+     * ([orphanGalleryPlan]: deterministic host+file id, title from
+     * filename, kind/mime from extension, listed size) and lands
+     * through the same verified insert as an upload, so success
+     * means a visible row carrying this host copy. The host file
+     * itself is never moved or deleted.
+     */
+    suspend fun addOrphanToGallery(file: ResolveHostFile): MediaItem {
+        requireOrphanUnreferenced(file, "Not added")
+        val plan = orphanGalleryPlan(file)
+        val copy = buildOrphanCopy(
+            file,
+            MediaItem(
+                id = plan.id,
+                kind = plan.kind,
+                isVideo = plan.isVideo,
+                fileName = plan.fileName,
+            ),
+        )
+        val texture = file.textureFiles.firstOrNull()
+        val result = gallery.insertUploadedItem(
+            id = plan.id,
+            title = plan.title,
+            fileName = plan.fileName,
+            mimeType = plan.mimeType,
+            sizeBytes = plan.sizeBytes,
+            isVideo = plan.isVideo,
+            kind = if (plan.kind == "audio" || plan.kind == "scene") plan.kind else "",
+            thumbUrl = file.thumbUrl,
+            spzUrl = copy.sceneSpzUrl,
+            spzFileSize = if (plan.kind == "scene") {
+                plan.sizeBytes.takeIf { it > 0L }
+            } else {
+                null
+            },
+            textureUrl = copy.sceneTextureUrl,
+            textureFileSize = texture?.sizeBytes?.takeIf { it > 0L },
+            hostCopies = listOf(copy),
+        )
+        return gallery.loadRowAny(result.id)
+            ?: throw ImgVaultException(
+                "The orphan was added as gallery row ${result.id}, but the " +
+                    "row could not be re-read — re-run the check.",
+            )
+    }
+
     private suspend fun buildOrphanCopy(
         file: ResolveHostFile,
         candidate: MediaItem,
@@ -552,9 +605,15 @@ class ResolveRepository(
                     sceneSpzMessageId = if (isScene) file.messageId else 0L,
                 )
             }
-            UploadDestination.IMGBB, UploadDestination.PIXVID -> throw ImgVaultException(
-                "${hostLabel(destination.hostKey)} orphans cannot be listed, " +
-                    "so there is no orphan file to link.",
+            // unlistable today, so no orphan reaches here; the copy
+            // shape is still the listing's url/id, ready if a
+            // listing ever exists — never a guessed link
+            UploadDestination.IMGBB, UploadDestination.PIXVID -> UploadedHostCopy(
+                destination = destination,
+                url = file.url,
+                directUrl = file.url,
+                thumbUrl = file.thumbUrl,
+                fileId = file.id.ifEmpty { file.code },
             )
         }
     }
@@ -569,18 +628,22 @@ class ResolveRepository(
         ) {
             is TeraBoxMintOutcome.Success -> outcome.url
             is TeraBoxMintOutcome.Failed -> throw ImgVaultException(
-                "The TeraBox orphan could not be linked: ${outcome.message}",
+                "The TeraBox orphan could not be added or linked: ${outcome.message}",
             )
         }
     }
 
     /**
-     * Delete one orphan, fail-closed: fresh rows first, and if any
-     * row now references the file the delete refuses naming that
-     * row. Group deletes (scene + textures) report partial success
-     * exactly — never a silent half-delete claimed complete.
+     * Re-prove from fresh rows that no gallery, vault, trash or
+     * scene row references this orphan — the fail-closed gate both
+     * the orphan delete and Add to gallery run before acting, so a
+     * stale check never deletes a live file or duplicates a row
+     * that landed meanwhile. [refusal] names the refused action.
      */
-    suspend fun deleteOrphan(file: ResolveHostFile) {
+    private suspend fun requireOrphanUnreferenced(
+        file: ResolveHostFile,
+        refusal: String,
+    ) {
         val fresh = gallery.loadResolveRows()
         val claimKeys = file.claimKeys() +
             file.textureFiles.flatMap { it.claimKeys() }
@@ -601,11 +664,21 @@ class ResolveRepository(
             }
             if (referenced) {
                 throw ImgVaultException(
-                    "Not deleted: \"${item.title.ifBlank { item.fileName }.ifBlank { item.id }}\" " +
+                    "$refusal: \"${item.title.ifBlank { item.fileName }.ifBlank { item.id }}\" " +
                         "now references this ${hostLabel(file.hostKey)} file. Re-run the check.",
                 )
             }
         }
+    }
+
+    /**
+     * Delete one orphan, fail-closed: fresh rows first, and if any
+     * row now references the file the delete refuses naming that
+     * row. Group deletes (scene + textures) report partial success
+     * exactly — never a silent half-delete claimed complete.
+     */
+    suspend fun deleteOrphan(file: ResolveHostFile) {
+        requireOrphanUnreferenced(file, "Not deleted")
         when (file.destination) {
             UploadDestination.UDROP -> deleteUdropOrphan(file)
             UploadDestination.FILEMOON -> {

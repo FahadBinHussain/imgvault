@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -399,6 +400,7 @@ fun ResolveScreen(
                             onOpenItem = { entry.item?.let { onOpenItem(it.id) } },
                             onReupload = { viewModel.reupload(context, entry) },
                             onRemoveReference = { removeTarget = entry },
+                            onAddToGallery = { viewModel.addOrphanToGallery(entry) },
                             onLink = { linkTarget = entry },
                             onDelete = { deleteTarget = entry },
                             onDismiss = { viewModel.setDismissed(entry, true) },
@@ -633,7 +635,8 @@ private fun SummaryCard(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "${result.excludedNonRootCount} unreferenced files sit outside " +
-                        "the TeraBox root folder — excluded from orphans, never deletable here.",
+                        "the TeraBox root folder — excluded from orphans, never " +
+                        "deletable or addable to the gallery here.",
                     style = MaterialTheme.typography.bodySmall,
                     color = BrandColors.Muted,
                 )
@@ -693,6 +696,7 @@ private fun EntryCard(
     onOpenItem: () -> Unit,
     onReupload: () -> Unit,
     onRemoveReference: () -> Unit,
+    onAddToGallery: () -> Unit,
     onLink: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -804,7 +808,16 @@ private fun EntryCard(
                         }
                     }
                     ResolveBucket.ORPHAN -> {
-                        Button(onClick = onLink, enabled = !busy) {
+                        Button(onClick = onAddToGallery, enabled = !busy) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add to gallery")
+                        }
+                        OutlinedButton(onClick = onLink, enabled = !busy) {
                             Icon(
                                 Icons.Filled.Link,
                                 contentDescription = null,

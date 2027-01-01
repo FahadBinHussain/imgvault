@@ -4,6 +4,7 @@ import com.imgvault.app.core.neon.asBooleanOrFalse
 import com.imgvault.app.core.neon.asJsonObjectOrEmpty
 import com.imgvault.app.core.neon.asJsonValue
 import com.imgvault.app.core.neon.asTextOrEmpty
+import com.imgvault.app.data.landingSeedHash
 import com.imgvault.app.data.model.MediaItem
 import com.imgvault.app.data.model.hostLabel
 import com.imgvault.app.data.scene.sceneHostKey
@@ -11,6 +12,7 @@ import com.imgvault.app.data.upload.UploadDestination
 import com.imgvault.app.data.upload.UploadKind
 import com.imgvault.app.data.upload.hostKey
 import com.imgvault.app.data.upload.hostSupportsKind
+import com.imgvault.app.data.upload.uploadKindOf
 import com.imgvault.app.data.upload.parseVaultBlobCopies
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -758,7 +760,9 @@ fun classifyListedHost(
         entries += if (matched != null) {
             ResolveEntry(
                 destination, ResolveBucket.FOUND, item = item, file = matched,
-                reason = "Listed on $label as ${matched.displayName}",
+                reason = "Listed on $label as ${matched.displayName}" +
+                    (sizeMismatchReason(item.fileSize, matched.sizeBytes)
+                        ?.let { " · $it" } ?: ""),
                 codes = codes,
             )
         } else {
@@ -932,6 +936,110 @@ internal fun orphanEntries(
         )
     }
     return entries
+}
+
+/**
+ * The size-mismatch flag (1.0.103): a gallery row whose listed
+ * host file is a different size than the row claims is carrying
+ * the wrong content identity for that copy — the copy exists
+ * (FOUND), but it is not the file the row describes. Null when
+ * either size is unknown or they agree; the classifier appends
+ * this to the entry reason wherever the listing carries a size.
+ */
+fun sizeMismatchReason(rowFileSize: Long?, hostFileSize: Long?): String? {
+    if (rowFileSize == null || hostFileSize == null) return null
+    if (rowFileSize == hostFileSize) return null
+    return "size mismatch: gallery row is $rowFileSize bytes, " +
+        "host file is $hostFileSize bytes"
+}
+
+/** the gallery row an orphan becomes under "Add to gallery" */
+data class OrphanGalleryPlan(
+    val id: String,
+    val title: String,
+    val fileName: String,
+    val mimeType: String,
+    /** registry kind: image / video / audio / scene */
+    val kind: String,
+    val isVideo: Boolean,
+    val sizeBytes: Long,
+)
+
+/** mime from a filename extension — the orphan listing's only type signal */
+fun orphanMimeType(fileName: String): String =
+    when (fileName.substringAfterLast('.', "").trim().lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "bmp" -> "image/bmp"
+        "heic" -> "image/heic"
+        "heif" -> "image/heif"
+        "avif" -> "image/avif"
+        "tif", "tiff" -> "image/tiff"
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
+        "mkv" -> "video/x-matroska"
+        "avi" -> "video/x-msvideo"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "wav" -> "audio/wav"
+        "opus" -> "audio/opus"
+        "ogg", "oga" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "aac" -> "audio/aac"
+        else -> {
+            val extension = fileName.substringAfterLast('.', "").trim().lowercase()
+            if (extension in SCENE_MODEL_EXTENSIONS) {
+                "model/$extension"
+            } else {
+                "application/octet-stream"
+            }
+        }
+    }
+
+/**
+ * Plan the gallery row for one orphan (1.0.103 "Add to gallery"):
+ * a deterministic id from the host + the file's own identity
+ * (id / code / path / message id / url, hashed — re-adding the
+ * same orphan targets the same row, never a duplicate), title
+ * from the filename, kind/mime from the extension, size from the
+ * listing. A Telegram orphan knows only its message id, so its
+ * name is the post name and its kind defaults to image — the
+ * listing carries nothing better, and the row still names the
+ * exact post it came from. Nothing here deletes or moves the
+ * host file; the row is created and then verified by the same
+ * landing invariant as an upload.
+ */
+fun orphanGalleryPlan(file: ResolveHostFile): OrphanGalleryPlan {
+    val identity = listOf(
+        file.hostKey,
+        file.id,
+        file.code,
+        file.path,
+        if (file.messageId != 0L) file.messageId.toString() else "",
+        file.url,
+        file.name,
+    ).joinToString("|")
+    val id = "android-orphan-${file.hostKey}-${landingSeedHash(identity).take(16)}"
+    val fileName = file.name.ifBlank { file.displayName }
+    val title = fileName.substringBeforeLast('.', fileName).ifBlank { fileName }
+    val kind = when (uploadKindOf("", fileName)) {
+        UploadKind.VIDEO -> "video"
+        UploadKind.AUDIO -> "audio"
+        UploadKind.SCENE -> "scene"
+        else -> "image"
+    }
+    return OrphanGalleryPlan(
+        id = id,
+        title = title,
+        fileName = fileName,
+        mimeType = orphanMimeType(fileName),
+        kind = kind,
+        isVideo = kind == "video",
+        sizeBytes = file.sizeBytes ?: 0L,
+    )
 }
 
 /** TeraBox root-folder rule — non-root files belong to another tool */
