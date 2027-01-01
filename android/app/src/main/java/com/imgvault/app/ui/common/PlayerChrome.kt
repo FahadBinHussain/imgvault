@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -61,6 +62,24 @@ class PlayerChromeState {
     var isPlaying by mutableStateOf(false)
         private set
 
+    /**
+     * Playback INTENT (playWhenReady), not isPlaying (1.0.104):
+     * while the network stalls the player is buffering and
+     * isPlaying is false, so an isPlaying-derived icon showed
+     * PLAY — looking paused while the intent was still playing,
+     * with no way to pause the intent before data returned and
+     * autoplay resumed. The centre control reflects intent:
+     * buffering + intent playing offers PAUSE; tapping it sets
+     * playWhenReady=false, the icon becomes PLAY, and the video
+     * stays paused when data returns. No autoplay after a pause.
+     */
+    var playWhenReady by mutableStateOf(false)
+        private set
+    var isBuffering by mutableStateOf(false)
+        private set
+    var isEnded by mutableStateOf(false)
+        private set
+
     fun bind(player: Player) {
         this.player = player
     }
@@ -71,6 +90,9 @@ class PlayerChromeState {
             positionMs = 0L
             durationMs = 0L
             isPlaying = false
+            playWhenReady = false
+            isBuffering = false
+            isEnded = false
         }
     }
 
@@ -80,11 +102,24 @@ class PlayerChromeState {
         val duration = current.duration
         durationMs = if (duration == C.TIME_UNSET || duration < 0L) 0L else duration
         isPlaying = current.isPlaying
+        playWhenReady = current.playWhenReady
+        isBuffering = current.playbackState == Player.STATE_BUFFERING
+        isEnded = current.playbackState == Player.STATE_ENDED
     }
 
     fun togglePlay() {
         val current = player ?: return
-        if (current.isPlaying) current.pause() else current.play()
+        // intent, not isPlaying: during buffering isPlaying is
+        // false while intent may still be playing — tapping must
+        // PAUSE that intent, not call play() again (1.0.104)
+        when {
+            current.playbackState == Player.STATE_ENDED -> {
+                current.seekTo(0L)
+                current.play()
+            }
+            current.playWhenReady -> current.pause()
+            else -> current.play()
+        }
         poll()
     }
 
@@ -145,6 +180,38 @@ fun fractionToMs(fraction: Float, durationMs: Long): Long =
         .coerceIn(0L, durationMs.coerceAtLeast(0L))
 
 /**
+ * What the centre control shows (1.0.104, pure): the icon is the
+ * ACTION the tap performs, derived from playWhenReady intent —
+ * never from isPlaying, which is false during buffering and made
+ * a stalled-but-playing video look paused with no pause affordance.
+ * Buffering is its own visible state (spinner + label) on top.
+ */
+data class CenterControl(
+    val showPauseIcon: Boolean,
+    val buffering: Boolean,
+    val contentDescription: String,
+)
+
+fun centerControl(
+    playWhenReady: Boolean,
+    playbackState: Int,
+): CenterControl {
+    val buffering = playbackState == Player.STATE_BUFFERING
+    val ended = playbackState == Player.STATE_ENDED
+    val showPause = playWhenReady && !ended
+    return CenterControl(
+        showPauseIcon = showPause,
+        buffering = buffering,
+        contentDescription = when {
+            buffering && showPause -> "Buffering, tap to pause"
+            buffering -> "Buffering, paused, tap to play"
+            showPause -> "Pause"
+            else -> "Play"
+        },
+    )
+}
+
+/**
  * Centre transport ONLY: skip back 5, play/pause, skip 15, clear
  * gaps. Prev/next item arrows live at the screen edges in the
  * detail screens, never in this row.
@@ -174,14 +241,32 @@ fun PlayerTransport(
                     .size(76.dp)
                     .clickable { state.togglePlay() },
             ) {
+                val control = centerControl(
+                    playWhenReady = state.playWhenReady,
+                    playbackState = when {
+                        state.isBuffering -> Player.STATE_BUFFERING
+                        state.isEnded -> Player.STATE_ENDED
+                        else -> Player.STATE_READY
+                    },
+                )
                 Box(contentAlignment = Alignment.Center) {
+                    if (control.buffering) {
+                        // small inline spinner around the intent
+                        // icon: buffering is visible, the pause
+                        // affordance stays tappable inside it
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(64.dp),
+                            color = BrandColors.Accent,
+                            strokeWidth = 3.dp,
+                        )
+                    }
                     Icon(
-                        imageVector = if (state.isPlaying) {
+                        imageVector = if (control.showPauseIcon) {
                             Icons.Filled.Pause
                         } else {
                             Icons.Filled.PlayArrow
                         },
-                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        contentDescription = control.contentDescription,
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -265,6 +350,13 @@ fun PlayerSeekRow(state: PlayerChromeState, modifier: Modifier = Modifier) {
             ),
             modifier = Modifier.weight(1f),
         )
+        if (state.isBuffering) {
+            Text(
+                text = "Buffering…",
+                style = MaterialTheme.typography.labelMedium,
+                color = BrandColors.AccentSoft,
+            )
+        }
         Text(
             text = formatPlayerTime(state.durationMs),
             style = MaterialTheme.typography.labelMedium,

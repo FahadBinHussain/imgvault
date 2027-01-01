@@ -3368,3 +3368,19 @@ deterministic heal id, name variants, needs-attention text).
 Phone proof owed: update to 1.0.104, open the app (or Queue) —
 the Dodo image appears in the gallery with NO retry/re-share,
 queue row names the heal, old wrong row stays in trash.
+
+**Same release, buffering intent (his correction 23:39):** a
+network stall showed the PLAY icon (derived from `isPlaying`,
+false while buffering), looking paused while intent was still
+playing, with no way to pause before data returned and autoplay
+resumed. `PlayerChrome` now derives the centre icon from
+`playWhenReady` intent (`centerControl`, pure): buffering +
+intent playing = small inline spinner around a PAUSE affordance
+plus "Buffering…" in the seek row; tap pauses intent
+(`playWhenReady=false`), icon becomes PLAY, and the video stays
+paused when data returns — no autoplay. Tap again resumes.
+Ended shows PLAY and restarts. Gallery + vault share the one
+transport. Pinned by `PlayerChromeTest` intent-mapping cases.
+First CI run of this version also caught the sweep judging DONE
+link-extracted rows as link-only skips (`isLinkOnly` is a
+pre-extraction shape); fixed same versionCode, 105 unpublished.

@@ -94,7 +94,10 @@ fun judgeDoneQueueItem(
     item: QueuedUpload,
     rows: List<MediaItem>,
 ): DoneQueueVerdict {
-    if (item.uploadToVault || item.isLinkOnly) {
+    // vault uploads land in the vault, not the gallery. A DONE
+    // link row DID produce a file (extraction ran), so isLinkOnly
+    // (localFileName blank on some extracted rows) must not skip it
+    if (item.uploadToVault) {
         return DoneQueueVerdict(DoneQueueHealth.SKIPPED, "not a gallery upload")
     }
     val related = rows.filter { isRelatedRow(item, it) }

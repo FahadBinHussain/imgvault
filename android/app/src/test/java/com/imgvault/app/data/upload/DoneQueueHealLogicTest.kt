@@ -29,6 +29,7 @@ class DoneQueueHealLogicTest {
         sizeBytes = sizeBytes,
         sourceApp = "Facebook",
         sourceText = sourceText,
+        localFileName = "Dodo & Lulu - kiss.png",
         status = UploadStatus.DONE,
         destination = UploadDestination.TERABOX,
         title = "Dodo & Lulu - kiss",

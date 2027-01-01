@@ -1,6 +1,9 @@
 package com.imgvault.app.ui.common
 
 import org.junit.Assert.assertEquals
+import androidx.media3.common.Player
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerChromeTest {
@@ -29,5 +32,49 @@ class PlayerChromeTest {
         assertEquals(46_000L, fractionToMs(0.5f, 92_000L))
         assertEquals(92_000L, fractionToMs(2f, 92_000L))
         assertEquals(0L, fractionToMs(-1f, 92_000L))
+    }
+
+    @Test
+    fun `buffering with playing intent offers pause, not play`() {
+        // network stall: isPlaying is false, intent still playing.
+        // The icon must offer PAUSE so he can stop the autoplay
+        // before data returns (user correction 2027-01-01).
+        val control = centerControl(
+            playWhenReady = true,
+            playbackState = Player.STATE_BUFFERING,
+        )
+        assertTrue(control.showPauseIcon)
+        assertTrue(control.buffering)
+        assertEquals("Buffering, tap to pause", control.contentDescription)
+    }
+
+    @Test
+    fun `paused during buffering shows play and stays paused`() {
+        val control = centerControl(
+            playWhenReady = false,
+            playbackState = Player.STATE_BUFFERING,
+        )
+        assertFalse(control.showPauseIcon)
+        assertTrue(control.buffering)
+        assertEquals(
+            "Buffering, paused, tap to play",
+            control.contentDescription,
+        )
+    }
+
+    @Test
+    fun `ready and ended follow intent`() {
+        assertTrue(
+            centerControl(true, Player.STATE_READY).showPauseIcon,
+        )
+        assertFalse(
+            centerControl(false, Player.STATE_READY).showPauseIcon,
+        )
+        assertFalse(
+            centerControl(true, Player.STATE_ENDED).showPauseIcon,
+        )
+        assertFalse(
+            centerControl(true, Player.STATE_READY).buffering,
+        )
     }
 }
