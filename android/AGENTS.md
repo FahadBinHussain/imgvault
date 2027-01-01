@@ -3299,3 +3299,8 @@ notes). Phone proof owed: re-share/retry the Dodo & Lulu image —
 it must land as a new visible gallery item with the old wrong
 row still trashed; and an orphan's Add to gallery must create a
 visible row and clear the orphan on re-check.
+**Trap (first CI run):** a local `fun add` inside `buildSet`
+shadows the set's own `add` inside itself and recurses to
+`StackOverflowError` — the identity collector is `addIdentity`.
+872 tests ran, those 4 verification cases failed, fix-forward
+same versionCode (104 was never published).

@@ -169,25 +169,29 @@ fun repairIdCandidates(
  * along. Blank and zero identities never count.
  */
 fun hostCopyIdentities(copy: UploadedHostCopy): Set<String> = buildSet {
-    fun add(value: String) {
+    // named addIdentity, never add: a local `add` shadows the set's
+    // own add inside itself and recurses to StackOverflow (CI, 1.0.103)
+    fun addIdentity(value: String) {
         val clean = value.trim()
         if (clean.isNotEmpty()) add(clean)
     }
-    add(copy.url)
-    add(copy.watchUrl)
-    add(copy.directUrl)
-    add(copy.displayUrl)
-    add(copy.deleteUrl)
-    add(copy.fileId)
-    if (copy.messageId != 0L) add(copy.messageId.toString())
-    add(copy.teraboxPath)
-    add(copy.teraboxFsId)
-    add(copy.sceneSpzUrl)
-    add(copy.sceneTextureUrl)
-    add(copy.sceneSpzFileId)
-    if (copy.sceneSpzMessageId != 0L) add(copy.sceneSpzMessageId.toString())
-    add(copy.sceneTextureFileId)
-    if (copy.sceneTextureMessageId != 0L) add(copy.sceneTextureMessageId.toString())
+    addIdentity(copy.url)
+    addIdentity(copy.watchUrl)
+    addIdentity(copy.directUrl)
+    addIdentity(copy.displayUrl)
+    addIdentity(copy.deleteUrl)
+    addIdentity(copy.fileId)
+    if (copy.messageId != 0L) addIdentity(copy.messageId.toString())
+    addIdentity(copy.teraboxPath)
+    addIdentity(copy.teraboxFsId)
+    addIdentity(copy.sceneSpzUrl)
+    addIdentity(copy.sceneTextureUrl)
+    addIdentity(copy.sceneSpzFileId)
+    if (copy.sceneSpzMessageId != 0L) addIdentity(copy.sceneSpzMessageId.toString())
+    addIdentity(copy.sceneTextureFileId)
+    if (copy.sceneTextureMessageId != 0L) {
+        addIdentity(copy.sceneTextureMessageId.toString())
+    }
 }
 
 /** every primitive value stored anywhere in [element], as text */
